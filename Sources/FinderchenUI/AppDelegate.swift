@@ -24,10 +24,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         false
     }
 
-    /// A click on the Dock icon with every window closed opens a new one.
+    /// A click on the Dock icon: without any browser window a new one opens, with only minimized
+    /// windows the one used last comes back.
     public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        // Only minimized windows count as nothing on screen: open a new one instead of the system
-        // bringing one of them back.
+        // The manager deals with it when nothing is on screen; the system must then do nothing.
         guard let manager else { return true }
         return !manager.handleReopen()
     }

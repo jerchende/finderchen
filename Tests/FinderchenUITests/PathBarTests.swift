@@ -160,8 +160,11 @@ final class PathBarTests: XCTestCase {
         // Sorted by "Art": that column stays and "Größe" goes first.
         XCTAssertEqual(ColumnFit.hidden(available: 369, minimums: minimums, sortedBy: .kind), [.size])
         XCTAssertEqual(ColumnFit.hidden(available: 290, minimums: minimums, sortedBy: .kind), [.size])
-        XCTAssertEqual(ColumnFit.hidden(available: 289, minimums: minimums, sortedBy: .kind), [.size, .kind])
+        XCTAssertEqual(ColumnFit.hidden(available: 289, minimums: minimums, sortedBy: .kind), [.size])
+        XCTAssertEqual(ColumnFit.hidden(available: 10, minimums: minimums, sortedBy: .kind), [.size], "the sorted column never hides")
         XCTAssertEqual(ColumnFit.hidden(available: 369, minimums: minimums, sortedBy: .size), [.kind])
+        XCTAssertEqual(ColumnFit.hidden(available: 10, minimums: minimums, sortedBy: .size), [.kind], "the sorted column never hides")
+        XCTAssertEqual(ColumnFit.hidden(available: 10, minimums: minimums, sortedBy: .name), [.kind, .size])
         XCTAssertEqual(ColumnFit.available(contentWidth: 370, insets: NSEdgeInsets(top: 0, left: 14, bottom: 0, right: 16), spacing: 12), 328)
         // Real minimums: dates and sizes keep their full width at the smallest window.
         let narrow = ColumnFit.hidden(available: 370, minimums: ColumnFit.minimums)

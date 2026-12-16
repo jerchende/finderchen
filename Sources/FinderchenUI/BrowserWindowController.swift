@@ -8,10 +8,13 @@ extension URL {
     }
 
     /// "/Volumes/X" for a folder on another volume, "/" for the rest; no file access.
-    var volumeKey: String {
+    var volumeKey: String { mountedVolume ?? "/" }
+
+    /// "/Volumes/X" for a folder on a mounted volume, nil for everything else.
+    var mountedVolume: String? {
         let parts = standardizedFileURL.pathComponents
         if parts.count >= 3, parts[1] == "Volumes" { return "/Volumes/" + parts[2] }
-        return "/"
+        return nil
     }
 
     /// True for the folder itself and everything below it; no file access.
@@ -37,6 +40,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     let model: FolderModel
     let list: FileListController
     let pathBar = PathBar()
+    /// Tests put a prepared history in place (folders that cannot be visited for real).
+    func replaceHistoryForTests(_ prepared: NavigationHistory) { history = prepared }
+
     private(set) var history: NavigationHistory {
         didSet { historyVersion += 1 }
     }
@@ -276,14 +282,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             // passed but stay in the history. After a timeout the rest of that volume is skipped.
             var keeping: [Bool] = []
             var found = false
-            var slow: Set<String> = []
+            var slowVolumes: Set<String> = []
+            var slowFolders: [URL] = []
             for candidate in candidates {
                 if candidate.isSamePlace(as: current) {
                     keeping.append(false)
                     continue
                 }
-                let volume = candidate.volumeKey
-                if slow.contains(volume) {
+                // Only the same /Volumes/X, or the folder that hung and what is below it, is skipped.
+                let volume = candidate.mountedVolume
+                if volume.map(slowVolumes.contains) == true || slowFolders.contains(where: { $0.contains(candidate) }) {
                     keeping.append(true)
                     continue
                 }
@@ -291,7 +299,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
                 case .exists: found = true
                 case .gone: keeping.append(false)
                 case .timedOut:
-                    slow.insert(volume)
+                    if let volume { slowVolumes.insert(volume) } else { slowFolders.append(candidate) }
                     keeping.append(true)
                 }
                 if found { break }

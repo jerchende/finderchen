@@ -279,6 +279,22 @@ final class NavigationHistoryTests: XCTestCase {
         XCTAssertEqual(history.backFolders, [url("/a")])
     }
 
+    func testForwardKeepsPassedEntriesReachable() {
+        var history = NavigationHistory(start: url("/a"))
+        history.visit(url("/b"), leaving: entry("/a"))
+        history.visit(url("/c"), leaving: entry("/b"))
+        history.visit(url("/d"), leaving: entry("/c"))
+        for _ in 0..<3 { _ = history.back(leaving: entry(history.current.path)) }
+        XCTAssertEqual(history.current, url("/a"))
+        XCTAssertEqual(history.forwardFolders, [url("/b"), url("/c"), url("/d")])
+        // "b" is gone, "c" could not be checked, "d" exists.
+        XCTAssertEqual(history.forward(leaving: entry("/a"), keeping: [false, true])?.folder, url("/d"))
+        XCTAssertEqual(history.current, url("/d"))
+        XCTAssertEqual(history.backFolders, [url("/c"), url("/a")], "c stays, in order; b is dropped")
+        XCTAssertTrue(history.forwardFolders.isEmpty)
+        XCTAssertNil(history.forward(leaving: entry("/d"), keeping: [true]))
+    }
+
     func testVisitingCurrentFolderAddsNothing() {
         var history = NavigationHistory(start: url("/a"))
         history.visit(url("/a/"), leaving: entry("/a"))

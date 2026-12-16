@@ -4,6 +4,10 @@ import Foundation
 /// key while a lookup runs do not start another one: they wait for the running lookup and all get
 /// its answer. Each caller has its own optional timeout, can cancel, and leaves the waiting list
 /// when it times out or cancels, so the list never grows behind a hung volume.
+///
+/// A lookup that has been running for longer than `staleAfter` is not joined any more: the next
+/// request starts one fresh lookup (at most one extra per key and run). The waiting callers get
+/// the answer of whichever lookup finishes first; the later answer is ignored.
 final class Lookups<Value: Sendable>: @unchecked Sendable {
     enum Outcome: Sendable {
         case value(Value)
@@ -20,37 +24,72 @@ final class Lookups<Value: Sendable>: @unchecked Sendable {
         }
     }
 
+    private struct Run {
+        var waiters: [Waiter] = []
+        var started = Date()
+        var restarted = false
+        var id = 0
+    }
+
     private let lock = NSLock()
-    private var waiters: [String: [Waiter]] = [:]
+    private var runs: [String: Run] = [:]
+    private var nextID = 0
+    private let staleAfter: TimeInterval
+
+    init(staleAfter: TimeInterval = 10) {
+        self.staleAfter = staleAfter
+    }
 
     /// `completion` is called once, on some thread, unless the returned closure cancels first.
-    /// `work` runs on a background queue, only for the first caller of a key.
+    /// Cancelling does not stop an answer that is already on its way: a caller whose owner may be
+    /// gone must check that itself. `work` runs on a background queue.
     @discardableResult
     func request(
         _ key: String, timeout: TimeInterval? = nil, work: @escaping @Sendable () -> Value,
         completion: @escaping @Sendable (Outcome) -> Void
     ) -> () -> Void {
         let waiter = Waiter(completion: completion)
-        lock.lock()
-        let first = waiters[key] == nil
-        waiters[key, default: []].append(waiter)
-        lock.unlock()
-
-        if let timeout {
-            let timer = DispatchWorkItem { [weak self, weak waiter] in
+        if timeout != nil {
+            waiter.timer = DispatchWorkItem { [weak self, weak waiter] in
                 guard let self, let waiter, let completion = self.take(waiter, of: key) else { return }
                 completion(.timedOut)
             }
-            waiter.timer = timer
+        }
+        lock.lock()
+        var start: Int?
+        if var run = runs[key] {
+            if !run.restarted, Date().timeIntervalSince(run.started) > staleAfter {
+                run.restarted = true
+                run.started = Date()
+                nextID += 1
+                run.id = nextID
+                start = run.id
+            }
+            run.waiters.append(waiter)
+            runs[key] = run
+        } else {
+            nextID += 1
+            runs[key] = Run(waiters: [waiter], id: nextID)
+            start = nextID
+        }
+        // Armed under the lock, so a cancel or an answer cannot slip in before the timer exists.
+        if let timer = waiter.timer, let timeout {
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: timer)
         }
-        if first {
+        lock.unlock()
+
+        if let start {
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 let value = work()
                 lock.lock()
-                let finished = waiters.removeValue(forKey: key) ?? []
-                let completions = finished.compactMap { waiter -> (@Sendable (Outcome) -> Void)? in
-                    defer { waiter.timer?.cancel() }
+                // A late answer of a replaced lookup is ignored.
+                guard let run = runs[key], run.id == start else {
+                    lock.unlock()
+                    return
+                }
+                runs.removeValue(forKey: key)
+                let completions = run.waiters.compactMap { waiter -> (@Sendable (Outcome) -> Void)? in
+                    waiter.timer?.cancel()
                     defer { waiter.completion = nil }
                     return waiter.completion
                 }
@@ -71,8 +110,8 @@ final class Lookups<Value: Sendable>: @unchecked Sendable {
         defer { lock.unlock() }
         guard let completion = waiter.completion else { return nil }
         waiter.completion = nil
-        // The key stays while the lookup runs, even with nobody waiting: nobody starts a second one.
-        waiters[key]?.removeAll { $0 === waiter }
+        // The run stays while the lookup runs, even with nobody waiting: nobody starts a second one.
+        runs[key]?.waiters.removeAll { $0 === waiter }
         return completion
     }
 
@@ -80,6 +119,6 @@ final class Lookups<Value: Sendable>: @unchecked Sendable {
     func waitingCount(_ key: String) -> Int {
         lock.lock()
         defer { lock.unlock() }
-        return waiters[key]?.count ?? 0
+        return runs[key]?.waiters.count ?? 0
     }
 }

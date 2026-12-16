@@ -376,6 +376,7 @@ final class BrowserWindowTests: XCTestCase {
         private var calls = 0
         let release = DispatchSemaphore(value: 0)
         func next() -> Int { lock.lock(); defer { lock.unlock() }; calls += 1; return calls }
+        var count: Int { lock.lock(); defer { lock.unlock() }; return calls }
     }
 
     func testBackAfterAVisitArrivedInBetweenLooksAgain() throws {
@@ -424,28 +425,95 @@ final class BrowserWindowTests: XCTestCase {
         window.waitForRows(of: b)
     }
 
-    func testAnUnansweredCheckSkipsTheRestOfTheVolumeAndKeepsTheHistory() throws {
-        let scratch = try Scratch()
-        let folders = try ["a", "b", "c", "d"].map { try scratch.folder($0) }
+    private func entry(_ url: URL) -> NavigationHistory.Entry {
+        NavigationHistory.Entry(folder: url, selection: [], scrollY: 0)
+    }
+
+    private func hangingServices(_ scratch: Scratch, hanging: @escaping @Sendable (URL) -> Bool, calls: Gate, hold: DispatchSemaphore) throws -> Services {
         var services = try testServices(scratch)
         services.checkTimeout = 0.3
-        let hold = DispatchSemaphore(value: 0)
-        let counter = Gate()
-        services.folderExists = { _ in
-            _ = counter.next()
-            _ = hold.wait(timeout: .now() + 5)
-            return true
+        services.folderExists = { url in
+            if hanging(url) {
+                _ = calls.next()
+                _ = hold.wait(timeout: .now() + 5)
+                return true
+            }
+            return FileManager.default.fileExists(atPath: url.path)
         }
-        let window = controller(at: folders[0], services)
-        visit(window, Array(folders.dropFirst()))
+        return services
+    }
+
+    func testBackSkipsTheRestOfAHungVolumeAndKeepsTheEntries() throws {
+        let scratch = try Scratch()
+        let near = try scratch.folder("near"), far = try scratch.folder("far")
+        let x1 = URL(fileURLWithPath: "/Volumes/FakeX/one", isDirectory: true)
+        let x2 = URL(fileURLWithPath: "/Volumes/FakeX/two", isDirectory: true)
+        let calls = Gate(), hold = DispatchSemaphore(value: 0)
+        let services = try hangingServices(scratch, hanging: { $0.path.hasPrefix("/Volumes/FakeX") }, calls: calls, hold: hold)
+        let window = controller(at: near, services)
+        var prepared = NavigationHistory(start: far)
+        prepared.visit(x1, leaving: entry(far))
+        prepared.visit(x2, leaving: entry(x1))
+        prepared.visit(near, leaving: entry(x2))
+        window.replaceHistoryForTests(prepared)
         let started = Date()
         window.goBack(nil)
-        // One timeout, then everything else on the same volume is skipped without asking.
-        waitUntil { counter.next() >= 2 }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
-        XCTAssertLessThan(Date().timeIntervalSince(started), 1.5)
-        XCTAssertEqual(window.history.current, folders[3])
-        XCTAssertEqual(window.history.backFolders, [folders[2], folders[1], folders[0]], "nothing is dropped")
+        waitUntil { window.history.current.isSamePlace(as: far) }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1.0, "one timeout, not one per entry")
+        XCTAssertEqual(calls.count, 1, "the second entry of the hung volume is not asked")
+        XCTAssertEqual(window.history.forwardFolders.map(\.path), [x1.path, x2.path, near.path])
+        hold.signal()
+        // Forward: the same in the other direction; the entries stay in order.
+        window.goForward(nil)
+        waitUntil { window.history.current.isSamePlace(as: near) }
+        XCTAssertEqual(window.history.backFolders.map(\.path), [x2.path, x1.path, far.path])
+        XCTAssertEqual(calls.count, 2, "one more question for the volume, then skipped")
+        hold.signal()
+    }
+
+    func testForwardSkipsTheRestOfAHungVolumeAndKeepsTheEntries() throws {
+        let scratch = try Scratch()
+        let near = try scratch.folder("near"), far = try scratch.folder("far")
+        let x1 = URL(fileURLWithPath: "/Volumes/FakeX/one", isDirectory: true)
+        let x2 = URL(fileURLWithPath: "/Volumes/FakeX/two", isDirectory: true)
+        let calls = Gate(), hold = DispatchSemaphore(value: 0)
+        let services = try hangingServices(scratch, hanging: { $0.path.hasPrefix("/Volumes/FakeX") }, calls: calls, hold: hold)
+        let window = controller(at: far, services)
+        var prepared = NavigationHistory(start: far)
+        prepared.visit(x2, leaving: entry(far))
+        prepared.visit(x1, leaving: entry(x2))
+        prepared.visit(near, leaving: entry(x1))
+        for _ in 0..<3 { _ = prepared.back(leaving: entry(prepared.current)) }
+        window.replaceHistoryForTests(prepared)
+        XCTAssertEqual(window.history.forwardFolders.map(\.path), [x2.path, x1.path, near.path])
+        let started = Date()
+        window.goForward(nil)
+        waitUntil { window.history.current.isSamePlace(as: near) }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1.0)
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(window.history.backFolders.map(\.path), [x1.path, x2.path, far.path])
+        hold.signal()
+    }
+
+    func testAHungFolderOutsideVolumesDoesNotSkipItsNeighbours() throws {
+        let scratch = try Scratch()
+        let start = try scratch.folder("start"), sibling = try scratch.folder("sibling")
+        let hung = try scratch.folder("hung"), below = try scratch.folder("hung/below")
+        let near = try scratch.folder("near")
+        let calls = Gate(), hold = DispatchSemaphore(value: 0)
+        let services = try hangingServices(scratch, hanging: { $0.path == hung.path || $0.path == below.path }, calls: calls, hold: hold)
+        let window = controller(at: near, services)
+        var prepared = NavigationHistory(start: start)
+        prepared.visit(sibling, leaving: entry(start))
+        prepared.visit(below, leaving: entry(sibling))
+        prepared.visit(hung, leaving: entry(below))
+        prepared.visit(near, leaving: entry(hung))
+        window.replaceHistoryForTests(prepared)
+        window.goBack(nil)
+        // "hung" times out; "below" is under it and skipped unasked; "sibling" is checked and used.
+        waitUntil { window.history.current.isSamePlace(as: sibling) }
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(window.history.forwardFolders.map(\.path), [below.path, hung.path, near.path])
         hold.signal()
     }
 

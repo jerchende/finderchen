@@ -75,3 +75,28 @@ final class LookupsTests: XCTestCase {
         XCTAssertTrue(results.all.isEmpty, "cancelled callers hear nothing")
     }
 }
+
+extension LookupsTests {
+    func testAStaleLookupIsReplacedOnceAndItsLateAnswerIgnored() {
+        let lookups = Lookups<Int>(staleAfter: 0.1)
+        let counter = Counter()
+        let results = Results()
+        lookups.request("key", work: { counter.bump(); counter.gate.wait(); return 1 }) { outcome in
+            if case let .value(value) = outcome { results.add("first \(value)") }
+        }
+        Thread.sleep(forTimeInterval: 0.2)
+        lookups.request("key", work: { counter.bump(); return 2 }) { outcome in
+            if case let .value(value) = outcome { results.add("second \(value)") }
+        }
+        // Only one extra lookup per key, however many callers come.
+        lookups.request("key", work: { counter.bump(); return 3 }) { outcome in
+            if case let .value(value) = outcome { results.add("third \(value)") }
+        }
+        wait { results.all.count == 3 }
+        counter.gate.signal()
+        Thread.sleep(forTimeInterval: 0.05)
+        XCTAssertEqual(counter.count, 2)
+        XCTAssertEqual(results.all.count, 3, "the late answer is ignored")
+        XCTAssertEqual(Set(results.all.map { $0.split(separator: " ")[1] }).count, 1, "all got the same answer")
+    }
+}

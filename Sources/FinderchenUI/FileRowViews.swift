@@ -38,14 +38,15 @@ enum ColumnFit {
         max(contentWidth - insets.left - insets.right - spacing, 0)
     }
 
-    /// "Art" is hidden first, then "Größe", until the minimums fit. A column the list is sorted
-    /// by stays visible as long as possible: the other one of the two goes first.
+    /// "Art" is hidden first, then "Größe", until the minimums fit. The column the list is sorted
+    /// by never hides; if the space is still short, the name column keeps its minimum and the
+    /// table may scroll sideways.
     static func hidden(
         available: CGFloat, minimums: [FinderchenKit.SortOrder.Key: CGFloat], sortedBy: FinderchenKit.SortOrder.Key? = nil
     ) -> Set<FinderchenKit.SortOrder.Key> {
         var shown: [FinderchenKit.SortOrder.Key] = [.name, .modified, .size, .kind]
         var hidden: Set<FinderchenKit.SortOrder.Key> = []
-        let order: [FinderchenKit.SortOrder.Key] = sortedBy == .kind ? [.size, .kind] : [.kind, .size]
+        let order: [FinderchenKit.SortOrder.Key] = sortedBy == .kind ? [.size] : sortedBy == .size ? [.kind] : [.kind, .size]
         for key in order {
             if shown.reduce(0, { $0 + (minimums[$1] ?? 0) }) <= available { break }
             shown.removeAll { $0 == key }
