@@ -53,7 +53,15 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     private var typing = false
     /// The filter the visible name cells were made with (for the highlight).
     private var renderedFilter = ""
-    private var selectionBeforeClick = IndexSet()
+    /// What the first click of a double click hit, by names, because rows can move between the
+    /// clicks.
+    private var clickStart: ClickStart?
+
+    struct ClickStart: Equatable {
+        var folder: String
+        var clickedName: String?
+        var selection: Set<String>
+    }
     /// True while the list itself changes the filter (typing), so the position is not restored.
     private var changingFilter = false
 
@@ -76,6 +84,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     override func loadView() {
         let container = ListContainer()
         container.onLayout = { [unowned self] in layoutContent($0) }
+        container.onAppearanceChange = { [unowned self] in refreshVisibleNames() }
         container.addSubview(scrollView)
         container.addSubview(statusBar)
         container.addSubview(messageLabel)
@@ -130,7 +139,9 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         table.onMouseDown = { [unowned self] event in
             typing = false
             // The selection a double click belongs to is the one from before its first click.
-            if event.clickCount <= 1 { selectionBeforeClick = table.selectedRowIndexes }
+            if event.clickCount <= 1 {
+                clickStart = captureClick(row: table.row(at: table.convert(event.locationInWindow, from: nil)))
+            }
         }
 
         scrollView.documentView = table
@@ -212,16 +223,20 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     private func refreshFilterDisplay() {
         if renderedFilter != model.filter {
             renderedFilter = model.filter
-            let visible = table.rows(in: table.visibleRect)
-            if visible.length > 0 {
-                syncing = true
-                table.reloadData(
-                    forRowIndexes: IndexSet(integersIn: visible.location..<(visible.location + visible.length)),
-                    columnIndexes: [0])
-                syncing = false
-            }
+            refreshVisibleNames()
         }
         refreshChrome()
+    }
+
+    /// Makes the visible name cells again (highlight, or icons of another appearance).
+    func refreshVisibleNames() {
+        let visible = table.rows(in: table.visibleRect)
+        guard visible.length > 0 else { return }
+        syncing = true
+        table.reloadData(
+            forRowIndexes: IndexSet(integersIn: visible.location..<(visible.location + visible.length)),
+            columnIndexes: [0])
+        syncing = false
     }
 
     /// Shows `model.selection` in the table, scrolling to it when that changes the selection.
@@ -373,21 +388,36 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     @objc private func doubleClicked(_ sender: Any?) {
         let command = NSApp.currentEvent?.modifierFlags.contains(.command) ?? false
-        openClicked(row: table.clickedRow, newWindow: command, selectionBeforeClick: selectionBeforeClick)
+        openClicked(clickStart ?? captureClick(row: table.clickedRow), newWindow: command)
     }
 
-    /// Rows a double click opens: the selection from before the first click if the clicked row
-    /// belonged to it, otherwise only the clicked row. Command clicks change the selection
-    /// with the first click, which is why the old selection is the one that counts.
-    static func doubleClickTargets(clickedRow: Int, selectionBeforeClick: IndexSet) -> IndexSet {
-        guard clickedRow >= 0 else { return [] }
-        return selectionBeforeClick.contains(clickedRow) ? selectionBeforeClick : [clickedRow]
+    func captureClick(row: Int) -> ClickStart {
+        ClickStart(
+            folder: model.folder.standardizedFileURL.path,
+            clickedName: row >= 0 && row < items.count ? items[row].name : nil,
+            selection: Set(selectedItems.map(\.name)))
     }
 
-    func openClicked(row: Int, newWindow: Bool, selectionBeforeClick before: IndexSet? = nil) {
-        let rows = Self.doubleClickTargets(clickedRow: row, selectionBeforeClick: before ?? table.selectedRowIndexes)
-        let targets = rows.compactMap { $0 < items.count ? items[$0] : nil }
+    /// Names a double click opens: the selection from before the first click if it contained the
+    /// clicked file, otherwise only the clicked file.
+    static func doubleClickTargets(clickedName: String?, selectionBeforeClick: Set<String>) -> Set<String> {
+        guard let clickedName else { return [] }
+        return selectionBeforeClick.contains(clickedName) ? selectionBeforeClick : [clickedName]
+    }
+
+    /// Opens what the first click hit. Nothing opens when another folder is shown by now or the
+    /// clicked file is gone.
+    func openClicked(_ start: ClickStart, newWindow: Bool) {
+        guard start.folder == model.folder.standardizedFileURL.path,
+            let clicked = start.clickedName, items.contains(where: { $0.name == clicked })
+        else { return }
+        let names = Self.doubleClickTargets(clickedName: clicked, selectionBeforeClick: start.selection)
+        let targets = items.filter { names.contains($0.name) }
         if !targets.isEmpty { onOpen?(targets, newWindow) }
+    }
+
+    func openClicked(row: Int, newWindow: Bool) {
+        openClicked(captureClick(row: row), newWindow: newWindow)
     }
 
     // MARK: - Table
@@ -412,8 +442,9 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             let cell = tableView.makeView(withIdentifier: NameCellView.identifier, owner: nil) as? NameCellView
                 ?? NameCellView(frame: .zero)
             let folder = model.folder
+            let appearance = tableView.effectiveAppearance
             cell.configure(item: item, filter: model.filter) { update in
-                icons.icon(for: item, in: folder, update: update)
+                icons.icon(for: item, in: folder, appearance: appearance, update: update)
             }
             return cell
         }
@@ -459,6 +490,12 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
 private final class ListContainer: NSView {
     var onLayout: ((NSRect) -> Void)?
+    var onAppearanceChange: (() -> Void)?
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        onAppearanceChange?()
+    }
 
     override func layout() {
         super.layout()

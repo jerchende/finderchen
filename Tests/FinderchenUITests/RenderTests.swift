@@ -33,7 +33,7 @@ final class RenderTests: XCTestCase {
         view.displayIgnoringOpacity(view.bounds, in: context)
         NSGraphicsContext.restoreGraphicsState()
         let data = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
-        try data.write(to: directory.appendingPathComponent("task7b-\(name)-\(dark ? "dark" : "light").png"))
+        try data.write(to: directory.appendingPathComponent("task7c-\(name)-\(dark ? "dark" : "light").png"))
     }
 
     private func sample() -> [FileItem] {
@@ -50,6 +50,8 @@ final class RenderTests: XCTestCase {
             entry("Beispiel A.pdf", 3600 * 2, 182_000),
             entry("Beispiel B.pdf", 3600 * 26, 176_400),
             entry("Muster-Text.txt", 86400 * 3, 3_100),
+            entry("Alias Muster.md", 86400 * 5, 812, link: true),
+            entry("Alias Auswahl.txt", 86400 * 6, 640, link: true),
             entry("Testbild 03.jpg", 86400 * 12, 5_200_000),
             entry("Archiv-Muster 2.zip", 86400 * 40, 18_400_000),
             entry("Muster-Notiz.md", 86400 * 60, 812),
@@ -70,14 +72,15 @@ final class RenderTests: XCTestCase {
         for dark in [false, true] {
             let list = Harness(sample())
             list.model.showHidden = true
-            list.open(waitingFor: 13)
+            list.open(waitingFor: 15)
             list.list.freeBytes = 128_000_000_000
-            list.list.table.selectRowIndexes([3, 4], byExtendingSelection: false)
+            let selected = IndexSet(list.model.rows.indices.filter { [".versteckt.conf", "Alias Auswahl.txt"].contains(list.model.rows[$0].name) })
+            list.list.table.selectRowIndexes(selected, byExtendingSelection: false)
             try render(list, dark: dark, to: "list")
 
             let filtered = Harness(sample())
             filtered.model.showHidden = true
-            filtered.open(waitingFor: 13)
+            filtered.open(waitingFor: 15)
             filtered.list.freeBytes = 128_000_000_000
             filtered.type("beisp")
             try render(filtered, dark: dark, to: "filter")

@@ -237,10 +237,10 @@ final class FileListTests: XCTestCase {
 
     func testDoubleClickTargetsRule() {
         let rule = FileListController.doubleClickTargets
-        XCTAssertEqual(rule(2, [1, 2, 3]), [1, 2, 3])
-        XCTAssertEqual(rule(5, [1, 2, 3]), [5])
-        XCTAssertEqual(rule(5, []), [5])
-        XCTAssertEqual(rule(-1, [1, 2]), [])
+        XCTAssertEqual(rule("b", ["a", "b", "c"]), ["a", "b", "c"])
+        XCTAssertEqual(rule("z", ["a", "b", "c"]), ["z"])
+        XCTAssertEqual(rule("z", []), ["z"])
+        XCTAssertEqual(rule(nil, ["a", "b"]), [])
     }
 
     func testCommandDoubleClickOpensClickedRowWithPreviousSelection() {
@@ -248,12 +248,38 @@ final class FileListTests: XCTestCase {
         h.open(waitingFor: 5)
         // Command clicking a selected row removed it from the selection; the old one counts.
         h.list.table.selectRowIndexes([0, 1], byExtendingSelection: false)
+        let start = h.list.captureClick(row: 1)
         h.list.table.deselectRow(1)
-        h.list.openClicked(row: 1, newWindow: true, selectionBeforeClick: [0, 1])
+        h.list.openClicked(start, newWindow: true)
         XCTAssertEqual(h.opened[0].0.map(\.name), [h.names[0], h.names[1]])
         XCTAssertTrue(h.opened[0].1)
-        h.list.openClicked(row: 3, newWindow: true, selectionBeforeClick: [0, 1])
+        h.list.table.deselectAll(nil)
+        h.list.openClicked(row: 3, newWindow: true)
         XCTAssertEqual(h.opened[1].0.map(\.name), [h.names[3]])
+    }
+
+    func testDoubleClickOpensTheFileClickedFirstAfterAReload() {
+        let many = (0..<50).map { file(String(format: "datei %02d.txt", $0)) }
+        let h = Harness(many)
+        h.open(waitingFor: 50)
+        let start = h.list.captureClick(row: 10)
+        h.content.value = [file("aaa neu.txt")] + many
+        h.model.reload()
+        h.wait { h.model.rows.count == 51 }
+        h.list.openClicked(start, newWindow: false)
+        XCTAssertEqual(h.opened.map { $0.0.map(\.name) }, [["datei 10.txt"]])
+        // The clicked file is gone: nothing opens.
+        h.content.value = many.filter { $0.name != "datei 10.txt" }
+        h.model.reload()
+        h.wait { h.model.rows.count == 49 }
+        h.list.openClicked(start, newWindow: false)
+        XCTAssertEqual(h.opened.count, 1)
+        // Another folder is shown: nothing opens.
+        let again = h.list.captureClick(row: 3)
+        h.model.open(URL(fileURLWithPath: "/"))
+        h.wait { h.model.folder.path == "/" }
+        h.list.openClicked(again, newWindow: false)
+        XCTAssertEqual(h.opened.count, 1)
     }
 
     func testStateChangeAppliesModelSelection() {
@@ -444,11 +470,54 @@ final class FileListTests: XCTestCase {
 
 @MainActor
 final class IconProviderTests: XCTestCase {
+    private let light = NSAppearance(named: .aqua)!
+    private let dark = NSAppearance(named: .darkAqua)!
+
+    func testIconsAreCachedPerAppearance() {
+        let provider = IconProvider()
+        let root = URL(fileURLWithPath: "/")
+        let inLight = provider.icon(for: file("a.pdf"), in: root, appearance: light) { _ in }
+        let inDark = provider.icon(for: file("a.pdf"), in: root, appearance: dark) { _ in }
+        XCTAssertFalse(inLight === inDark)
+        XCTAssertTrue(inDark === provider.icon(for: file("c.pdf"), in: root, appearance: dark) { _ in })
+    }
+
+    func testRenderedIconsHoldOnlyBitmaps() {
+        let image = IconProvider.render(NSWorkspace.shared.icon(for: .folder), dark: true)
+        XCTAssertEqual(image.representations.count, 2)
+        XCTAssertTrue(image.representations.allSatisfy { $0 is NSBitmapImageRep })
+    }
+
+    func testBadgeIsTintedForEveryLook() throws {
+        func brightness(_ look: TextStyle.Look, dark: Bool) throws -> CGFloat {
+            let badge = try XCTUnwrap(NameCellView.badge(look: look, dark: dark))
+            let rep = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32, bitsPerSample: 8, samplesPerPixel: 4,
+                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            badge.draw(in: NSRect(x: 0, y: 0, width: 32, height: 32))
+            NSGraphicsContext.restoreGraphicsState()
+            var best: CGFloat = 0
+            var hits = 0
+            for x in 0..<32 { for y in 0..<32 {
+                guard let c = rep.colorAt(x: x, y: y), c.alphaComponent > 0.9 else { continue }
+                hits += 1
+                best = max(best, c.redComponent)
+            } }
+            XCTAssertGreaterThan(hits, 0)
+            return best
+        }
+        XCTAssertGreaterThan(try brightness(.selected, dark: true), 0.9)
+        XCTAssertGreaterThan(try brightness(.normal, dark: true), 0.4, "not black in dark mode")
+        XCTAssertLessThan(try brightness(.normal, dark: false), 0.5)
+    }
+
     func testTypeIconsAreCachedByExtension() {
         let provider = IconProvider()
         let root = URL(fileURLWithPath: "/")
-        let first = provider.icon(for: file("a.pdf"), in: root) { _ in XCTFail("files have no async icon") }
-        let second = provider.icon(for: file("b.PDF"), in: root) { _ in }
+        let first = provider.icon(for: file("a.pdf"), in: root, appearance: light) { _ in XCTFail("files have no async icon") }
+        let second = provider.icon(for: file("b.PDF"), in: root, appearance: light) { _ in }
         XCTAssertTrue(first === second)
         XCTAssertEqual(provider.pendingCount, 0)
     }
@@ -460,7 +529,7 @@ final class IconProviderTests: XCTestCase {
         arrived.assertForOverFulfill = false
         var delivered = 0
         for index in 0..<10 {
-            _ = provider.icon(for: folder("finderchen-icons-\(index)"), in: root) { _ in delivered += 1; arrived.fulfill() }
+            _ = provider.icon(for: folder("finderchen-icons-\(index)"), in: root, appearance: light) { _ in delivered += 1; arrived.fulfill() }
         }
         XCTAssertLessThanOrEqual(provider.pendingCount, 4, "limit 3 plus the one being loaded")
         wait(for: [arrived], timeout: 5)

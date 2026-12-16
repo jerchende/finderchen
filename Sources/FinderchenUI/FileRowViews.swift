@@ -42,7 +42,7 @@ final class FileRowView: NSTableRowView {
 }
 
 /// Text attributes for the three looks of a cell, made once.
-private final class TextStyle {
+final class TextStyle {
     enum Look { case normal, dimmed, selected }
 
     private let normal: [NSAttributedString.Key: Any]
@@ -80,6 +80,8 @@ private final class TextStyle {
 class DrawnCellView: NSTableCellView {
     fileprivate var dimmed = false
 
+    override func viewDidChangeEffectiveAppearance() { needsDisplay = true }
+
     override var backgroundStyle: NSView.BackgroundStyle {
         didSet { if backgroundStyle != oldValue { needsDisplay = true } }
     }
@@ -98,13 +100,31 @@ final class NameCellView: DrawnCellView {
 
     private static let iconSize: CGFloat = 16
     private static let gap: CGFloat = 7
-    nonisolated(unsafe) private static var badge: NSImage?
-    private static func makeBadge() -> NSImage? {
-        if badge == nil {
-            let image = NSImage(systemSymbolName: "arrowshape.turn.up.right.fill", accessibilityDescription: nil)
-            badge = image?.withSymbolConfiguration(.init(pointSize: 7, weight: .bold))
+    nonisolated(unsafe) private static var badges: [String: NSImage] = [:]
+
+    /// The alias badge in the text color of `look`, made once per look and appearance.
+    static func badge(look: TextStyle.Look, dark: Bool) -> NSImage? {
+        let key = "\(dark ? "D" : "L")\(look)"
+        if let cached = badges[key] { return cached }
+        guard let symbol = NSImage(systemSymbolName: "arrowshape.turn.up.right.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 7, weight: .bold))
+        else { return nil }
+        let color: NSColor = switch look {
+        case .normal: .secondaryLabelColor
+        case .dimmed: .tertiaryLabelColor
+        case .selected: .alternateSelectedControlTextColor
         }
-        return badge
+        var resolved = color.cgColor
+        NSAppearance(named: dark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance { resolved = color.cgColor }
+        let fill = NSColor(cgColor: resolved) ?? color
+        let tinted = NSImage(size: symbol.size, flipped: false) { rect in
+            symbol.draw(in: rect)
+            fill.setFill()
+            rect.fill(using: .sourceAtop)
+            return true
+        }
+        badges[key] = tinted
+        return tinted
     }
 
     private(set) var text = ""
@@ -140,7 +160,7 @@ final class NameCellView: DrawnCellView {
         let side = Self.iconSize
         let iconRect = NSRect(x: ListMetrics.sidePadding, y: ((bounds.height - side) / 2).rounded(), width: side, height: side)
         icon?.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: dimmed ? 0.55 : 1)
-        if isLink, let badge = Self.makeBadge() {
+        if isLink, let badge = Self.badge(look: look, dark: IconProvider.isDark(effectiveAppearance)) {
             let target = NSRect(x: iconRect.minX, y: iconRect.minY, width: 8, height: 8)
             badge.draw(in: target, from: .zero, operation: .sourceOver, fraction: 0.8)
         }

@@ -55,9 +55,6 @@ final class IconProvider {
     private let realIcons = NSCache<NSString, NSImage>()
     private var typeIcons: [String: NSImage] = [:]
     private var waiting: [String: [(NSImage) -> Void]] = [:]
-    private lazy var folderIcon = Self.render(NSWorkspace.shared.icon(for: .folder))
-    private lazy var fileIcon = Self.render(NSWorkspace.shared.icon(for: .data))
-    private lazy var packageIcon = Self.render(NSWorkspace.shared.icon(for: .package))
 
     init(cacheLimit: Int = 1000, backlogLimit: Int = 64) {
         realIcons.countLimit = cacheLimit
@@ -67,10 +64,14 @@ final class IconProvider {
     /// The icon to show at once. `update` is called on the main thread with the real icon of a
     /// folder or package if that differs from the returned one; the caller has to ignore it
     /// when its row shows something else by then.
-    func icon(for item: FileItem, in folder: URL, update: @escaping (NSImage) -> Void) -> NSImage {
-        let placeholder = typeIcon(for: item)
+    ///
+    /// Icons are rendered under the light or the dark appearance of `appearance`, and both
+    /// variants are cached apart.
+    func icon(for item: FileItem, in folder: URL, appearance: NSAppearance, update: @escaping (NSImage) -> Void) -> NSImage {
+        let dark = Self.isDark(appearance)
+        let placeholder = typeIcon(for: item, dark: dark)
         guard item.kind != .file else { return placeholder }
-        let path = Self.path(of: item, in: folder)
+        let path = (dark ? "D:" : "L:") + Self.path(of: item, in: folder)
         if let cached = realIcons.object(forKey: path as NSString) { return cached }
         if waiting[path] != nil {
             waiting[path]?.append(update)
@@ -86,25 +87,40 @@ final class IconProvider {
     /// Number of requests that have not been answered yet.
     var pendingCount: Int { waiting.count }
 
-    private func typeIcon(for item: FileItem) -> NSImage {
+    nonisolated static func isDark(_ appearance: NSAppearance) -> Bool {
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    }
+
+    private func typeIcon(for item: FileItem, dark: Bool) -> NSImage {
         let ext = Self.fileExtension(of: item.name)
+        let name: String
         switch item.kind {
-        case .folder: return folderIcon
-        case .package where ext.isEmpty: return packageIcon
-        case .file where ext.isEmpty: return fileIcon
-        default: break
+        case .folder: name = "\0folder"
+        case .package where ext.isEmpty: name = "\0package"
+        case _ where ext.isEmpty: name = "\0file"
+        default: name = ext
         }
-        if let cached = typeIcons[ext] { return cached }
-        let image = UTType(filenameExtension: ext).map { Self.render(NSWorkspace.shared.icon(for: $0)) } ?? fileIcon
-        typeIcons[ext] = image
+        let key = (dark ? "D:" : "L:") + name
+        if let cached = typeIcons[key] { return cached }
+        let source: NSImage
+        switch name {
+        case "\0folder": source = NSWorkspace.shared.icon(for: .folder)
+        case "\0package": source = NSWorkspace.shared.icon(for: .package)
+        case "\0file": source = NSWorkspace.shared.icon(for: .data)
+        default: source = NSWorkspace.shared.icon(for: UTType(filenameExtension: ext) ?? .data)
+        }
+        let image = Self.render(source, dark: dark)
+        typeIcons[key] = image
         return image
     }
 
     private func startWorker() {
         let backlog = backlog
         queue.async { [weak self] in
-            while let path = backlog.pop() {
-                let delivery = Delivery(path: path, image: Self.render(NSWorkspace.shared.icon(forFile: path)))
+            while let key = backlog.pop() {
+                let dark = key.hasPrefix("D")
+                let image = Self.render(NSWorkspace.shared.icon(forFile: String(key.dropFirst(2))), dark: dark)
+                let delivery = Delivery(path: key, image: image)
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated { self?.deliver(delivery) }
                 }
@@ -118,10 +134,17 @@ final class IconProvider {
         for callback in callbacks { callback(delivery.image) }
     }
 
-    /// Draws `source` into a bitmap of 16 pt at 1x and 2x. System icons render lazily, when they
+    /// Draws `source` under the light or dark appearance into a bitmap of 16 pt at 1x and 2x. System icons render lazily, when they
     /// are first drawn; the returned image holds only pixels, so drawing it on the main thread
     /// is cheap. Safe to call off the main thread.
-    nonisolated static func render(_ source: NSImage) -> NSImage {
+    nonisolated static func render(_ source: NSImage, dark: Bool) -> NSImage {
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        var result = NSImage(size: size)
+        appearance?.performAsCurrentDrawingAppearance { result = drawBitmaps(source) }
+        return result
+    }
+
+    private nonisolated static func drawBitmaps(_ source: NSImage) -> NSImage {
         let result = NSImage(size: size)
         for scale in 1...2 {
             let pixels = Int(size.width) * scale
