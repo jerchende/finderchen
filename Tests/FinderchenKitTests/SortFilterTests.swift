@@ -110,4 +110,102 @@ final class SortFilterTests: XCTestCase {
         _ = sorted(items, by: .byName)
         XCTAssertLessThan(Date().timeIntervalSince(start), 0.5)
     }
+
+    private func generatedItems(_ count: Int) -> [FileItem] {
+        var generator = SystemRandomNumberGenerator()
+        let parts = [
+            "a", "A", "b", "B", "\u{E4}", "\u{C4}", "a\u{308}", "A\u{308}", "\u{DC}ber", "U\u{308}ber",
+            "1", "2", "10", "100", "7", " ", "  ", "-", "_", ".", "(", "\u{1F600}",
+            "\u{1F468}\u{200D}\u{1F469}", "z", "Z", "x y", "file", "File",
+        ]
+        return (0..<count).map { i in
+            var name = ""
+            for _ in 0..<Int.random(in: 1...4, using: &generator) {
+                name += parts.randomElement(using: &generator)!
+            }
+            if i % 7 == 0 { name += ".txt" }
+            // Every 25th item repeats the previous name to get equal names.
+            if i % 25 == 24 { name = "dup" }
+            let kind: FileItem.Kind = i % 5 == 0 ? .folder : (i % 11 == 0 ? .package : .file)
+            return FileItem(
+                name: name, displayName: name, kind: kind, isSymlink: false, isHidden: false,
+                size: kind == .file ? Int64(i % 13) : nil,
+                modified: Date(timeIntervalSince1970: TimeInterval(i % 9)), fileID: UInt64(i))
+        }
+    }
+
+    /// Straightforward reference: compare strings directly, no precomputation.
+    private func referenceNameSorted(_ items: [FileItem], ascending: Bool) -> [FileItem] {
+        items.sorted { a, b in
+            let aFolder = a.kind == .folder
+            let bFolder = b.kind == .folder
+            if aFolder != bFolder { return aFolder }
+            var r = a.displayName.localizedStandardCompare(b.displayName)
+            if r == .orderedSame && a.name != b.name { r = a.name < b.name ? .orderedAscending : .orderedDescending }
+            if r != .orderedSame { return (r == .orderedAscending) == ascending }
+            return a.fileID < b.fileID
+        }
+    }
+
+    func testFastNameSortMatchesReference() {
+        for count in [500, 3_000, 5_001] {
+            let items = generatedItems(count)
+            for ascending in [true, false] {
+                let fast = sorted(items, by: SortOrder(key: .name, ascending: ascending))
+                XCTAssertEqual(
+                    fast.map(\.fileID), referenceNameSorted(items, ascending: ascending).map(\.fileID),
+                    "count \(count) ascending \(ascending)")
+            }
+        }
+    }
+
+    func testOtherKeysFallBackToReferenceNameOrder() {
+        let items = generatedItems(3_000)
+        let reference = referenceNameSorted(items, ascending: true)
+        let position = Dictionary(uniqueKeysWithValues: reference.enumerated().map { ($1.fileID, $0) })
+        for key in [SortOrder.Key.modified, .size, .kind] {
+            let result = sorted(items, by: SortOrder(key: key, ascending: true))
+            for (a, b) in zip(result, result.dropFirst()) where a.kind == b.kind && a.modified == b.modified && a.size == b.size
+                && key != .kind {
+                XCTAssertLessThan(position[a.fileID]!, position[b.fileID]!, "\(key)")
+            }
+        }
+    }
+
+    /// Leading zeros plus case or accents, and "ß" vs "ss", make `localizedStandardCompare` intransitive, so only determinism is checkable.
+    func testSharpSNamesSortDeterministically() {
+        let items = (0..<3_000).map { i in
+            item(["\u{DF}", "ss", "a\u{DF}1", "ass10", "Strasse", "Stra\u{DF}e"][i % 6] + "\(i % 17)", id: UInt64(i))
+        }
+        let first = sorted(items, by: .byName)
+        XCTAssertEqual(first.map(\.fileID), sorted(items, by: .byName).map(\.fileID))
+        XCTAssertEqual(Set(first.map(\.fileID)).count, items.count)
+    }
+}
+
+final class NameKeyTests: XCTestCase {
+    func testKeyOrderAgreesWithSystemOrder() {
+        var generator = SystemRandomNumberGenerator()
+        let alphabet = Array(" _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$0123456789abcAB\u{E4}\u{C4}\u{F6}\u{DC}\u{E9}\u{F1}")
+        let combining = "\u{308}"
+        func randomName() -> String {
+            var text = ""
+            for _ in 0..<Int.random(in: 0...6, using: &generator) {
+                text.append(alphabet.randomElement(using: &generator)!)
+                if Int.random(in: 0..<12, using: &generator) == 0 { text += combining }
+            }
+            return text
+        }
+        var decided = 0
+        for _ in 0..<300_000 {
+            let a = randomName(), b = randomName()
+            guard let x = NameKey.make(a), let y = NameKey.make(b),
+                let result = NameKey.compare(x, y)
+            else { continue }
+            decided += 1
+            XCTAssertEqual(result, a.localizedStandardCompare(b), "\(a) | \(b)")
+            if result != a.localizedStandardCompare(b) { return }
+        }
+        XCTAssertGreaterThan(decided, 100_000)
+    }
 }

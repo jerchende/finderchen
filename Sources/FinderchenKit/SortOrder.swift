@@ -26,71 +26,85 @@ public struct SortOrder: Codable, Equatable, Sendable {
     }
 }
 
-private struct SortEntry {
-    var item: FileItem
-    var kindName: String
+/// Position of every item in the natural name order (items that are equal by name share a
+/// rank). Cheap byte keys decide most comparisons; the system comparison settles the rest.
+func nameRanks(_ items: [FileItem]) -> [Int32] {
+    let count = items.count
+    let keys = items.map { NameKey.make($0.displayName) }
+
+    // Total order on indexes: localized, then the plain name. Equal names stay equal.
+    func compare(_ a: Int32, _ b: Int32) -> ComparisonResult {
+        let i = Int(a), j = Int(b)
+        if let x = keys[i], let y = keys[j], let result = NameKey.compare(x, y) { return result }
+        let result = items[i].displayName.localizedStandardCompare(items[j].displayName)
+        if result != .orderedSame { return result }
+        let x = items[i].name
+        let y = items[j].name
+        if x == y { return .orderedSame }
+        return x < y ? .orderedAscending : .orderedDescending
+    }
+
+    var order = Array(0..<Int32(count))
+    order.sort { compare($0, $1) == .orderedAscending }
+
+    var ranks = [Int32](repeating: 0, count: count)
+    var rank: Int32 = 0
+    for position in 0..<count {
+        if position > 0 && compare(order[position - 1], order[position]) != .orderedSame {
+            rank += 1
+        }
+        ranks[Int(order[position])] = rank
+    }
+    return ranks
 }
 
 /// Thread-safe, deterministic. Folders (including symlinked folders) always come first.
 public func sorted(_ items: [FileItem], by order: SortOrder) -> [FileItem] {
     let ascending = order.ascending
-    let key = order.key
+    let ranks = nameRanks(items)
+    let kindNames: [String] = order.key == .kind ? items.map { FileKinds.name(for: $0) } : []
+    let kindFolded: [String] = kindNames.map { $0.lowercased() }
 
-    func nameOrder(_ a: FileItem, _ b: FileItem) -> ComparisonResult {
-        let result = a.displayName.localizedStandardCompare(b.displayName)
-        if result != .orderedSame { return result }
-        if a.name == b.name { return .orderedSame }
-        return a.name < b.name ? .orderedAscending : .orderedDescending
+    func directed<T: Comparable>(_ x: T, _ y: T) -> Int {
+        if x == y { return 0 }
+        return (x < y) == ascending ? -1 : 1
     }
 
-    func directed<T: Comparable>(_ x: T, _ y: T) -> ComparisonResult {
-        if x == y { return .orderedSame }
-        return (x < y) == ascending ? .orderedAscending : .orderedDescending
-    }
-
-    func fallback(_ a: FileItem, _ b: FileItem) -> Bool {
-        let result = nameOrder(a, b)
-        if result != .orderedSame { return result == .orderedAscending }
-        return a.fileID < b.fileID
-    }
-
-    func before(_ a: SortEntry, _ b: SortEntry) -> Bool {
-        let aFolder = a.item.kind == .folder
-        let bFolder = b.item.kind == .folder
+    func before(_ a: Int32, _ b: Int32) -> Bool {
+        let i = Int(a), j = Int(b)
+        let aFolder = items[i].kind == .folder
+        let bFolder = items[j].kind == .folder
         if aFolder != bFolder { return aFolder }
-        var result = ComparisonResult.orderedSame
-        switch key {
+        var result = 0
+        switch order.key {
         case .name:
-            let r = nameOrder(a.item, b.item)
-            if r != .orderedSame { return (r == .orderedAscending) == ascending }
-            return a.item.fileID < b.item.fileID
+            // Descending names reverse the order, equal names keep file ID order.
+            result = directed(ranks[i], ranks[j])
+            if result != 0 { return result < 0 }
+            return items[i].fileID < items[j].fileID
         case .modified:
-            result = directed(a.item.modified, b.item.modified)
+            result = directed(items[i].modified, items[j].modified)
         case .kind:
             if !aFolder {
-                result = a.kindName == b.kindName ? .orderedSame
-                    : directed(a.kindName.lowercased(), b.kindName.lowercased())
-                if result == .orderedSame && a.kindName != b.kindName {
-                    result = directed(a.kindName, b.kindName)
-                }
+                result = directed(kindFolded[i], kindFolded[j])
+                if result == 0 { result = directed(kindNames[i], kindNames[j]) }
             }
         case .size:
-            if !aFolder, let x = a.item.size, let y = b.item.size {
-                result = directed(x, y)
-            } else if !aFolder {
-                // Files before packages and files without a size.
-                let aHas = a.item.size != nil
-                let bHas = b.item.size != nil
-                if aHas != bHas { return aHas }
+            if !aFolder {
+                switch (items[i].size, items[j].size) {
+                case let (x?, y?): result = directed(x, y)
+                case (.some, nil): return true
+                case (nil, .some): return false
+                case (nil, nil): break
+                }
             }
         }
-        if result != .orderedSame { return result == .orderedAscending }
-        return fallback(a.item, b.item)
+        if result != 0 { return result < 0 }
+        if ranks[i] != ranks[j] { return ranks[i] < ranks[j] }
+        return items[i].fileID < items[j].fileID
     }
 
-    var entries = items.map {
-        SortEntry(item: $0, kindName: key == .kind ? FileKinds.name(for: $0) : "")
-    }
-    entries.sort(by: before)
-    return entries.map(\.item)
+    var indexes = Array(0..<Int32(items.count))
+    indexes.sort(by: before)
+    return indexes.map { items[Int($0)] }
 }
