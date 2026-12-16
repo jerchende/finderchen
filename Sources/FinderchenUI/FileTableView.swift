@@ -13,7 +13,7 @@ final class FileTableView: NSTableView, NSTextInputClient {
     var onKey: ((Key, NSEvent) -> Bool)?
     /// An arrow, Page Up/Down or other navigation key was pressed.
     var onNavigation: (() -> Void)?
-    var onMouseDown: (() -> Void)?
+    var onMouseDown: ((NSEvent) -> Void)?
 
     private var marked: NSAttributedString?
     private var textArrived = false
@@ -21,7 +21,7 @@ final class FileTableView: NSTableView, NSTextInputClient {
     override var acceptsFirstResponder: Bool { true }
 
     override func mouseDown(with event: NSEvent) {
-        onMouseDown?()
+        onMouseDown?(event)
         super.mouseDown(with: event)
     }
 

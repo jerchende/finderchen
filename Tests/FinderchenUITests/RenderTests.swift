@@ -33,7 +33,7 @@ final class RenderTests: XCTestCase {
         view.displayIgnoringOpacity(view.bounds, in: context)
         NSGraphicsContext.restoreGraphicsState()
         let data = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
-        try data.write(to: directory.appendingPathComponent("task7-\(name)-\(dark ? "dark" : "light").png"))
+        try data.write(to: directory.appendingPathComponent("task7b-\(name)-\(dark ? "dark" : "light").png"))
     }
 
     private func sample() -> [FileItem] {

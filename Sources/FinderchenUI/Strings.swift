@@ -53,6 +53,7 @@ enum Strings {
     static let yesterday = "Gestern"
     static let noValue = "–"
     static let byteUnit = "Byte"
+    static let sizeUnits = ["KB", "MB", "GB", "TB"]
 
     // File list: texts in the middle of the list
     static let loading = "Wird geladen …"
@@ -65,6 +66,7 @@ enum Strings {
 
     // File list: status bar
     static let clearFilter = "Filter löschen"
+    static let clearGlyph = "✕"
     static func filterChip(_ filter: String) -> String { "Filter: \(filter)" }
     static func itemCount(_ count: Int) -> String { count == 1 ? "1 Objekt" : "\(count) Objekte" }
     static func filterCount(shown: Int, total: Int) -> String { "\(shown) von \(total)" }

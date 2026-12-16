@@ -44,7 +44,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     private let model: FolderModel
     private let scrollView = NSScrollView()
     private let messageLabel = PassThroughLabel(labelWithString: "")
-    private let icons = IconProvider()
+    private let icons: IconProvider
     /// The rows the table shows: what the model reported last.
     private var items: [FileItem]
     /// Set while the table is changed from the model so that it is not read back.
@@ -53,11 +53,16 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     private var typing = false
     /// The filter the visible name cells were made with (for the highlight).
     private var renderedFilter = ""
+    private var selectionBeforeClick = IndexSet()
+    /// True while the list itself changes the filter (typing), so the position is not restored.
+    private var changingFilter = false
 
     private var clipView: NSClipView { scrollView.contentView }
 
-    init(model: FolderModel) {
+    /// `icons` can be shared by all windows so that every icon is made once.
+    init(model: FolderModel, icons: IconProvider? = nil) {
         self.model = model
+        self.icons = icons ?? IconProvider()
         items = model.rows
         super.init(nibName: nil, bundle: nil)
         model.onChange = { [weak self] change in self?.modelChanged(change) }
@@ -90,7 +95,12 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             column.width = width
             column.minWidth = minWidth
             column.resizingMask = key == .name ? [.autoresizingMask, .userResizingMask] : .userResizingMask
-            if right { column.headerCell.alignment = .right }
+            let header = InsetHeaderCell(textCell: title)
+            header.font = column.headerCell.font
+            header.alignment = right ? .right : .left
+            header.rightInset = right ? ListMetrics.columnGap : 0
+            header.leftInset = key == .kind ? ListMetrics.columnGap : 0
+            column.headerCell = header
             return column
         }
         table.addTableColumn(column(.name, Strings.columnName, width: 360, minWidth: 160))
@@ -117,7 +127,11 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         table.onText = { [unowned self] in typed($0) }
         table.onKey = { [unowned self] key, _ in handle(key) }
         table.onNavigation = { [unowned self] in typing = false }
-        table.onMouseDown = { [unowned self] in typing = false }
+        table.onMouseDown = { [unowned self] event in
+            typing = false
+            // The selection a double click belongs to is the one from before its first click.
+            if event.clickCount <= 1 { selectionBeforeClick = table.selectedRowIndexes }
+        }
 
         scrollView.documentView = table
         scrollView.hasVerticalScroller = true
@@ -151,7 +165,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     // MARK: - Model
 
-    private func modelChanged(_ change: FolderModel.Change) {
+    func modelChanged(_ change: FolderModel.Change) {
         guard isViewLoaded else { return }
         switch change {
         case .replaced:
@@ -162,15 +176,17 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             applyModelSelection()
         case .updated:
             if items != model.rows {
-                let anchor = captureAnchor()
+                // Typing a filter shows a different list; there is no position to keep.
+                let anchor = changingFilter ? nil : captureAnchor()
                 let old = items
                 items = model.rows
                 reloadTable()
-                if let anchor { restore(anchor, from: old) }
+                if let anchor { restore(anchor, from: old) } else if changingFilter { scroll(toContentY: 0) }
             }
             applyModelSelection()
         case .state:
-            break
+            // Return and Space must never act on rows the model considers unselected.
+            applyModelSelection()
         }
         refreshSortIndicator()
         refreshFilterDisplay()
@@ -187,7 +203,9 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     /// Typing does not always report a change (when the rows stay the same), so the list looks
     /// after the highlight and the status bar itself.
     private func setFilter(_ filter: String) {
+        changingFilter = true
         model.filter = filter
+        changingFilter = false
         refreshFilterDisplay()
     }
 
@@ -236,7 +254,9 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             filter: model.filter, shown: items.count, total: model.totalCount, selected: table.numberOfSelectedRows)
         let text = messageText
         // Stripes behind a message would cut through its text.
-        table.usesAlternatingRowBackgroundColors = !items.isEmpty
+        if table.usesAlternatingRowBackgroundColors == items.isEmpty {
+            table.usesAlternatingRowBackgroundColors = !items.isEmpty
+        }
         messageLabel.stringValue = text ?? ""
         messageLabel.isHidden = text == nil
         messageLabel.setAccessibilityElement(text != nil)
@@ -353,14 +373,21 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     @objc private func doubleClicked(_ sender: Any?) {
         let command = NSApp.currentEvent?.modifierFlags.contains(.command) ?? false
-        openClicked(row: table.clickedRow, newWindow: command)
+        openClicked(row: table.clickedRow, newWindow: command, selectionBeforeClick: selectionBeforeClick)
     }
 
-    /// Opens the row, or the whole selection when the row belongs to it.
-    func openClicked(row: Int, newWindow: Bool) {
-        guard row >= 0, row < items.count else { return }
-        let targets = table.isRowSelected(row) ? selectedItems : [items[row]]
-        onOpen?(targets, newWindow)
+    /// Rows a double click opens: the selection from before the first click if the clicked row
+    /// belonged to it, otherwise only the clicked row. Command clicks change the selection
+    /// with the first click, which is why the old selection is the one that counts.
+    static func doubleClickTargets(clickedRow: Int, selectionBeforeClick: IndexSet) -> IndexSet {
+        guard clickedRow >= 0 else { return [] }
+        return selectionBeforeClick.contains(clickedRow) ? selectionBeforeClick : [clickedRow]
+    }
+
+    func openClicked(row: Int, newWindow: Bool, selectionBeforeClick before: IndexSet? = nil) {
+        let rows = Self.doubleClickTargets(clickedRow: row, selectionBeforeClick: before ?? table.selectedRowIndexes)
+        let targets = rows.compactMap { $0 < items.count ? items[$0] : nil }
+        if !targets.isEmpty { onOpen?(targets, newWindow) }
     }
 
     // MARK: - Table
@@ -391,13 +418,14 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             return cell
         }
         let cell = tableView.makeView(withIdentifier: tableColumn.identifier, owner: nil) as? TextCellView
-            ?? TextCellView(
-                identifier: tableColumn.identifier, alignment: key == .size ? .right : .left,
-                font: key == .kind ? ListMetrics.font : ListMetrics.digitFont)
+            ?? TextCellView(frame: .zero)
         switch key {
-        case .modified: cell.configure(Formatters.date(item.modified, now: Date()), hidden: item.isHidden)
-        case .size: cell.configure(Formatters.size(item.size), hidden: item.isHidden)
-        default: cell.configure(FileKinds.name(for: item), hidden: item.isHidden)
+        case .modified:
+            cell.configure(Formatters.date(item.modified, now: Date()), column: .modified, identifier: tableColumn.identifier, hidden: item.isHidden)
+        case .size:
+            cell.configure(Formatters.size(item.size), column: .size, identifier: tableColumn.identifier, hidden: item.isHidden)
+        default:
+            cell.configure(FileKinds.name(for: item), column: .kind, identifier: tableColumn.identifier, hidden: item.isHidden)
         }
         return cell
     }

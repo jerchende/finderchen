@@ -40,7 +40,7 @@ final class StatusBar: NSView {
         chip.text = filter.isEmpty ? "" : Strings.filterChip(filter)
         if !filter.isEmpty {
             countLabel.stringValue = Strings.filterCount(shown: shown, total: total)
-        } else if selected > 1 {
+        } else if selected >= 1 {
             countLabel.stringValue = Strings.selectedCount(selected: selected, total: total)
         } else {
             countLabel.stringValue = Strings.itemCount(total)
@@ -103,7 +103,7 @@ private final class ChipView: NSView {
         label.font = .systemFont(ofSize: 12)
         label.textColor = .white
         label.lineBreakMode = .byTruncatingTail
-        button.title = "✕"
+        button.title = Strings.clearGlyph
         button.font = .systemFont(ofSize: 11)
         button.isBordered = false
         button.contentTintColor = .white

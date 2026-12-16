@@ -20,16 +20,35 @@ enum Formatters {
     private static let time = formatter("HH:mm")
     private static let full = formatter("dd.MM.yy, HH:mm")
 
+    /// Start of yesterday, today and tomorrow for the day of the last `now`; the calendar is only
+    /// asked again when `now` falls on another day.
+    private struct Days {
+        var yesterday = Date.distantFuture
+        var today = Date.distantFuture
+        var tomorrow = Date.distantPast
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var days = Days()
+
+    private static func boundaries(around now: Date) -> Days {
+        lock.lock()
+        defer { lock.unlock() }
+        if now >= days.today && now < days.tomorrow { return days }
+        let today = calendar.startOfDay(for: now)
+        days = Days(
+            yesterday: calendar.date(byAdding: .day, value: -1, to: today) ?? today,
+            today: today,
+            tomorrow: calendar.date(byAdding: .day, value: 1, to: today) ?? today)
+        return days
+    }
+
     /// "Heute, 17:08", "Gestern, 14:30", otherwise "14.12.26, 22:27"; "–" for `distantPast`.
     static func date(_ date: Date, now: Date) -> String {
         if date == .distantPast { return Strings.noValue }
-        let startOfToday = calendar.startOfDay(for: now)
-        if date >= startOfToday, let tomorrow = calendar.date(byAdding: .day, value: 1, to: startOfToday), date < tomorrow {
-            return "\(Strings.today), \(time.string(from: date))"
-        }
-        if date < startOfToday, let yesterday = calendar.date(byAdding: .day, value: -1, to: startOfToday), date >= yesterday {
-            return "\(Strings.yesterday), \(time.string(from: date))"
-        }
+        let days = boundaries(around: now)
+        if date >= days.today && date < days.tomorrow { return "\(Strings.today), \(time.string(from: date))" }
+        if date >= days.yesterday && date < days.today { return "\(Strings.yesterday), \(time.string(from: date))" }
         return full.string(from: date)
     }
 
@@ -37,7 +56,7 @@ enum Formatters {
     static func size(_ bytes: Int64?) -> String {
         guard let bytes else { return Strings.noValue }
         if bytes < 1000 { return "\(max(bytes, 0)) \(Strings.byteUnit)" }
-        let units = ["KB", "MB", "GB", "TB"]
+        let units = Strings.sizeUnits
         var value = Double(bytes) / 1000
         var unit = 0
         while true {

@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import FinderchenKit
 
 enum ListMetrics {
@@ -10,13 +11,25 @@ enum ListMetrics {
     static let sidePadding: CGFloat = 6
     /// Header titles sit this far from the column edge; text cells use the same.
     static let textPadding: CGFloat = 3
+    /// Extra space between the right aligned size column and the kind column.
+    static let columnGap: CGFloat = 8
 }
 
-/// Row view that tells VoiceOver the whole row as one sentence.
+/// Row view that tells VoiceOver the whole row as one sentence. The cells inside draw
+/// themselves into this row's layer instead of owning one each.
 final class FileRowView: NSTableRowView {
     static let identifier = NSUserInterfaceItemIdentifier("fileRow")
 
     var item: FileItem?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        canDrawSubviewsIntoLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
 
     override func accessibilityLabel() -> String? {
         guard let item else { return nil }
@@ -28,114 +41,185 @@ final class FileRowView: NSTableRowView {
     }
 }
 
-/// Icon and name, laid out by hand.
-final class NameCellView: NSTableCellView {
+/// Text attributes for the three looks of a cell, made once.
+private final class TextStyle {
+    enum Look { case normal, dimmed, selected }
+
+    private let normal: [NSAttributedString.Key: Any]
+    private let dimmed: [NSAttributedString.Key: Any]
+    private let selected: [NSAttributedString.Key: Any]
+
+    init(font: NSFont, color: NSColor, alignment: NSTextAlignment, lineBreak: NSLineBreakMode) {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = lineBreak
+        style.alignment = alignment
+        func make(_ color: NSColor) -> [NSAttributedString.Key: Any] {
+            [.font: font, .foregroundColor: color, .paragraphStyle: style]
+        }
+        normal = make(color)
+        dimmed = make(.tertiaryLabelColor)
+        selected = make(.alternateSelectedControlTextColor)
+    }
+
+    func attributes(_ look: Look) -> [NSAttributedString.Key: Any] {
+        switch look {
+        case .normal: normal
+        case .dimmed: dimmed
+        case .selected: selected
+        }
+    }
+
+    static let name = TextStyle(font: ListMetrics.font, color: .labelColor, alignment: .left, lineBreak: .byTruncatingMiddle)
+    static let dates = TextStyle(font: ListMetrics.digitFont, color: .secondaryLabelColor, alignment: .left, lineBreak: .byTruncatingTail)
+    static let sizes = TextStyle(font: ListMetrics.digitFont, color: .secondaryLabelColor, alignment: .right, lineBreak: .byTruncatingTail)
+    static let kinds = TextStyle(font: ListMetrics.font, color: .secondaryLabelColor, alignment: .left, lineBreak: .byTruncatingTail)
+}
+
+/// Base of the cells: they draw their content themselves (no subviews, no text fields), so
+/// putting a row on screen costs one draw call per cell.
+class DrawnCellView: NSTableCellView {
+    fileprivate var dimmed = false
+
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { if backgroundStyle != oldValue { needsDisplay = true } }
+    }
+
+    fileprivate var look: TextStyle.Look {
+        backgroundStyle == .emphasized ? .selected : (dimmed ? .dimmed : .normal)
+    }
+
+    override func isAccessibilityElement() -> Bool { false }
+    override var isOpaque: Bool { false }
+}
+
+/// Icon and name.
+final class NameCellView: DrawnCellView {
     static let identifier = NSUserInterfaceItemIdentifier("nameCell")
 
     private static let iconSize: CGFloat = 16
     private static let gap: CGFloat = 7
-    private static let badge: NSImage? = {
-        let image = NSImage(systemSymbolName: "arrowshape.turn.up.right.fill", accessibilityDescription: nil)
-        return image?.withSymbolConfiguration(.init(pointSize: 7, weight: .bold))
-    }()
-    private static let highlightBackground = NSColor(srgbRed: 0.953, green: 0.757, blue: 0.227, alpha: 1)
-    private static let highlightText = NSColor(srgbRed: 0.114, green: 0.118, blue: 0.129, alpha: 1)
-    private static let nameStyle: NSParagraphStyle = {
-        let style = NSMutableParagraphStyle()
-        style.lineBreakMode = .byTruncatingMiddle
-        return style
-    }()
+    nonisolated(unsafe) private static var badge: NSImage?
+    private static func makeBadge() -> NSImage? {
+        if badge == nil {
+            let image = NSImage(systemSymbolName: "arrowshape.turn.up.right.fill", accessibilityDescription: nil)
+            badge = image?.withSymbolConfiguration(.init(pointSize: 7, weight: .bold))
+        }
+        return badge
+    }
 
-    private let iconView = NSImageView()
-    private let badgeView = NSImageView()
+    private(set) var text = ""
+    private var icon: NSImage?
+    private var isLink = false
+    private var highlight: NSRange?
     /// Counts configurations; an icon that arrives for an older one is dropped.
     private var generation = 0
 
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        identifier = Self.identifier
-        iconView.imageScaling = .scaleProportionallyDown
-        badgeView.image = Self.badge
-        badgeView.contentTintColor = .secondaryLabelColor
-        let label = NSTextField(labelWithString: "")
-        label.font = ListMetrics.font
-        label.lineBreakMode = .byTruncatingMiddle
-        label.cell?.truncatesLastVisibleLine = true
-        addSubview(iconView)
-        addSubview(badgeView)
-        addSubview(label)
-        textField = label
-        imageView = iconView
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
     /// `icon` gets the callback for a later, better icon and returns the one to show now.
-    func configure(item: FileItem, filter: String, icon: (_ update: @escaping (NSImage) -> Void) -> NSImage) {
+    func configure(item: FileItem, filter: String, icon provider: (_ update: @escaping (NSImage) -> Void) -> NSImage) {
+        identifier = Self.identifier
         generation += 1
         let current = generation
-        iconView.image = icon { [weak self] image in
-            if let self, self.generation == current { self.iconView.image = image }
+        icon = provider { [weak self] image in
+            if let self, self.generation == current {
+                self.icon = image
+                self.needsDisplay = true
+            }
         }
-        badgeView.isHidden = !item.isSymlink
-        let alpha: CGFloat = item.isHidden ? 0.55 : 1
-        iconView.alphaValue = alpha
-        textField?.alphaValue = alpha
+        isLink = item.isSymlink
+        dimmed = item.isHidden
+        text = item.displayName
         if !filter.isEmpty, let range = matchRange(of: filter, in: item.displayName) {
-            let text = NSMutableAttributedString(string: item.displayName, attributes: [
-                .font: ListMetrics.font, .paragraphStyle: Self.nameStyle,
-            ])
-            text.addAttributes([
-                .backgroundColor: Self.highlightBackground, .foregroundColor: Self.highlightText,
-            ], range: NSRange(range, in: item.displayName))
-            textField?.attributedStringValue = text
+            highlight = NSRange(range, in: item.displayName)
         } else {
-            textField?.stringValue = item.displayName
+            highlight = nil
         }
+        needsDisplay = true
     }
 
-    override func layout() {
-        super.layout()
+    override func draw(_ dirtyRect: NSRect) {
         let side = Self.iconSize
-        let iconY = ((bounds.height - side) / 2).rounded()
-        iconView.frame = NSRect(x: ListMetrics.sidePadding, y: iconY, width: side, height: side)
-        badgeView.frame = NSRect(x: ListMetrics.sidePadding, y: iconY, width: 8, height: 8)
-        let textX = ListMetrics.sidePadding + side + Self.gap
-        let height = ListMetrics.textHeight
-        textField?.frame = NSRect(
-            x: textX, y: ((bounds.height - height) / 2).rounded(),
-            width: max(bounds.width - textX - ListMetrics.sidePadding, 0), height: height)
+        let iconRect = NSRect(x: ListMetrics.sidePadding, y: ((bounds.height - side) / 2).rounded(), width: side, height: side)
+        icon?.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: dimmed ? 0.55 : 1)
+        if isLink, let badge = Self.makeBadge() {
+            let target = NSRect(x: iconRect.minX, y: iconRect.minY, width: 8, height: 8)
+            badge.draw(in: target, from: .zero, operation: .sourceOver, fraction: 0.8)
+        }
+        let x = ListMetrics.sidePadding + side + Self.gap
+        let rect = NSRect(
+            x: x, y: ((bounds.height - ListMetrics.textHeight) / 2).rounded(),
+            width: max(bounds.width - x - ListMetrics.sidePadding, 0), height: ListMetrics.textHeight)
+        let attributes = TextStyle.name.attributes(look)
+        guard let highlight else {
+            (text as NSString).draw(in: rect, withAttributes: attributes)
+            return
+        }
+        // Measuring with CoreText is far cheaper than with the string drawing API.
+        let line = CTLineCreateWithAttributedString(
+            NSAttributedString(string: text, attributes: [.font: ListMetrics.font]))
+        guard CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)) <= rect.width else {
+            // Truncated names: let the text system place the highlight.
+            let styled = NSMutableAttributedString(string: text, attributes: attributes)
+            styled.addAttributes([.backgroundColor: NSColor.findHighlightColor, .foregroundColor: NSColor.black], range: highlight)
+            styled.draw(in: rect)
+            return
+        }
+        // The name fits: draw it, paint the hit over it and draw the name again, in black and
+        // clipped to the hit.
+        let start = CTLineGetOffsetForStringIndex(line, highlight.location, nil)
+        let end = CTLineGetOffsetForStringIndex(line, NSMaxRange(highlight), nil)
+        let hitRect = NSRect(x: rect.minX + start, y: rect.minY - 1, width: end - start, height: rect.height + 1)
+        (text as NSString).draw(in: rect, withAttributes: attributes)
+        NSGraphicsContext.saveGraphicsState()
+        hitRect.clip()
+        NSColor.findHighlightColor.setFill()
+        hitRect.fill()
+        var hitAttributes = attributes
+        hitAttributes[.foregroundColor] = NSColor.black
+        (text as NSString).draw(in: rect, withAttributes: hitAttributes)
+        NSGraphicsContext.restoreGraphicsState()
     }
 }
 
-/// One line of secondary text, laid out by hand.
-final class TextCellView: NSTableCellView {
-    init(identifier: NSUserInterfaceItemIdentifier, alignment: NSTextAlignment, font: NSFont) {
-        super.init(frame: .zero)
+/// One line of secondary text.
+final class TextCellView: DrawnCellView {
+    enum Column { case modified, size, kind }
+
+    private(set) var text = ""
+    private var column = Column.modified
+
+    func configure(_ text: String, column: Column, identifier: NSUserInterfaceItemIdentifier, hidden: Bool) {
         self.identifier = identifier
-        let label = NSTextField(labelWithString: "")
-        label.font = font
-        label.textColor = .secondaryLabelColor
-        label.alignment = alignment
-        label.lineBreakMode = .byTruncatingTail
-        addSubview(label)
-        textField = label
+        self.column = column
+        self.text = text
+        dimmed = hidden
+        needsDisplay = true
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    func configure(_ text: String, hidden: Bool) {
-        textField?.stringValue = text
-        textField?.alphaValue = hidden ? 0.55 : 1
+    override func draw(_ dirtyRect: NSRect) {
+        let style: TextStyle
+        var left = ListMetrics.textPadding
+        var right = ListMetrics.textPadding
+        switch column {
+        case .modified: style = .dates
+        case .size: style = .sizes; right += ListMetrics.columnGap
+        case .kind: style = .kinds; left += ListMetrics.columnGap
+        }
+        let rect = NSRect(
+            x: left, y: ((bounds.height - ListMetrics.textHeight) / 2).rounded(),
+            width: max(bounds.width - left - right, 0), height: ListMetrics.textHeight)
+        (text as NSString).draw(in: rect, withAttributes: style.attributes(look))
     }
+}
 
-    override func layout() {
-        super.layout()
-        let height = ListMetrics.textHeight
-        textField?.frame = NSRect(
-            x: ListMetrics.textPadding, y: ((bounds.height - height) / 2).rounded(),
-            width: max(bounds.width - 2 * ListMetrics.textPadding, 0), height: height)
+/// Header title with room next to the neighbouring right aligned or left aligned column.
+final class InsetHeaderCell: NSTableHeaderCell {
+    var leftInset: CGFloat = 0
+    var rightInset: CGFloat = 0
+
+    override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
+        var frame = cellFrame
+        frame.origin.x += leftInset
+        frame.size.width = max(frame.width - leftInset - rightInset, 0)
+        super.drawInterior(withFrame: frame, in: controlView)
     }
 }

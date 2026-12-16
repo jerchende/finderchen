@@ -80,7 +80,7 @@ final class Harness {
     var names: [String] { list.table.numberOfRows == 0 ? [] : (0..<list.table.numberOfRows).compactMap { name(at: $0) } }
 
     func name(at row: Int) -> String? {
-        (list.table.view(atColumn: 0, row: row, makeIfNecessary: true) as? NameCellView)?.textField?.stringValue
+        (list.table.view(atColumn: 0, row: row, makeIfNecessary: true) as? NameCellView)?.text
     }
 
     var selectedNames: [String] { list.selectedItems.map(\.name) }
@@ -178,7 +178,7 @@ final class FileListTests: XCTestCase {
         h.space()
         XCTAssertEqual(h.previews.count, 1)
         h.type("e")
-        h.list.table.onMouseDown?()
+        h.list.table.onMouseDown?(NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
         h.space()
         XCTAssertEqual(h.previews.count, 2)
         XCTAssertEqual(h.model.filter, "e")
@@ -233,6 +233,36 @@ final class FileListTests: XCTestCase {
         XCTAssertEqual(h.opened[3].0.map(\.name), [h.names[4]])
         h.list.openClicked(row: -1, newWindow: false)
         XCTAssertEqual(h.opened.count, 4)
+    }
+
+    func testDoubleClickTargetsRule() {
+        let rule = FileListController.doubleClickTargets
+        XCTAssertEqual(rule(2, [1, 2, 3]), [1, 2, 3])
+        XCTAssertEqual(rule(5, [1, 2, 3]), [5])
+        XCTAssertEqual(rule(5, []), [5])
+        XCTAssertEqual(rule(-1, [1, 2]), [])
+    }
+
+    func testCommandDoubleClickOpensClickedRowWithPreviousSelection() {
+        let h = Harness(sample())
+        h.open(waitingFor: 5)
+        // Command clicking a selected row removed it from the selection; the old one counts.
+        h.list.table.selectRowIndexes([0, 1], byExtendingSelection: false)
+        h.list.table.deselectRow(1)
+        h.list.openClicked(row: 1, newWindow: true, selectionBeforeClick: [0, 1])
+        XCTAssertEqual(h.opened[0].0.map(\.name), [h.names[0], h.names[1]])
+        XCTAssertTrue(h.opened[0].1)
+        h.list.openClicked(row: 3, newWindow: true, selectionBeforeClick: [0, 1])
+        XCTAssertEqual(h.opened[1].0.map(\.name), [h.names[3]])
+    }
+
+    func testStateChangeAppliesModelSelection() {
+        let h = Harness(sample())
+        h.open(waitingFor: 5)
+        h.list.table.deselectAll(nil)
+        h.model.selection = [h.names[2]]
+        h.list.modelChanged(.state)
+        XCTAssertEqual(h.selectedNames, [h.names[2]])
     }
 
     func testCommandDoubleClickOpensNewWindow() {
@@ -352,6 +382,10 @@ final class FileListTests: XCTestCase {
         h.open(waitingFor: 21)
         let bar = h.list.statusBar
         XCTAssertEqual(bar.countText, "21 Objekte")
+        h.list.table.selectRowIndexes([5], byExtendingSelection: false)
+        XCTAssertEqual(bar.countText, "1 von 21 ausgewählt")
+        h.list.table.deselectAll(nil)
+        XCTAssertEqual(bar.countText, "21 Objekte")
         XCTAssertNil(bar.freeSpaceText)
         h.list.freeBytes = 128_000_000_000
         XCTAssertEqual(bar.freeSpaceText, "128 GB frei")
@@ -365,7 +399,7 @@ final class FileListTests: XCTestCase {
         bar.clickClear()
         XCTAssertEqual(h.model.filter, "")
         XCTAssertFalse(bar.isChipVisible)
-        XCTAssertEqual(bar.countText, "21 Objekte")
+        XCTAssertEqual(bar.countText, "1 von 21 ausgewählt", "the first match stays selected")
         let single = Harness([file("a.txt")])
         single.open(waitingFor: 1)
         XCTAssertEqual(single.list.statusBar.countText, "1 Objekt")
@@ -375,7 +409,7 @@ final class FileListTests: XCTestCase {
         let h = Harness([folder("Ordner A"), file("a.txt", size: 182_000, modified: 0), file("b.txt", size: nil)])
         h.open(waitingFor: 3)
         func text(_ column: Int, _ row: Int) -> String? {
-            (h.list.table.view(atColumn: column, row: row, makeIfNecessary: true) as? TextCellView)?.textField?.stringValue
+            (h.list.table.view(atColumn: column, row: row, makeIfNecessary: true) as? TextCellView)?.text
         }
         XCTAssertEqual(text(2, 0), "–")
         XCTAssertEqual(text(3, 0), "Ordner")

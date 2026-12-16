@@ -4,7 +4,9 @@ import UniformTypeIdentifiers
 
 /// Icons for the list. Type icons come from the file extension alone and are cached by it;
 /// folders and packages may have their own icon, which needs a file access, so that one is
-/// loaded on a background queue and delivered later.
+/// loaded and rendered on a background queue and delivered later. One provider can serve all
+/// windows. A cached real icon is only refreshed after the cache evicted it, so a folder whose
+/// icon changed shows the old one until then.
 @MainActor
 final class IconProvider {
     /// Newest requests first; older ones are dropped once more than `limit` wait, so rows that
@@ -53,9 +55,9 @@ final class IconProvider {
     private let realIcons = NSCache<NSString, NSImage>()
     private var typeIcons: [String: NSImage] = [:]
     private var waiting: [String: [(NSImage) -> Void]] = [:]
-    private lazy var folderIcon = Self.sized(NSWorkspace.shared.icon(for: .folder))
-    private lazy var fileIcon = Self.sized(NSWorkspace.shared.icon(for: .data))
-    private lazy var packageIcon = Self.sized(NSWorkspace.shared.icon(for: .package))
+    private lazy var folderIcon = Self.render(NSWorkspace.shared.icon(for: .folder))
+    private lazy var fileIcon = Self.render(NSWorkspace.shared.icon(for: .data))
+    private lazy var packageIcon = Self.render(NSWorkspace.shared.icon(for: .package))
 
     init(cacheLimit: Int = 1000, backlogLimit: Int = 64) {
         realIcons.countLimit = cacheLimit
@@ -93,7 +95,7 @@ final class IconProvider {
         default: break
         }
         if let cached = typeIcons[ext] { return cached }
-        let image = UTType(filenameExtension: ext).map { Self.sized(NSWorkspace.shared.icon(for: $0)) } ?? fileIcon
+        let image = UTType(filenameExtension: ext).map { Self.render(NSWorkspace.shared.icon(for: $0)) } ?? fileIcon
         typeIcons[ext] = image
         return image
     }
@@ -102,7 +104,7 @@ final class IconProvider {
         let backlog = backlog
         queue.async { [weak self] in
             while let path = backlog.pop() {
-                let delivery = Delivery(path: path, image: Self.sized(NSWorkspace.shared.icon(forFile: path)))
+                let delivery = Delivery(path: path, image: Self.render(NSWorkspace.shared.icon(forFile: path)))
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated { self?.deliver(delivery) }
                 }
@@ -116,10 +118,27 @@ final class IconProvider {
         for callback in callbacks { callback(delivery.image) }
     }
 
-    private nonisolated static func sized(_ image: NSImage) -> NSImage {
-        let copy = image.copy() as? NSImage ?? image
-        copy.size = size
-        return copy
+    /// Draws `source` into a bitmap of 16 pt at 1x and 2x. System icons render lazily, when they
+    /// are first drawn; the returned image holds only pixels, so drawing it on the main thread
+    /// is cheap. Safe to call off the main thread.
+    nonisolated static func render(_ source: NSImage) -> NSImage {
+        let result = NSImage(size: size)
+        for scale in 1...2 {
+            let pixels = Int(size.width) * scale
+            guard let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8, samplesPerPixel: 4,
+                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+            else { continue }
+            // The size has to be set before the context exists, or it draws in pixels.
+            rep.size = size
+            guard let context = NSGraphicsContext(bitmapImageRep: rep) else { continue }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = context
+            source.draw(in: NSRect(origin: .zero, size: size), from: .zero, operation: .sourceOver, fraction: 1)
+            NSGraphicsContext.restoreGraphicsState()
+            result.addRepresentation(rep)
+        }
+        return result
     }
 
     private static func path(of item: FileItem, in folder: URL) -> String {
