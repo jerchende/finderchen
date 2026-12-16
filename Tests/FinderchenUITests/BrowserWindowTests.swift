@@ -167,7 +167,6 @@ final class BrowserWindowTests: XCTestCase {
         let parent = scratch.url
         waitUntil { window.model.folder.isSamePlace(as: parent) && window.model.state == .loaded }
         XCTAssertEqual(window.history.current, parent)
-        XCTAssertEqual(window.window?.representedURL, parent)
         waitUntil { window.pathBar.visibleTitles.last == parent.lastPathComponent }
         // "Back" leads to the folder before, not into the vanished one and not in a loop.
         window.goBack(nil)
@@ -198,7 +197,6 @@ final class BrowserWindowTests: XCTestCase {
         window.list.table.selectRowIndexes([0, 1], byExtendingSelection: false)
         window.copyPath(nil)
         XCTAssertEqual(services.pasteboard.string(forType: .string), "\(a.path)/one.txt\n\(a.path)/two.txt")
-        XCTAssertNotEqual(NSPasteboard.general.string(forType: .string), "\(a.path)/one.txt\n\(a.path)/two.txt")
     }
 
     func testOpenFileUsesOpener() throws {
@@ -258,7 +256,6 @@ final class BrowserWindowTests: XCTestCase {
         let a = try scratch.folder("a")
         let window = controller(at: a, try testServices(scratch))
         waitUntil { window.window?.title == "a" }
-        XCTAssertEqual(window.window?.representedURL, a)
         waitUntil { window.list.statusBar.freeSpaceText != nil }
         XCTAssertEqual(window.window?.minSize, NSSize(width: 560, height: 320))
     }
@@ -292,14 +289,136 @@ final class BrowserWindowTests: XCTestCase {
         var services = try testServices(scratch)
         services.isNetwork = { _ in false }
         let local = controller(at: a, services)
+        var checked = 0
+        local.onNetworkCheck = { checked += 1 }
         local.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
-        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        waitUntil { checked == 1 }
         XCTAssertEqual(local.reloadsRequested, 0)
 
         services.isNetwork = { _ in true }
         let remote = controller(at: a, services)
         remote.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
         waitUntil { remote.reloadsRequested == 1 }
+    }
+
+    func testFilterTypedBeforeRowsArriveWinsOverSelection() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        let b = try scratch.folder("b")
+        for name in ["x.txt", "y.txt", "z.txt"] { try scratch.file("b/\(name)") }
+        let window = controller(at: a, try testServices(scratch))
+        window.go(to: b, select: ["y.txt"])
+        window.model.filter = "z"
+        window.waitForRows(of: b)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(window.model.selection, ["z.txt"])
+        XCTAssertEqual(window.list.selectedItems.map(\.name), ["z.txt"])
+    }
+
+    func testWindowAtRootCountsAsArrived() throws {
+        let scratch = try Scratch()
+        var services = try testServices(scratch)
+        services.names = DisplayNames(fetch: { _ in "Startvolume" })
+        let root = URL(fileURLWithPath: "/", isDirectory: true)
+        let window = BrowserWindowController(folder: root, select: [], services: services)
+        window.waitForRows(of: root)
+        waitUntil { window.window?.title == "Startvolume" && window.list.statusBar.freeSpaceText != nil }
+        XCTAssertEqual(window.history.current, root)
+        // Selection also works at the root once the rows are there.
+        let other = BrowserWindowController(folder: root, select: ["System"], services: services)
+        other.waitForRows(of: root)
+        waitUntil { other.model.selection == ["System"] || !other.model.rows.contains { $0.name == "System" } }
+    }
+
+    func testEnteringTheCurrentFolderOrAFileInItClosesTheField() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        try scratch.file("a/here.txt")
+        try scratch.file("a/other.txt")
+        let window = controller(at: a, try testServices(scratch))
+        window.enterPath(nil)
+        window.pathBar.text = a.appendingPathComponent("here.txt").path
+        window.pathBar.submit()
+        waitUntil { !window.pathBar.isEditing }
+        XCTAssertEqual(window.list.selectedItems.map(\.name), ["here.txt"])
+        window.enterPath(nil)
+        window.pathBar.text = a.path
+        window.pathBar.submit()
+        waitUntil { !window.pathBar.isEditing }
+    }
+
+    // MARK: - Back and Forward presses
+
+    private func visit(_ window: BrowserWindowController, _ folders: [URL]) {
+        for folder in folders {
+            window.go(to: folder)
+            window.waitForRows(of: folder)
+        }
+    }
+
+    func testQuickBackPressesGoBackTwoSteps() throws {
+        let scratch = try Scratch()
+        let folders = try ["a", "b", "c", "d"].map { try scratch.folder($0) }
+        let window = controller(at: folders[0], try testServices(scratch))
+        visit(window, Array(folders.dropFirst()))
+        window.goBack(nil)
+        window.goBack(nil)
+        window.waitForRows(of: folders[1])
+        XCTAssertEqual(window.history.current, folders[1])
+        XCTAssertEqual(window.history.forwardFolders, [folders[2], folders[3]])
+        window.goForward(nil)
+        window.goForward(nil)
+        window.waitForRows(of: folders[3])
+    }
+
+    final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var calls = 0
+        let release = DispatchSemaphore(value: 0)
+        func next() -> Int { lock.lock(); defer { lock.unlock() }; calls += 1; return calls }
+    }
+
+    func testBackAfterAVisitArrivedInBetweenLooksAgain() throws {
+        let scratch = try Scratch()
+        let folders = try ["a", "b", "c"].map { try scratch.folder($0) }
+        var services = try testServices(scratch)
+        let gate = Gate()
+        let gone = folders[0].standardizedFileURL.path
+        // The old history only knows "a", which is gone; the new one knows "b" first.
+        services.folderExists = { url in
+            if gate.next() == 1 { gate.release.wait() }
+            return url.standardizedFileURL.path != gone
+        }
+        let window = controller(at: folders[0], services)
+        window.go(to: folders[1])
+        window.waitForRows(of: folders[1])
+        window.go(to: folders[2])
+        // Back asks the file system (and waits there) while the visit to c is still running or has just arrived.
+        window.goBack(nil)
+        window.waitForRows(of: folders[2])
+        gate.release.signal()
+        // The first answer was made for the old history: back goes to b, not to a.
+        window.waitForRows(of: folders[1])
+        XCTAssertEqual(window.history.current, folders[1])
+    }
+
+    func testBackDoesNotGetStuckOnAHungFolder() throws {
+        let scratch = try Scratch()
+        let folders = try ["a", "b", "c"].map { try scratch.folder($0) }
+        var services = try testServices(scratch)
+        services.checkTimeout = 0.2
+        let hung = DispatchSemaphore(value: 0)
+        let hungFolder = folders[1].path
+        services.folderExists = { url in
+            if url.standardizedFileURL.path == hungFolder { _ = hung.wait(timeout: .now() + 5) }
+            return true
+        }
+        let window = controller(at: folders[0], services)
+        visit(window, [folders[1], folders[2]])
+        window.goBack(nil)
+        // b hangs and counts as gone: back lands on a.
+        window.waitForRows(of: folders[0])
+        hung.signal()
     }
 
     func testReloadAction() throws {

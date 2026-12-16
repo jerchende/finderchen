@@ -104,6 +104,93 @@ final class PathBarTests: XCTestCase {
         XCTAssertEqual(names.names(for: urls) { _ in XCTFail("cached") }, ["Name /", "Name Users"])
     }
 
+    func testNamesAreNotLookedUpTwiceWhileRunning() {
+        final class Counter: @unchecked Sendable {
+            let lock = NSLock()
+            var count = 0
+            let gate = DispatchSemaphore(value: 0)
+        }
+        let counter = Counter()
+        let names = DisplayNames(fetch: { url in
+            counter.lock.lock()
+            counter.count += 1
+            counter.lock.unlock()
+            counter.gate.wait()
+            return "N " + url.lastPathComponent
+        })
+        let urls = [URL(fileURLWithPath: "/Users", isDirectory: true)]
+        var first: [String]?
+        var second: [String]?
+        _ = names.names(for: urls) { first = $0 }
+        _ = names.names(for: urls) { second = $0 }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        counter.gate.signal()
+        waitUntil { first != nil && second != nil }
+        XCTAssertEqual(counter.count, 1)
+        // The next navigation looks again.
+        _ = names.names(for: urls) { _ in }
+        counter.gate.signal()
+        waitUntil { counter.count == 2 }
+    }
+
+    func testColumnsHideArtFirstThenGroesse() {
+        let minimums: [FinderchenKit.SortOrder.Key: CGFloat] = [.name: 100, .modified: 100, .size: 80, .kind: 90]
+        XCTAssertEqual(ColumnFit.hidden(available: 400, minimums: minimums), [])
+        XCTAssertEqual(ColumnFit.hidden(available: 369, minimums: minimums), [.kind])
+        XCTAssertEqual(ColumnFit.hidden(available: 280, minimums: minimums), [.kind])
+        XCTAssertEqual(ColumnFit.hidden(available: 279, minimums: minimums), [.kind, .size])
+        XCTAssertEqual(ColumnFit.hidden(available: 10, minimums: minimums), [.kind, .size])
+        XCTAssertEqual(ColumnFit.available(contentWidth: 370, insets: NSEdgeInsets(top: 0, left: 14, bottom: 0, right: 16), spacing: 12), 328)
+        // Real minimums: dates and sizes keep their full width at the smallest window.
+        let narrow = ColumnFit.hidden(available: 370, minimums: ColumnFit.minimums)
+        XCTAssertFalse(narrow.contains(.size))
+        XCTAssertTrue(narrow.contains(.kind))
+        XCTAssertTrue(ColumnFit.hidden(available: 1000, minimums: ColumnFit.minimums).isEmpty)
+    }
+
+    func testDoubleClickActionFollowsTheSystemSetting() {
+        XCTAssertEqual(TitleBarGesture.doubleClick(for: "Maximize"), .zoom)
+        XCTAssertEqual(TitleBarGesture.doubleClick(for: "Minimize"), .minimize)
+        XCTAssertEqual(TitleBarGesture.doubleClick(for: "None"), .none)
+        XCTAssertEqual(TitleBarGesture.doubleClick(for: nil), .zoom)
+        XCTAssertEqual(TitleBarGesture.doubleClick(for: nil, legacyMinimize: true), .minimize)
+    }
+
+    private func press(_ clickCount: Int, in window: NSWindow) -> NSEvent {
+        NSEvent.mouseEvent(
+            with: .leftMouseDown, location: NSPoint(x: 5, y: 5), modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clickCount, pressure: 1)!
+    }
+
+    func testDoubleClickOnFreeAreaIsATitleBarClickNotAnEdit() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        let window = BrowserWindowController(folder: a, select: [], services: try testServices(scratch))
+        window.waitForRows(of: a)
+        let host = try XCTUnwrap(window.window)
+        var doubleClicks = 0
+        window.pathBar.pathAreaGesture.onDoubleClick = { _ in doubleClicks += 1 }
+        window.pathBar.pathAreaMouseDown(press(2, in: host))
+        XCTAssertEqual(doubleClicks, 1)
+        RunLoop.current.run(until: Date().addingTimeInterval(NSEvent.doubleClickInterval + 0.1))
+        XCTAssertFalse(window.pathBar.isEditing)
+    }
+
+    func testSingleClickOpensTheFieldAfterTheDoubleClickInterval() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        let window = BrowserWindowController(folder: a, select: [], services: try testServices(scratch))
+        window.waitForRows(of: a)
+        let host = try XCTUnwrap(window.window)
+        let up = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: NSPoint(x: 5, y: 5), modifierFlags: [], timestamp: 0,
+            windowNumber: host.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
+        NSApp.postEvent(up, atStart: false)
+        window.pathBar.pathAreaMouseDown(press(1, in: host))
+        XCTAssertFalse(window.pathBar.isEditing, "not before the double click interval has passed")
+        waitUntil { window.pathBar.isEditing }
+    }
+
     // MARK: - In a window
 
     func testClickOnSegmentOpensIt() throws {

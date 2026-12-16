@@ -65,6 +65,12 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     /// True while the list itself changes the filter (typing), so the position is not restored.
     private var changingFilter = false
 
+    private var clipObserver: NSObjectProtocol?
+
+    deinit {
+        if let clipObserver { NotificationCenter.default.removeObserver(clipObserver) }
+    }
+
     private var clipView: NSClipView { scrollView.contentView }
 
     /// `icons` can be shared by all windows so that every icon is made once.
@@ -112,10 +118,10 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             column.headerCell = header
             return column
         }
-        table.addTableColumn(column(.name, Strings.columnName, width: 360, minWidth: 120))
-        table.addTableColumn(column(.modified, Strings.columnModified, width: 130, minWidth: 90))
-        table.addTableColumn(column(.size, Strings.columnSize, width: 90, minWidth: 60, right: true))
-        table.addTableColumn(column(.kind, Strings.columnKind, width: 130, minWidth: 70))
+        table.addTableColumn(column(.name, Strings.columnName, width: 360, minWidth: ColumnFit.minimums[.name]!))
+        table.addTableColumn(column(.modified, Strings.columnModified, width: 140, minWidth: ColumnFit.minimums[.modified]!))
+        table.addTableColumn(column(.size, Strings.columnSize, width: 90, minWidth: ColumnFit.minimums[.size]!, right: true))
+        table.addTableColumn(column(.kind, Strings.columnKind, width: 130, minWidth: ColumnFit.minimums[.kind]!))
         table.headerView = NSTableHeaderView(frame: NSRect(x: 0, y: 0, width: 0, height: ListMetrics.headerHeight))
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         table.rowHeight = ListMetrics.rowHeight
@@ -145,6 +151,16 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         }
 
         scrollView.documentView = table
+        // A scroller appearing or going changes the room the columns have.
+        clipView.postsFrameChangedNotifications = true
+        clipObserver = NotificationCenter.default.addObserver(
+            forName: NSView.frameDidChangeNotification, object: clipView, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.fitColumns(to: self.clipView.bounds.width)
+            }
+        }
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
@@ -175,17 +191,46 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             x: 20, y: max(bounds.height - top - labelHeight, barHeight), width: max(bounds.width - 40, 0), height: labelHeight)
     }
 
-    /// A narrow window must not push the right columns out of sight: they give way first, the
-    /// name last, each down to its minimum.
-    private func fitColumns(to width: CGFloat) {
+    /// A narrow window never cuts off sizes and dates: when the columns do not fit at their
+    /// minimum, "Art" goes first, then "Größe"; they return when there is room. What is left
+    /// shrinks from the right, the name last.
+    /// Measured once: the table's inset style puts room at both ends and between the columns.
+    private var columnSpacing: CGFloat = 6
+    private var tableSide: CGFloat = 10
+    private var shownColumnCount: Int { table.tableColumns.filter { !$0.isHidden }.count }
+
+    private func tableInsets() -> NSEdgeInsets {
         let columns = table.tableColumns
-        var overflow = columns.reduce(0) { $0 + $1.width } - width
-        guard overflow > 0.5 else { return }
-        for column in columns.reversed() where overflow > 0 {
+        let shown = columns.indices.filter { !columns[$0].isHidden }
+        if let first = shown.first, let last = shown.last, shown.count > 1 {
+            let span = table.rect(ofColumn: last).maxX - table.rect(ofColumn: first).minX
+            let widths = shown.reduce(0) { $0 + columns[$1].width }
+            if span > 0 { columnSpacing = max((span - widths) / CGFloat(shown.count - 1), 0) }
+            tableSide = max(table.rect(ofColumn: first).minX, 0)
+        }
+        let scroll = scrollView.contentInsets
+        return NSEdgeInsets(top: 0, left: scroll.left + tableSide, bottom: 0, right: scroll.right + tableSide)
+    }
+
+    private func fitColumns(to width: CGFloat) {
+        let available = ColumnFit.available(
+            contentWidth: width, insets: tableInsets(), spacing: columnSpacing * CGFloat(max(shownColumnCount - 1, 0)))
+        let hidden = ColumnFit.hidden(available: available, minimums: ColumnFit.minimums)
+        for column in table.tableColumns {
+            let key = Self.key(of: column)
+            if column.isHidden != hidden.contains(key) { column.isHidden = hidden.contains(key) }
+        }
+        let shown = table.tableColumns.filter { !$0.isHidden }
+        guard let name = shown.first(where: { Self.key(of: $0) == .name }) else { return }
+        let others = shown.filter { $0 !== name }
+        var overflow = others.reduce(0) { $0 + $1.width } + name.minWidth - available
+        for column in others.reversed() where overflow > 0 {
             let cut = min(max(column.width - column.minWidth, 0), overflow)
             column.width -= cut
             overflow -= cut
         }
+        // The name takes what is left, so the table is exactly as wide as the list.
+        name.width = max(available - others.reduce(0) { $0 + $1.width }, name.minWidth)
     }
 
     // MARK: - Model

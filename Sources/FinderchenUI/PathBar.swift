@@ -2,12 +2,30 @@ import AppKit
 import FinderchenKit
 
 /// Translated folder names for the path bar and window titles. Reading a name touches the file
-/// system, so it happens in the background; the main thread only ever sees the cache.
+/// system, so it happens in the background; the main thread only ever sees the cache. Every call
+/// looks the names up again (a folder may have been renamed), but a path that is still being
+/// looked up is never queued a second time.
 @MainActor
 final class DisplayNames {
     typealias Fetch = @Sendable (URL) -> String
 
+    private final class Request {
+        var remaining: Int
+        let urls: [URL]
+        let returned: [String]
+        let resolved: @MainActor ([String]) -> Void
+
+        init(remaining: Int, urls: [URL], returned: [String], resolved: @escaping @MainActor ([String]) -> Void) {
+            self.remaining = remaining
+            self.urls = urls
+            self.returned = returned
+            self.resolved = resolved
+        }
+    }
+
     private var cache: [String: String] = [:]
+    private var running: Set<String> = []
+    private var waiting: [String: [Request]] = [:]
     private let fetch: Fetch
     private static let queue = DispatchQueue(label: "net.erchen.finderchen.names", qos: .userInitiated, attributes: .concurrent)
 
@@ -17,24 +35,43 @@ final class DisplayNames {
 
     private nonisolated static func key(_ url: URL) -> String { url.standardizedFileURL.path }
 
-    /// Returns the names known now (the plain last component for the others). When some names
-    /// were missing, `resolved` is called later with all names.
+    /// Returns the names known now (the plain last component for the others). When the lookup
+    /// that follows finds other names, `resolved` is called with all names.
     func names(for urls: [URL], resolved: @escaping @MainActor ([String]) -> Void) -> [String] {
-        let missing = urls.filter { cache[Self.key($0)] == nil }
-        if !missing.isEmpty {
-            let fetch = fetch
+        let known = urls.map { cache[Self.key($0)] ?? Self.fallback($0) }
+        var unique: [String: URL] = [:]
+        for url in urls { unique[Self.key(url)] = url }
+        let request = Request(remaining: unique.count, urls: urls, returned: known, resolved: resolved)
+        var start: [(String, URL)] = []
+        for (key, url) in unique {
+            waiting[key, default: []].append(request)
+            if running.insert(key).inserted { start.append((key, url)) }
+        }
+        let fetch = fetch
+        for (key, url) in start {
+            // One task per path: a hung volume only holds its own thread.
             Self.queue.async { [weak self] in
-                let found = missing.map { (Self.key($0), fetch($0)) }
+                let name = fetch(url)
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard let self else { return }
-                        for (key, name) in found { self.cache[key] = name }
-                        resolved(urls.map { self.cache[Self.key($0)] ?? $0.lastPathComponent })
+                        self.cache[key] = name
+                        self.running.remove(key)
+                        self.complete(key)
                     }
                 }
             }
         }
-        return urls.map { cache[Self.key($0)] ?? Self.fallback($0) }
+        return known
+    }
+
+    private func complete(_ key: String) {
+        for request in waiting.removeValue(forKey: key) ?? [] {
+            request.remaining -= 1
+            guard request.remaining == 0 else { continue }
+            let now = request.urls.map { cache[Self.key($0)] ?? Self.fallback($0) }
+            if now != request.returned { request.resolved(now) }
+        }
     }
 
     private static func fallback(_ url: URL) -> String {
@@ -137,6 +174,8 @@ final class PathBar: NSView, NSTextFieldDelegate {
     private let field = NSTextField()
     private let errorLabel = NSTextField(labelWithString: "")
     private let pathArea = PathArea()
+    var pathAreaGesture: TitleBarGesture { pathArea.titleBar }
+    func pathAreaMouseDown(_ event: NSEvent) { pathArea.mouseDown(with: event) }
     private var segments: [(url: URL, name: String)] = []
     private var buttons: [SegmentButton] = []
     private let ellipsisButton = SegmentButton()
@@ -297,6 +336,7 @@ final class PathBar: NSView, NSTextFieldDelegate {
 
     /// Closes the field without telling the owner.
     func endEditing() {
+        pathArea.titleBar.cancel()
         guard isEditing else { return }
         clearError()
         field.isHidden = true
@@ -431,27 +471,78 @@ final class PathBar: NSView, NSTextFieldDelegate {
 
     // MARK: - Window dragging
 
-    /// The bar sits in the title bar: a drag on free space moves the window, a click opens the field.
+    /// The bar sits in the title bar: outside the path itself (next to the window buttons, at the
+    /// edges) it only acts as a title bar.
     override var mouseDownCanMoveWindow: Bool { false }
+
+    let titleBar = TitleBarGesture()
 
     override func mouseDown(with event: NSEvent) {
         guard let window else { return }
-        trackDragOrClick(event, in: window) { [unowned self] in beginEditing(text: currentPath) }
+        titleBar.mouseDown(event, in: window, singleClick: nil)
     }
 }
 
-/// Runs `click` for a click without movement and starts a window drag otherwise.
+/// What a mouse press on the free space of the title bar does: a drag moves the window, a double
+/// click does what the system setting for title bars says, a single click runs `singleClick`
+/// once the double click interval has passed without a second click.
 @MainActor
-func trackDragOrClick(_ event: NSEvent, in window: NSWindow, click: () -> Void) {
-    let start = event.locationInWindow
-    while let next = window.nextEvent(matching: [.leftMouseUp, .leftMouseDragged], until: .distantFuture, inMode: .eventTracking, dequeue: true) {
-        if next.type == .leftMouseUp {
-            click()
+final class TitleBarGesture {
+    enum DoubleClick: Equatable { case zoom, minimize, none }
+
+    /// `action` is the value of AppleActionOnDoubleClick, `legacyMinimize` that of AppleMiniaturizeOnDoubleClick.
+    static func doubleClick(for action: String?, legacyMinimize: Bool = false) -> DoubleClick {
+        switch action {
+        case "Minimize": return .minimize
+        case "None": return .none
+        case "Maximize", "Fill": return .zoom
+        default: return legacyMinimize ? .minimize : .zoom
+        }
+    }
+
+    var onDoubleClick: (NSWindow) -> Void = { window in
+        let defaults = UserDefaults.standard
+        switch doubleClick(
+            for: defaults.string(forKey: "AppleActionOnDoubleClick"),
+            legacyMinimize: defaults.bool(forKey: "AppleMiniaturizeOnDoubleClick"))
+        {
+        case .zoom: window.zoom(nil)
+        case .minimize: window.miniaturize(nil)
+        case .none: break
+        }
+    }
+
+    private var pending: DispatchWorkItem?
+
+    func cancel() {
+        pending?.cancel()
+        pending = nil
+    }
+
+    func mouseDown(_ event: NSEvent, in window: NSWindow, singleClick: (() -> Void)?) {
+        cancel()
+        if event.clickCount >= 2 {
+            onDoubleClick(window)
             return
         }
-        if hypot(next.locationInWindow.x - start.x, next.locationInWindow.y - start.y) > 3 {
-            window.performDrag(with: event)
-            return
+        let start = event.locationInWindow
+        while let next = window.nextEvent(
+            matching: [.leftMouseUp, .leftMouseDragged], until: .distantFuture, inMode: .eventTracking, dequeue: true)
+        {
+            if next.type == .leftMouseUp {
+                guard let singleClick else { return }
+                let item = DispatchWorkItem { [weak self] in
+                    self?.pending = nil
+                    singleClick()
+                }
+                pending = item
+                DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval, execute: item)
+                return
+            }
+            if hypot(next.locationInWindow.x - start.x, next.locationInWindow.y - start.y) > 3 {
+                window.performDrag(with: event)
+                return
+            }
         }
     }
 }
@@ -477,9 +568,11 @@ private final class PathArea: NSView {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
+    let titleBar = TitleBarGesture()
+
     override func mouseDown(with event: NSEvent) {
         guard let window else { return }
-        trackDragOrClick(event, in: window) { [weak self] in self?.onClickInFreeArea?() }
+        titleBar.mouseDown(event, in: window) { [weak self] in self?.onClickInFreeArea?() }
     }
 
     override func draw(_ dirtyRect: NSRect) {

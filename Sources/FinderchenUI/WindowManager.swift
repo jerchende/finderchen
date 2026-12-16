@@ -104,11 +104,37 @@ final class WindowManager {
 
     // MARK: - Volumes
 
-    /// Sends every window that shows something on the volume to the home folder and returns once
-    /// they have let go of it, so that the volume can be ejected.
-    func leaveVolume(_ volume: URL) async {
+    /// Sends every window that shows something on the volume to the home folder, all at the same
+    /// time, and returns once they have let go of it. False when a window did not within the limit:
+    /// the volume must not be ejected then.
+    func leaveVolume(_ volume: URL, limit: TimeInterval = 5) async -> Bool {
         let affected = controllers
-        for controller in affected { await controller.leave(volume, home: services.home) }
+        let home = services.home
+        return await withTaskGroup(of: Bool.self) { group in
+            for controller in affected {
+                group.addTask { @MainActor in await controller.leave(volume, home: home, limit: limit) }
+            }
+            var all = true
+            for await released in group where !released { all = false }
+            return all
+        }
+    }
+
+    // MARK: - Dock
+
+    /// True when a window is on screen (minimized ones are not).
+    var hasWindowOnScreen: Bool {
+        controllers.contains { $0.window.map { $0.isVisible && !$0.isMiniaturized } ?? false }
+    }
+
+    /// A click on the Dock icon: with nothing on screen (no window, or only minimized ones) a new
+    /// window opens at home, and the system does not bring a minimized one back. Returns whether
+    /// a window was opened.
+    @discardableResult
+    func handleReopen() -> Bool {
+        guard !hasWindowOnScreen else { return false }
+        newWindow(at: services.home)
+        return true
     }
 
     // MARK: - Screens

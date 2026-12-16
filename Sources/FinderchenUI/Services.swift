@@ -22,15 +22,24 @@ struct Services {
     var freeSpace: @Sendable (URL) -> Int64? = { Services.freeBytes($0) }
     /// Whether a folder is on a network volume, read in the background.
     var isNetwork: @Sendable (URL) -> Bool = { Services.isNetworkFolder($0) }
+    /// Whether a folder still exists, asked in the background before Back and Forward.
+    var folderExists: @Sendable (URL) -> Bool = { Services.isFolder($0) }
+    /// A check that takes longer counts as "folder gone", so a hung mount never blocks Back.
+    var checkTimeout: TimeInterval = 1
+    /// Background lookups that may hang are never started twice for the same path.
+    var inFlight = InFlight()
 
     nonisolated static let supportDirectoryVariable = "FINDERCHEN_SUPPORT_DIR"
 
     nonisolated static var defaultSupportDirectory: URL {
-        if let path = ProcessInfo.processInfo.environment[supportDirectoryVariable], !path.isEmpty {
+        supportDirectory(environment: ProcessInfo.processInfo.environment)
+    }
+
+    nonisolated static func supportDirectory(environment: [String: String], home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+        if let path = environment[supportDirectoryVariable], !path.isEmpty {
             return URL(fileURLWithPath: path, isDirectory: true)
         }
-        return FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/finderchen", isDirectory: true)
+        return home.appendingPathComponent("Library/Application Support/finderchen", isDirectory: true)
     }
 
     /// The small settings files are read here, once at start.
@@ -52,8 +61,33 @@ struct Services {
         return values.volumeAvailableCapacity.map(Int64.init)
     }
 
+    nonisolated static func isFolder(_ url: URL) -> Bool {
+        var isFolder: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder) && isFolder.boolValue
+    }
+
     private nonisolated static func isNetworkFolder(_ url: URL) -> Bool {
         (try? url.resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal == false
+    }
+}
+
+/// Keys of lookups that are running. A lookup on a hung volume may never return, so the same one
+/// is not started again while it runs.
+final class InFlight: @unchecked Sendable {
+    private let lock = NSLock()
+    private var keys: Set<String> = []
+
+    /// False when the key is already running.
+    func begin(_ key: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return keys.insert(key).inserted
+    }
+
+    func end(_ key: String) {
+        lock.lock()
+        keys.remove(key)
+        lock.unlock()
     }
 }
 
@@ -61,11 +95,14 @@ struct Services {
 @MainActor
 enum Opener {
     static func open(_ url: URL) {
-        NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
-            guard let error else { return }
-            let message = error.localizedDescription
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { present(failure: message, for: url) }
+        // Off the main thread: finding the application may touch slow volumes.
+        DispatchQueue.global(qos: .userInitiated).async {
+            NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+                guard let error else { return }
+                let message = error.localizedDescription
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { present(failure: message, for: url) }
+                }
             }
         }
     }

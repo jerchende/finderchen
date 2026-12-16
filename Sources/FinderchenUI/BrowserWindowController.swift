@@ -30,7 +30,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     let model: FolderModel
     let list: FileListController
     let pathBar = PathBar()
-    private(set) var history: NavigationHistory
+    private(set) var history: NavigationHistory {
+        didSet { historyVersion += 1 }
+    }
 
     /// The folder, selection or frame changed: worth saving.
     var onStateChange: ((BrowserWindowController) -> Void)?
@@ -41,6 +43,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     var onClose: ((BrowserWindowController) -> Void)?
 
     private(set) var reloadsRequested = 0
+    /// Called on the main thread after each check of a network folder (tests wait for it).
+    var onNetworkCheck: (() -> Void)?
 
     private let services: Services
 
@@ -62,10 +66,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         var scrollY: Double?
         var leaving: NavigationHistory.Entry
         var arrived = false
+        /// The window opens at "/" which the model shows already: nothing reports a new folder,
+        /// the first change of the model stands for it.
+        var awaitsFirstChange = false
     }
 
     private var pending: Pending?
-    private var stepToken = 0
+    private var stepQueue: [Direction] = []
+    private var isStepping = false
+    private var stepGeneration = 0
+    private var historyVersion = 0
     private var pathToken = 0
     private var freeSpaceToken = 0
     private var pathBarFolder: URL?
@@ -128,6 +138,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// The only way to change folders. The history takes its step when the folder is shown.
     func go(to folder: URL, select: Set<String> = []) {
         let target = folder.standardizedFileURL
+        closePathField()
         if target.isSamePlace(as: model.folder), target.isSamePlace(as: model.requestedFolder), pending == nil {
             // Already there and nothing is going on: only the selection changes.
             model.filter = ""
@@ -138,9 +149,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
 
     private func begin(_ folder: URL, kind: Pending.Kind, select: Set<String>, scrollY: Double?) {
-        stepToken += 1
+        if kind != .step {
+            // A new destination of the user replaces Back and Forward presses that wait.
+            stepQueue.removeAll()
+            stepGeneration += 1
+            isStepping = false
+        }
         closePathField()
-        pending = Pending(kind: kind, folder: folder, select: select, scrollY: scrollY, leaving: leavingEntry())
+        var next = Pending(kind: kind, folder: folder, select: select, scrollY: scrollY, leaving: leavingEntry())
+        next.awaitsFirstChange = kind == .initial && folder.isSamePlace(as: model.folder)
+        pending = next
         model.open(folder, sort: services.sorts.value.order(for: folder))
         if kind != .initial, folder.isSamePlace(as: model.folder) {
             // The rows of this folder are on screen already: nothing will be reported.
@@ -164,7 +182,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
 
     private func modelChanged(_ change: FolderModel.Change) {
-        if change == .replaced {
+        let first = pending?.awaitsFirstChange == true
+        if first { pending?.awaitsFirstChange = false }
+        if change == .replaced || first {
             arrive()
             updateTitle()
             refreshFreeSpace()
@@ -203,18 +223,37 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     private enum Direction { case back, forward }
 
+    /// Presses are counted: each one goes one step, one after the other, every time from the
+    /// history as it is then.
     private func step(_ direction: Direction) {
+        stepQueue.append(direction)
+        if !isStepping { runNextStep() }
+    }
+
+    private func runNextStep() {
+        guard let direction = stepQueue.first else {
+            isStepping = false
+            return
+        }
+        isStepping = true
         let candidates = direction == .back ? history.backFolders : history.forwardFolders
-        guard !candidates.isEmpty else { return }
-        stepToken += 1
-        let token = stepToken
+        guard !candidates.isEmpty else {
+            stepQueue.removeFirst()
+            runNextStep()
+            return
+        }
+        let generation = stepGeneration
+        let version = historyVersion
         let current = history.current
+        let exists = services.folderExists
+        let timeout = services.checkTimeout
+        let inFlight = services.inFlight
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             // Steps whose folder is gone (or is where we are) are skipped.
             var skipped = 0
             var found = false
             for candidate in candidates {
-                if !candidate.isSamePlace(as: current), Self.isFolder(candidate) {
+                if !candidate.isSamePlace(as: current), Self.check(candidate, exists, timeout, inFlight) {
                     found = true
                     break
                 }
@@ -222,8 +261,15 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self, token == self.stepToken, found else { return }
-                    self.takeStep(direction, skipping: skipped)
+                    guard let self, generation == self.stepGeneration else { return }
+                    if version != self.historyVersion {
+                        // The history changed while we looked: look again, never apply an old answer.
+                        self.runNextStep()
+                        return
+                    }
+                    self.stepQueue.removeFirst()
+                    if found { self.takeStep(direction, skipping: skipped) }
+                    self.runNextStep()
                 }
             }
         }
@@ -238,9 +284,29 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         begin(entry.folder, kind: .step, select: entry.selection, scrollY: entry.scrollY)
     }
 
-    private nonisolated static func isFolder(_ url: URL) -> Bool {
-        var isFolder: ObjCBool = false
-        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder) && isFolder.boolValue
+    private final class Answer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored = false
+        var value: Bool {
+            get { lock.lock(); defer { lock.unlock() }; return stored }
+            set { lock.lock(); stored = newValue; lock.unlock() }
+        }
+    }
+
+    /// A check that does not answer in time, or is still running from before, counts as "gone".
+    private nonisolated static func check(
+        _ url: URL, _ exists: @escaping @Sendable (URL) -> Bool, _ timeout: TimeInterval, _ inFlight: InFlight
+    ) -> Bool {
+        let key = "folder:" + url.standardizedFileURL.path
+        guard inFlight.begin(key) else { return false }
+        let answer = Answer()
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            answer.value = exists(url)
+            inFlight.end(key)
+            done.signal()
+        }
+        return done.wait(timeout: .now() + timeout) == .success && answer.value
     }
 
     // MARK: - Chrome
@@ -250,9 +316,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         pathBar.canGoForward = history.canGoForward
     }
 
-    private func refreshPathBar() {
+    private func refreshPathBar(force: Bool = false) {
         let target = model.requestedFolder
-        guard pathBarFolder.map({ !$0.isSamePlace(as: target) }) ?? true else { return }
+        guard force || (pathBarFolder.map({ !$0.isSamePlace(as: target) }) ?? true) else { return }
         pathBarFolder = target
         let urls = PathSegments.folders(for: target)
         let known = services.names.names(for: urls) { [weak self] names in
@@ -265,7 +331,6 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     private func updateTitle() {
         let shown = model.folder
         titleFolder = shown
-        window?.representedURL = shown
         let known = services.names.names(for: [shown]) { [weak self] names in
             guard let self, let current = self.titleFolder, current.isSamePlace(as: shown) else { return }
             self.window?.title = names[0]
@@ -278,8 +343,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         let token = freeSpaceToken
         let folder = model.folder
         let read = services.freeSpace
+        let inFlight = services.inFlight
+        let key = "free:" + folder.standardizedFileURL.path
+        guard inFlight.begin(key) else {
+            // Still asking from before (a hung volume): show nothing rather than ask again.
+            list.freeBytes = nil
+            return
+        }
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let bytes = read(folder)
+            inFlight.end(key)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self, token == self.freeSpaceToken else { return }
@@ -294,6 +367,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         reloadsRequested += 1
         model.reload()
         refreshFreeSpace()
+        refreshPathBar(force: true)
+        updateTitle()
     }
 
     // MARK: - Opening
@@ -389,9 +464,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
 
     @objc func copyPath(_ sender: Any?) {
-        let base = model.folder
+        let base = model.folder.standardizedFileURL.path
         let selected = list.selectedItems
-        let paths = selected.isEmpty ? [base.path] : selected.map { base.appendingPathComponent($0.name).path }
+        // Built from the path: URL methods may ask the file system about every item.
+        let prefix = base == "/" ? "/" : base + "/"
+        let paths = selected.isEmpty ? [base] : selected.map { prefix + $0.name }
         services.pasteboard.clearContents()
         services.pasteboard.setString(paths.joined(separator: "\n"), forType: .string)
     }
@@ -436,7 +513,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     func windowWillClose(_ notification: Notification) {
         pathToken += 1
-        stepToken += 1
+        stepGeneration += 1
+        stepQueue.removeAll()
         onClose?(self)
     }
 
@@ -448,25 +526,34 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     func windowDidBecomeKey(_ notification: Notification) {
         let folder = model.folder
         let isNetwork = services.isNetwork
+        let inFlight = services.inFlight
+        let key = "network:" + folder.standardizedFileURL.path
+        guard inFlight.begin(key) else { return }
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            guard isNetwork(folder) else { return }
+            let network = isNetwork(folder)
+            inFlight.end(key)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self, self.model.folder.isSamePlace(as: folder) else { return }
+                    guard let self else { return }
+                    defer { self.onNetworkCheck?() }
+                    guard network, self.model.folder.isSamePlace(as: folder) else { return }
                     self.reload()
                 }
             }
         }
     }
 
-    /// Sends the window to the home folder and returns once the rows of `volume` are gone.
-    func leave(_ volume: URL, home: URL) async {
-        guard volume.contains(model.folder) || volume.contains(model.requestedFolder) else { return }
+    /// Sends the window to the home folder. Returns true once the rows of `volume` are gone, false
+    /// when that did not happen within `limit`.
+    func leave(_ volume: URL, home: URL, limit: TimeInterval = 5) async -> Bool {
+        guard volume.contains(model.folder) || volume.contains(model.requestedFolder) else { return true }
         go(to: home)
-        let deadline = Date().addingTimeInterval(5)
-        while volume.contains(model.folder), Date() < deadline {
+        let deadline = Date().addingTimeInterval(limit)
+        while volume.contains(model.folder) || volume.contains(model.requestedFolder) {
+            if Date() >= deadline { return false }
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
+        return true
     }
 }
 

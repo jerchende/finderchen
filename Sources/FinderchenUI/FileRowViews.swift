@@ -15,6 +15,42 @@ enum ListMetrics {
     static let columnGap: CGFloat = 8
 }
 
+/// Which columns fit. Pure, so it can be tested without a window.
+enum ColumnFit {
+    /// Smallest widths: dates and sizes in full (the widest value each can have), the name a
+    /// usable stub.
+    static let minimums: [FinderchenKit.SortOrder.Key: CGFloat] = {
+        func width(_ text: String) -> CGFloat {
+            ceil(NSAttributedString(string: text, attributes: [.font: ListMetrics.digitFont]).size().width)
+        }
+        let padding = ListMetrics.textPadding * 2
+        return [
+            .name: 120,
+            .modified: width("88.88.88, 88:88") + padding + 4,
+            .size: width("888,8 MB") + padding + ListMetrics.columnGap + 4,
+            .kind: 90,
+        ]
+    }()
+
+    /// Width the columns share: the clip view's width without the insets (of the scroll view and
+    /// of the table's inset style) and the total spacing between the shown columns.
+    static func available(contentWidth: CGFloat, insets: NSEdgeInsets, spacing: CGFloat) -> CGFloat {
+        max(contentWidth - insets.left - insets.right - spacing, 0)
+    }
+
+    /// "Art" is hidden first, then "Größe", until the minimums fit.
+    static func hidden(available: CGFloat, minimums: [FinderchenKit.SortOrder.Key: CGFloat]) -> Set<FinderchenKit.SortOrder.Key> {
+        var shown: [FinderchenKit.SortOrder.Key] = [.name, .modified, .size, .kind]
+        var hidden: Set<FinderchenKit.SortOrder.Key> = []
+        for key in [FinderchenKit.SortOrder.Key.kind, .size] {
+            if shown.reduce(0, { $0 + (minimums[$1] ?? 0) }) <= available { break }
+            shown.removeAll { $0 == key }
+            hidden.insert(key)
+        }
+        return hidden
+    }
+}
+
 /// Row view that tells VoiceOver the whole row as one sentence. The cells inside draw
 /// themselves into this row's layer instead of owning one each.
 final class FileRowView: NSTableRowView {

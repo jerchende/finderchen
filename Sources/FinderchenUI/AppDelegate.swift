@@ -26,8 +26,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// A click on the Dock icon with every window closed opens a new one.
     public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { openHomeWindow() }
-        return true
+        // Only minimized windows count as nothing on screen: open a new one instead of the system
+        // bringing one of them back.
+        guard let manager else { return true }
+        return !manager.handleReopen()
     }
 
     public func applicationWillTerminate(_ notification: Notification) {

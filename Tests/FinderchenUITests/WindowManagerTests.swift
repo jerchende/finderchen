@@ -154,14 +154,55 @@ final class WindowManagerTests: XCTestCase {
         onVolume.waitForRows(of: inside)
         elsewhere.waitForRows(of: other)
         let done = expectation(description: "left the volume")
+        var released = false
         Task { @MainActor in
-            await manager.leaveVolume(volume)
+            released = await manager.leaveVolume(volume)
             done.fulfill()
         }
         wait(for: [done], timeout: 8)
+        XCTAssertTrue(released)
         XCTAssertTrue(onVolume.model.folder.isSamePlace(as: services.home))
         XCTAssertFalse(volume.contains(onVolume.model.requestedFolder))
         XCTAssertTrue(elsewhere.model.folder.isSamePlace(as: other))
+    }
+
+    func testLeaveVolumeReportsWindowsThatDoNotLetGo() throws {
+        let scratch = try Scratch()
+        let volume = try scratch.folder("volume")
+        let inside = try scratch.folder("volume/deep")
+        var services = try testServices(scratch)
+        // Home is on the "volume" too, so the window can never leave it.
+        services.home = inside
+        let manager = WindowManager(services: services, showsWindows: false)
+        let window = manager.newWindow(at: inside)
+        window.waitForRows(of: inside)
+        let done = expectation(description: "answered")
+        var released = true
+        Task { @MainActor in
+            released = await manager.leaveVolume(volume, limit: 0.2)
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 5)
+        XCTAssertFalse(released)
+    }
+
+    func testDockReopenOpensAWindowWhenNothingIsOnScreen() throws {
+        let scratch = try Scratch()
+        let manager = WindowManager(services: try testServices(scratch), showsWindows: false)
+        XCTAssertTrue(manager.handleReopen())
+        // The window in this test never shows, like a minimized one: another click opens another.
+        XCTAssertTrue(manager.handleReopen())
+        XCTAssertEqual(manager.controllers.count, 2)
+    }
+
+    func testSupportDirectoryFollowsTheEnvironment() {
+        let home = URL(fileURLWithPath: "/Users/someone", isDirectory: true)
+        XCTAssertEqual(
+            Services.supportDirectory(environment: [:], home: home).path, "/Users/someone/Library/Application Support/finderchen")
+        XCTAssertEqual(Services.supportDirectory(environment: ["FINDERCHEN_SUPPORT_DIR": "/tmp/x"], home: home).path, "/tmp/x")
+        XCTAssertEqual(
+            Services.supportDirectory(environment: ["FINDERCHEN_SUPPORT_DIR": ""], home: home).path,
+            "/Users/someone/Library/Application Support/finderchen")
     }
 
     func testVolumeContainment() {

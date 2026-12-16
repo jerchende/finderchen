@@ -152,7 +152,7 @@ final class WindowRenderTests: XCTestCase {
         view.displayIgnoringOpacity(bounds, in: context)
         NSGraphicsContext.restoreGraphicsState()
         let data = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
-        try data.write(to: directory.appendingPathComponent("task8-\(name)-\(dark ? "dark" : "light").png"))
+        try data.write(to: directory.appendingPathComponent("task8b-\(name)-\(dark ? "dark" : "light").png"))
     }
 
     func testRenderWindows() throws {
