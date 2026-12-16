@@ -1,0 +1,568 @@
+import Foundation
+import XCTest
+@testable import FinderchenKit
+
+private func item(_ name: String, hidden: Bool = false, modified: TimeInterval = 0) -> FileItem {
+    FileItem(
+        name: name, displayName: name, kind: .file, isSymlink: false, isHidden: hidden,
+        size: 1, modified: Date(timeIntervalSince1970: modified), fileID: UInt64(abs(name.hashValue % 1_000_000)))
+}
+
+/// Mutable folder contents, shared with the reader closures running on other threads.
+private final class Content: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [FileItem]
+    init(_ items: [FileItem] = []) { self.items = items }
+
+    var value: [FileItem] {
+        get { lock.lock(); defer { lock.unlock() }; return items }
+        set { lock.lock(); items = newValue; lock.unlock() }
+    }
+}
+
+private final class FakeWatcher: FolderWatching, @unchecked Sendable {
+    let folder: URL
+    let onChange: @Sendable () -> Void
+    private let lock = NSLock()
+    private var stops = 0
+
+    init(folder: URL, onChange: @escaping @Sendable () -> Void) {
+        self.folder = folder
+        self.onChange = onChange
+    }
+
+    var stopCount: Int { lock.lock(); defer { lock.unlock() }; return stops }
+    func stop() { lock.lock(); stops += 1; lock.unlock() }
+    func fire() { onChange() }
+}
+
+private final class WatcherLog {
+    private(set) var created: [FakeWatcher] = []
+
+    var factory: FolderModel.WatcherFactory {
+        { [self] folder, onChange in
+            let watcher = FakeWatcher(folder: folder, onChange: onChange)
+            created.append(watcher)
+            return watcher
+        }
+    }
+}
+
+/// A reader whose reads wait for the test to let them go and say when they have started.
+private final class ScriptedReader: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reads = 0
+    private var waiters: [Int: XCTestExpectation] = [:]
+    let gates: [DispatchSemaphore]
+    private let content: Content
+    private let test: XCTestCase
+
+    init(content: Content, reads: Int, test: XCTestCase) {
+        self.content = content
+        self.test = test
+        gates = (0..<reads).map { _ in DispatchSemaphore(value: 0) }
+    }
+
+    var count: Int { lock.lock(); defer { lock.unlock() }; return reads }
+
+    /// Fulfilled once read number `index` (from 0) has started.
+    func started(_ index: Int) -> XCTestExpectation {
+        let expectation = test.expectation(description: "read \(index + 1) started")
+        lock.lock()
+        if reads > index { expectation.fulfill() } else { waiters[index] = expectation }
+        lock.unlock()
+        return expectation
+    }
+
+    func read(_ url: URL) throws -> [FileItem] {
+        let snapshot = content.value
+        lock.lock()
+        let index = reads
+        reads += 1
+        let waiter = waiters.removeValue(forKey: index)
+        lock.unlock()
+        waiter?.fulfill()
+        gates[index].wait()
+        return snapshot
+    }
+}
+
+@MainActor
+private final class Probe {
+    let model: FolderModel
+    private(set) var changes: [FolderModel.Change] = []
+    private var checks: [() -> Void] = []
+
+    init(_ model: FolderModel) {
+        self.model = model
+        model.onChange = { [unowned self] change in
+            changes.append(change)
+            for check in checks { check() }
+        }
+    }
+
+    func onEveryChange(_ check: @escaping () -> Void) { checks.append(check) }
+}
+
+@MainActor
+final class FolderModelTests: XCTestCase {
+    private let a = URL(fileURLWithPath: "/finderchen-fake/a", isDirectory: true)
+    private let b = URL(fileURLWithPath: "/finderchen-fake/b", isDirectory: true)
+
+    // MARK: - Helpers
+
+    private func makeModel(
+        delay: TimeInterval = 30, watchers: WatcherLog = WatcherLog(),
+        reader: @escaping FolderModel.Reader
+    ) -> (FolderModel, Probe) {
+        let model = FolderModel(reader: reader, loadingDelay: delay, makeWatcher: watchers.factory)
+        return (model, Probe(model))
+    }
+
+    private func makeRealModel() -> (FolderModel, Probe) {
+        let model = FolderModel(reader: { try DirectoryReader.read($0) }, loadingDelay: 30, makeWatcher: { folder, onChange in
+            DirectoryWatcher(folder: folder, onChange: onChange)
+        })
+        return (model, Probe(model))
+    }
+
+    private func wait(_ probe: Probe, timeout: TimeInterval = 3, for description: String = "condition",
+                      file: StaticString = #filePath, line: UInt = #line, until condition: @escaping () -> Bool) {
+        if condition() { return }
+        let reached = expectation(description: description)
+        reached.assertForOverFulfill = false
+        probe.onEveryChange { if condition() { reached.fulfill() } }
+        let result = XCTWaiter().wait(for: [reached], timeout: timeout)
+        XCTAssertEqual(result, .completed, "timed out: \(description)", file: file, line: line)
+    }
+
+    /// Proves something does not happen: waits the whole `duration` while watching every change.
+    private func expectNever(_ probe: Probe, for duration: TimeInterval = 0.4, _ description: String,
+                             _ condition: @escaping () -> Bool) {
+        let seen = expectation(description: description)
+        seen.isInverted = true
+        probe.onEveryChange { if condition() { seen.fulfill() } }
+        wait(for: [seen], timeout: duration)
+    }
+
+    /// Returns after everything queued on the main queue so far has run.
+    private func drainMainQueue() {
+        let drained = expectation(description: "main queue drained")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 3)
+    }
+
+    private func names(_ model: FolderModel) -> [String] { model.rows.map(\.name) }
+
+    private func samePath(_ x: URL, _ y: URL) -> Bool {
+        x.resolvingSymlinksInPathReal == y.resolvingSymlinksInPathReal
+    }
+
+    // MARK: - Loading
+
+    func testStaleLoadIsDropped() {
+        let gate = DispatchSemaphore(value: 0)
+        let (model, probe) = makeModel { url in
+            if url.lastPathComponent == "a" {
+                gate.wait()
+                return [item("fromA")]
+            }
+            return [item("fromB")]
+        }
+        model.open(a)
+        model.open(b)
+        wait(probe) { self.names(model) == ["fromB"] }
+        gate.signal()
+        expectNever(probe, for: 0.4, "A takes over") { model.folder.lastPathComponent == "a" }
+        XCTAssertEqual(names(model), ["fromB"])
+        XCTAssertEqual(model.folder, b)
+    }
+
+    func testOldRowsStayWhileLoading() {
+        let content = Content([item("old")])
+        let gate = DispatchSemaphore(value: 0)
+        let (model, probe) = makeModel { url in
+            if url.lastPathComponent == "b" { gate.wait() }
+            return content.value
+        }
+        model.open(a)
+        wait(probe) { model.folder == self.a && !model.rows.isEmpty }
+        model.open(b)
+        XCTAssertEqual(model.requestedFolder, b)
+        XCTAssertEqual(model.folder, a)
+        XCTAssertEqual(names(model), ["old"])
+        XCTAssertEqual(model.state, .loaded)
+        gate.signal()
+        wait(probe) { model.folder == self.b }
+    }
+
+    func testLoadingIsReportedAfterTheDelay() {
+        let gate = DispatchSemaphore(value: 0)
+        let (model, probe) = makeModel(delay: 0.05) { url in
+            if url.lastPathComponent == "b" { gate.wait() }
+            return [item("x")]
+        }
+        model.open(a)
+        wait(probe) { model.folder == self.a && !model.rows.isEmpty }
+        model.open(b)
+        wait(probe, for: "loading state") { model.state == .loading }
+        XCTAssertEqual(model.folder, b)
+        XCTAssertTrue(model.rows.isEmpty)
+        XCTAssertEqual(probe.changes.last, .replaced)
+        gate.signal()
+        wait(probe) { model.state == .loaded && !model.rows.isEmpty }
+        XCTAssertEqual(probe.changes.last, .updated)
+    }
+
+    func testReaderNeverRunsOnMainThread() {
+        let flag = MainThreadFlag()
+        let (model, probe) = makeModel { _ in
+            flag.record(Thread.isMainThread)
+            return [item("x")]
+        }
+        model.open(a)
+        wait(probe) { !model.rows.isEmpty }
+        let secondRead = expectation(description: "second read")
+        flag.onRead(2) { secondRead.fulfill() }
+        model.reload()
+        wait(for: [secondRead], timeout: 3)
+        XCTAssertFalse(flag.sawMain)
+    }
+
+    private final class MainThreadFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var main = false
+        private var reads = 0
+        private var hook: (Int, () -> Void)?
+        func record(_ onMain: Bool) {
+            lock.lock()
+            main = main || onMain
+            reads += 1
+            let fire = hook.flatMap { reads >= $0.0 ? $0.1 : nil }
+            lock.unlock()
+            fire?()
+        }
+        func onRead(_ number: Int, _ action: @escaping () -> Void) { lock.lock(); hook = (number, action); lock.unlock() }
+        var sawMain: Bool { lock.lock(); defer { lock.unlock() }; return main }
+        var count: Int { lock.lock(); defer { lock.unlock() }; return reads }
+    }
+
+    // MARK: - Reloading and external changes
+
+    func testReloadKeepsSelectionAndFilter() throws {
+        let temp = try TempFolder()
+        for name in ["a1", "a2", "b1"] { try temp.file(name) }
+        let (model, probe) = makeRealModel()
+        model.open(temp.url)
+        wait(probe) { model.totalCount == 3 }
+
+        model.filter = "a"
+        XCTAssertEqual(names(model), ["a1", "a2"])
+        model.selection = ["a2"]
+
+        try FileManager.default.removeItem(at: temp.url.appendingPathComponent("a1"))
+        try temp.file("a3")
+        try temp.file("c1")
+        model.reload()
+        wait(probe) { self.names(model) == ["a2", "a3"] }
+        XCTAssertEqual(model.filter, "a")
+        XCTAssertEqual(model.selection, ["a2"])
+        XCTAssertEqual(model.totalCount, 4)
+
+        try FileManager.default.removeItem(at: temp.url.appendingPathComponent("a2"))
+        model.reload()
+        wait(probe) { self.names(model) == ["a3"] }
+        XCTAssertEqual(model.selection, [])
+    }
+
+    func testExternalChangeArrives() throws {
+        let temp = try TempFolder()
+        let (model, probe) = makeRealModel()
+        model.open(temp.url)
+        wait(probe) { self.samePath(model.folder, temp.url) && model.state == .loaded }
+        let before = probe.changes.count
+
+        try temp.file("new.txt")
+        wait(probe, timeout: 1.5, for: "update from FSEvents") { self.names(model) == ["new.txt"] }
+        XCTAssertEqual(Array(probe.changes[before...]), [.updated])
+    }
+
+    func testUnchangedReloadReportsNothing() {
+        let content = Content([item("one")])
+        let reader = ScriptedReader(content: content, reads: 4, test: self)
+        reader.gates.forEach { $0.signal() }
+        let (model, probe) = makeModel { try reader.read($0) }
+        model.open(a)
+        wait(probe) { self.names(model) == ["one"] }
+        XCTAssertEqual(probe.changes, [.replaced])
+
+        model.reload()
+        wait(for: [reader.started(1)], timeout: 3)
+        // The unchanged read is delivered before the changed one, so any report would show up.
+        content.value = [item("one"), item("two")]
+        model.reload()
+        wait(probe) { self.names(model) == ["one", "two"] }
+        XCTAssertEqual(probe.changes, [.replaced, .updated])
+    }
+
+    func testConstantChangesDoNotStarveUpdates() {
+        let content = Content()
+        let reader = ScriptedReader(content: content, reads: 3, test: self)
+        let watchers = WatcherLog()
+        let (model, probe) = makeModel(watchers: watchers) { try reader.read($0) }
+
+        content.value = [item("v1")]
+        model.open(a)
+        wait(for: [reader.started(0)], timeout: 3)
+        let watcher = watchers.created[0]
+        for _ in 0..<50 { watcher.fire() }
+        drainMainQueue()
+        XCTAssertEqual(reader.count, 1, "changes during a read must not start more reads")
+
+        // The first read finishes and shows its rows although changes keep coming.
+        content.value = [item("v2")]
+        reader.gates[0].signal()
+        wait(probe) { self.names(model) == ["v1"] }
+        wait(for: [reader.started(1)], timeout: 3)
+        for _ in 0..<50 { watcher.fire() }
+        drainMainQueue()
+        XCTAssertEqual(reader.count, 2, "exactly one follow-up read is queued")
+
+        content.value = [item("v3")]
+        reader.gates[1].signal()
+        wait(probe) { self.names(model) == ["v2"] }
+        wait(for: [reader.started(2)], timeout: 3)
+        reader.gates[2].signal()
+        wait(probe) { self.names(model) == ["v3"] }
+        drainMainQueue()
+        XCTAssertEqual(reader.count, 3)
+    }
+
+    func testChangesOfAnOldWatcherAreIgnored() {
+        let watchers = WatcherLog()
+        let reads = MainThreadFlag()
+        let (model, probe) = makeModel(watchers: watchers) { _ in
+            reads.record(false)
+            return [item("x")]
+        }
+        model.open(a)
+        wait(probe) { !model.rows.isEmpty }
+        model.open(b)
+        wait(probe) { model.folder == self.b }
+        let readsBefore = reads.count
+        watchers.created[0].fire()
+        drainMainQueue()
+        expectNever(probe, for: 0.2, "reload by old watcher") { reads.count > readsBefore }
+        XCTAssertEqual(reads.count, readsBefore)
+    }
+
+    // MARK: - Vanished and unreadable folders
+
+    func testVanishedFolderGoesUp() throws {
+        let temp = try TempFolder()
+        try temp.file("keep.txt")
+        let child = try temp.folder("child")
+        let deep = child.appendingPathComponent("deep", isDirectory: true)
+        try FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
+
+        let (model, probe) = makeRealModel()
+        model.open(deep)
+        wait(probe) { self.samePath(model.folder, deep) && model.state == .loaded }
+
+        try FileManager.default.removeItem(at: child)
+        wait(probe, timeout: 3, for: "went up") { self.samePath(model.folder, temp.url) && model.state == .loaded }
+        XCTAssertTrue(samePath(model.requestedFolder, temp.url))
+        XCTAssertEqual(names(model), ["keep.txt"])
+    }
+
+    func testOpeningAMissingFolderGoesUp() throws {
+        let temp = try TempFolder()
+        try temp.file("keep.txt")
+        let (model, probe) = makeRealModel()
+        model.open(temp.url.appendingPathComponent("gone/deeper", isDirectory: true))
+        wait(probe) { self.samePath(model.folder, temp.url) && model.state == .loaded }
+        XCTAssertEqual(names(model), ["keep.txt"])
+    }
+
+    func testNoPermission() throws {
+        let temp = try TempFolder()
+        let locked = try temp.folder("locked")
+        try temp.file("locked/inside.txt")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
+
+        let (model, probe) = makeRealModel()
+        model.open(locked)
+        wait(probe) { model.state == .failed(.noPermission) }
+        XCTAssertTrue(model.rows.isEmpty)
+        XCTAssertEqual(model.totalCount, 0)
+        XCTAssertTrue(samePath(model.folder, locked))
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+        model.reload()
+        wait(probe) { model.state == .loaded && self.names(model) == ["inside.txt"] }
+    }
+
+    // MARK: - Filter, hidden files and sort
+
+    func testFilterSelectsFirstMatch() {
+        let content = Content([item("apple"), item("banana"), item("avocado")])
+        let (model, probe) = makeModel { _ in content.value }
+        model.open(a)
+        wait(probe) { model.totalCount == 3 }
+
+        model.filter = "av"
+        XCTAssertEqual(names(model), ["avocado"])
+        XCTAssertEqual(model.selection, ["avocado"])
+
+        model.filter = "zzz"
+        XCTAssertTrue(model.rows.isEmpty)
+        XCTAssertEqual(model.selection, [])
+
+        model.filter = "a"
+        XCTAssertEqual(model.selection, ["apple"])
+        model.filter = ""
+        XCTAssertEqual(model.selection, ["apple"], "clearing the filter keeps the selection")
+        XCTAssertEqual(model.rows.count, 3)
+        XCTAssertEqual(probe.changes.last, .updated)
+    }
+
+    func testSelectionLeavesWhenTheFilterHidesIt() {
+        let content = Content([item("apple"), item("banana")])
+        let (model, probe) = makeModel { _ in content.value }
+        model.open(a)
+        wait(probe) { model.totalCount == 2 }
+        model.selection = ["apple"]
+        model.filter = "ban"
+        XCTAssertEqual(model.selection, ["banana"])
+        model.selection = ["banana"]
+        model.filter = "banan"
+        model.filter = "banana"
+        XCTAssertEqual(model.selection, ["banana"])
+    }
+
+    func testOpenClearsFilterAndSelection() {
+        let content = Content([item("apple"), item("banana")])
+        let (model, probe) = makeModel { _ in content.value }
+        model.open(a)
+        wait(probe) { model.totalCount == 2 }
+        model.filter = "app"
+        XCTAssertEqual(model.selection, ["apple"])
+
+        model.open(b)
+        XCTAssertEqual(model.filter, "")
+        XCTAssertEqual(model.selection, [])
+        wait(probe) { model.folder == self.b }
+        XCTAssertEqual(model.rows.count, 2)
+    }
+
+    func testFilterTypedDuringALoadAppliesToTheArrivingRows() {
+        let gate = DispatchSemaphore(value: 0)
+        let (model, probe) = makeModel { url in
+            if url.lastPathComponent == "b" {
+                gate.wait()
+                return [item("apple"), item("banana"), item("avocado")]
+            }
+            return [item("alpha"), item("beta")]
+        }
+        model.open(a)
+        wait(probe) { model.totalCount == 2 }
+        model.open(b)
+        model.filter = "av"
+        gate.signal()
+        wait(probe) { model.folder == self.b }
+        XCTAssertEqual(model.filter, "av")
+        XCTAssertEqual(names(model), ["avocado"])
+        XCTAssertEqual(model.selection, ["avocado"])
+        XCTAssertEqual(model.totalCount, 3)
+    }
+
+    func testHiddenFilesAreExcludedFromTotal() {
+        let content = Content([item("a"), item("b"), item(".hidden", hidden: true)])
+        let (model, probe) = makeModel { _ in content.value }
+        model.open(a)
+        wait(probe) { model.totalCount == 2 }
+        XCTAssertEqual(names(model), ["a", "b"])
+
+        model.filter = "a"
+        XCTAssertEqual(model.totalCount, 2, "the filter does not change the total")
+
+        model.showHidden = true
+        wait(probe) { model.totalCount == 3 }
+        model.showHidden = false
+        wait(probe) { model.totalCount == 2 }
+    }
+
+    func testSortAndHiddenSettingChangedDuringALoadUseTheNewestValues() {
+        let gate = DispatchSemaphore(value: 0)
+        let (model, probe) = makeModel { _ in
+            gate.wait()
+            return [item("x", modified: 1), item("y", modified: 2), item("z", hidden: true, modified: 3)]
+        }
+        model.open(a, sort: .byName)
+        model.sort = .newestFirst
+        model.showHidden = true
+        gate.signal()
+        wait(probe) { model.totalCount == 3 }
+        XCTAssertEqual(names(model), ["z", "y", "x"])
+    }
+
+    func testOpenSortAppliesToTheNewRowsOnly() {
+        let gate = DispatchSemaphore(value: 0)
+        let (model, probe) = makeModel { url in
+            if url.lastPathComponent == "b" { gate.wait() }
+            return [item("a", modified: 1), item("b", modified: 2)]
+        }
+        model.open(a)
+        wait(probe) { model.totalCount == 2 }
+        XCTAssertEqual(names(model), ["a", "b"])
+
+        model.open(b, sort: .newestFirst)
+        XCTAssertEqual(model.sort, .newestFirst)
+        XCTAssertEqual(names(model), ["a", "b"], "old rows are not re-sorted")
+        gate.signal()
+        wait(probe) { model.folder == self.b }
+        XCTAssertEqual(names(model), ["b", "a"])
+    }
+
+    func testChangingTheSortOrderResortsTheRows() {
+        let content = Content([item("a", modified: 1), item("b", modified: 2)])
+        let (model, probe) = makeModel { _ in content.value }
+        model.open(a)
+        wait(probe) { model.totalCount == 2 }
+        model.sort = .newestFirst
+        wait(probe) { self.names(model) == ["b", "a"] }
+        XCTAssertEqual(probe.changes.last, .updated)
+    }
+
+    // MARK: - Watchers
+
+    func testSwitchingStopsTheOldWatcher() {
+        let watchers = WatcherLog()
+        let (model, probe) = makeModel(watchers: watchers) { _ in [item("x")] }
+        model.open(a)
+        model.open(b)
+        wait(probe) { model.folder == self.b }
+        XCTAssertEqual(watchers.created.count, 2)
+        XCTAssertEqual(watchers.created[0].stopCount, 1)
+        XCTAssertEqual(watchers.created[1].stopCount, 0)
+        XCTAssertEqual(watchers.created[1].folder, b)
+    }
+
+    func testReleasingTheModelEndsTheWatcher() {
+        let watchers = WatcherLog()
+        var model: FolderModel? = FolderModel(reader: { _ in [item("x")] }, loadingDelay: 30, makeWatcher: watchers.factory)
+        model?.open(a)
+        XCTAssertEqual(watchers.created.count, 1)
+        XCTAssertEqual(watchers.created[0].stopCount, 0)
+        model = nil
+        XCTAssertEqual(watchers.created[0].stopCount, 1)
+    }
+}
+
+private extension URL {
+    var resolvingSymlinksInPathReal: String {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
+        return realpath(path, &buffer) == nil ? standardizedFileURL.path : String(cString: buffer)
+    }
+}

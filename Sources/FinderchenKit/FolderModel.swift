@@ -1,0 +1,364 @@
+import Foundation
+
+/// The rows of one window: reads a folder in the background, keeps it up to date and applies
+/// the filter, sort order and hidden setting. `folder` always names the folder the current
+/// `rows` belong to; `requestedFolder` is the one being opened.
+@MainActor
+public final class FolderModel {
+    public enum State: Equatable {
+        case loading
+        case loaded
+        case failed(ReadError)
+    }
+
+    public enum Change: Equatable {
+        /// Rows of another folder arrived.
+        case replaced
+        /// Rows of the same folder, their count or the selection changed.
+        case updated
+        /// Only the state changed.
+        case state
+    }
+
+    public typealias Reader = @Sendable (URL) throws -> [FileItem]
+    typealias WatcherFactory = (URL, @escaping @Sendable () -> Void) -> FolderWatching
+
+    public private(set) var folder: URL
+    public private(set) var requestedFolder: URL
+    public private(set) var state: State = .loaded
+    public private(set) var rows: [FileItem] = []
+    /// Entries of the folder under the current hidden setting, ignoring the filter.
+    public private(set) var totalCount = 0
+
+    /// A non-empty filter selects its first match; clearing it keeps the selection.
+    public var filter: String = "" {
+        didSet { if !isOpening && filter != oldValue { filterChanged() } }
+    }
+
+    public var showHidden: Bool = false {
+        didSet { if showHidden != oldValue { recompute() } }
+    }
+
+    public var sort: SortOrder {
+        didSet { if !isOpening && sort != oldValue { recompute() } }
+    }
+
+    /// File names. Changes made by the view are not reported.
+    public var selection: Set<String> = []
+    public var onChange: ((Change) -> Void)?
+
+    private struct Prepared: Sendable {
+        var items: [FileItem] = []
+        var folded = FoldedNames([])
+        var sort: SortOrder
+        var showHidden: Bool
+
+        init(sort: SortOrder, showHidden: Bool) {
+            self.sort = sort
+            self.showHidden = showHidden
+        }
+
+        init(raw: [FileItem], sort: SortOrder, showHidden: Bool) {
+            self.sort = sort
+            self.showHidden = showHidden
+            items = FinderchenKit.sorted(showHidden ? raw : raw.filter { !$0.isHidden }, by: sort)
+            folded = FoldedNames(items)
+        }
+    }
+
+    private enum Outcome: Sendable {
+        case loaded(raw: [FileItem], prepared: Prepared)
+        case failed(ReadError)
+        case vanished(nearest: URL)
+    }
+
+    private struct Snapshot {
+        let folder: URL
+        let rows: [FileItem]
+        let totalCount: Int
+        let selection: Set<String>
+        let state: State
+    }
+
+    /// A read that hangs on a dead volume must not block later reads, so this is concurrent.
+    private static let readQueue = DispatchQueue(
+        label: "net.erchen.finderchen.folder-reader", qos: .userInitiated, attributes: .concurrent)
+
+    private let reader: Reader
+    private let loadingDelay: TimeInterval
+    private let makeWatcher: WatcherFactory
+
+    private var raw: [FileItem] = []
+    private var prepared: Prepared
+    private var watcher: FolderWatching?
+    private var watcherID = 0
+    private var loadToken = 0
+    private var isLoading = false
+    private var reloadQueued = false
+    /// Newest recompute wins; a commit of other data invalidates a running recompute.
+    private var recomputeToken = 0
+    private var dataVersion = 0
+    private var isOpening = false
+
+    public convenience init(reader: @escaping Reader = { try DirectoryReader.read($0) }) {
+        self.init(reader: reader, loadingDelay: 1, makeWatcher: { folder, onChange in
+            DirectoryWatcher(folder: folder, onChange: onChange)
+        })
+    }
+
+    init(reader: @escaping Reader, loadingDelay: TimeInterval, makeWatcher: @escaping WatcherFactory) {
+        self.reader = reader
+        self.loadingDelay = loadingDelay
+        self.makeWatcher = makeWatcher
+        let root = URL(fileURLWithPath: "/", isDirectory: true)
+        folder = root
+        requestedFolder = root
+        sort = .byName
+        prepared = Prepared(sort: .byName, showHidden: false)
+    }
+
+    deinit {
+        watcher?.stop()
+    }
+
+    // MARK: - Commands
+
+    /// The old rows stay until the new ones arrive (or loading takes longer than the delay).
+    /// `sort` applies to the new rows only.
+    public func open(_ target: URL, sort newSort: SortOrder? = nil) {
+        let before = snapshot()
+        requestedFolder = target
+        isOpening = true
+        if let newSort { sort = newSort }
+        filter = ""
+        isOpening = false
+        recomputeToken += 1
+        selection = []
+        refilter()
+        reloadQueued = false
+        startWatching(target)
+        startLoad(of: target)
+        report(since: before)
+    }
+
+    public func reload() {
+        if isLoading {
+            reloadQueued = true
+        } else {
+            startLoad(of: requestedFolder)
+        }
+    }
+
+    // MARK: - Loading
+
+    private func startLoad(of target: URL) {
+        loadToken += 1
+        isLoading = true
+        let token = loadToken
+        let reader = reader
+        let sort = sort
+        let showHidden = showHidden
+
+        Self.readQueue.async { [weak self] in
+            let outcome: Outcome
+            do {
+                let raw = try reader(target)
+                outcome = .loaded(raw: raw, prepared: Prepared(raw: raw, sort: sort, showHidden: showHidden))
+            } catch let error as ReadError {
+                outcome = error == .notFound ? .vanished(nearest: Self.nearestExistingFolder(above: target)) : .failed(error)
+            } catch {
+                outcome = .failed(.other(EIO))
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.deliver(outcome, of: target, token: token) }
+            }
+        }
+
+        if !Self.samePlace(target, folder) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + loadingDelay) { [weak self] in
+                MainActor.assumeIsolated { self?.loadingTookTooLong(token: token) }
+            }
+        }
+    }
+
+    private func deliver(_ outcome: Outcome, of target: URL, token: Int) {
+        guard token == loadToken else { return }
+        switch outcome {
+        case let .loaded(raw, prepared):
+            if prepared.sort != sort || prepared.showHidden != showHidden {
+                prepareAgain(raw, of: target, token: token)
+                return
+            }
+            finishLoad {
+                commit(folder: target, raw: raw, prepared: prepared, state: .loaded)
+            }
+        case let .failed(error):
+            finishLoad {
+                commit(folder: target, raw: [], prepared: Prepared(sort: sort, showHidden: showHidden), state: .failed(error))
+            }
+        case let .vanished(nearest):
+            if Self.samePlace(nearest, target) {
+                finishLoad {
+                    commit(folder: target, raw: [], prepared: Prepared(sort: sort, showHidden: showHidden), state: .failed(.notFound))
+                }
+            } else {
+                isLoading = false
+                open(nearest)
+            }
+        }
+    }
+
+    /// Filter, sort or hidden setting changed while the read was running.
+    private func prepareAgain(_ raw: [FileItem], of target: URL, token: Int) {
+        let sort = sort
+        let showHidden = showHidden
+        Self.readQueue.async { [weak self] in
+            let outcome = Outcome.loaded(raw: raw, prepared: Prepared(raw: raw, sort: sort, showHidden: showHidden))
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.deliver(outcome, of: target, token: token) }
+            }
+        }
+    }
+
+    /// Runs `commit`, then starts the one queued follow-up load, if any.
+    private func finishLoad(_ commit: () -> Void) {
+        isLoading = false
+        commit()
+        if reloadQueued {
+            reloadQueued = false
+            startLoad(of: requestedFolder)
+        }
+    }
+
+    private func loadingTookTooLong(token: Int) {
+        guard token == loadToken, isLoading, !Self.samePlace(requestedFolder, folder) else { return }
+        let before = snapshot()
+        folder = requestedFolder
+        raw = []
+        prepared = Prepared(sort: sort, showHidden: showHidden)
+        dataVersion += 1
+        state = .loading
+        selection = []
+        refilter()
+        report(since: before)
+    }
+
+    private func commit(folder newFolder: URL, raw newRaw: [FileItem], prepared newPrepared: Prepared, state newState: State) {
+        let before = snapshot()
+        let replaced = !Self.samePlace(newFolder, folder)
+        folder = newFolder
+        raw = newRaw
+        prepared = newPrepared
+        dataVersion += 1
+        state = newState
+        if replaced { selection = [] }
+        refilter()
+        if replaced && !filter.isEmpty { selectFirstMatch() }
+        report(since: before)
+    }
+
+    // MARK: - Filter, sort and hidden setting
+
+    private func filterChanged() {
+        let before = snapshot()
+        refilter()
+        if !filter.isEmpty { selectFirstMatch() }
+        report(since: before)
+    }
+
+    private func recompute() {
+        recomputeToken += 1
+        guard !raw.isEmpty else { return }
+        let token = recomputeToken
+        let version = dataVersion
+        let raw = raw
+        let sort = sort
+        let showHidden = showHidden
+        Self.readQueue.async { [weak self] in
+            let result = Prepared(raw: raw, sort: sort, showHidden: showHidden)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.applyRecomputed(result, token: token, version: version) }
+            }
+        }
+    }
+
+    private func applyRecomputed(_ result: Prepared, token: Int, version: Int) {
+        guard token == recomputeToken, version == dataVersion else { return }
+        let before = snapshot()
+        prepared = result
+        refilter()
+        report(since: before)
+    }
+
+    /// Rows from the prepared names; names that are gone or hidden by the filter leave the selection.
+    private func refilter() {
+        totalCount = prepared.items.count
+        if filter.isEmpty {
+            rows = prepared.items
+        } else {
+            let items = prepared.items
+            rows = prepared.folded.indexes(matching: filter).map { items[$0] }
+        }
+        if !selection.isEmpty {
+            selection.formIntersection(rows.map(\.name))
+        }
+    }
+
+    private func selectFirstMatch() {
+        selection = rows.first.map { [$0.name] } ?? []
+    }
+
+    // MARK: - Watching
+
+    private func startWatching(_ target: URL) {
+        watcher?.stop()
+        watcherID += 1
+        let id = watcherID
+        // Watch first, read second: a change between the two must not be lost.
+        watcher = makeWatcher(target) { [weak self] in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.externalChange(watcherID: id) }
+            }
+        }
+    }
+
+    private func externalChange(watcherID id: Int) {
+        guard id == watcherID else { return }
+        reload()
+    }
+
+    // MARK: - Reporting
+
+    private func snapshot() -> Snapshot {
+        Snapshot(folder: folder, rows: rows, totalCount: totalCount, selection: selection, state: state)
+    }
+
+    private func report(since before: Snapshot) {
+        if !Self.samePlace(before.folder, folder) {
+            onChange?(.replaced)
+        } else if before.rows != rows || before.totalCount != totalCount || before.selection != selection {
+            onChange?(.updated)
+        } else if before.state != state {
+            onChange?(.state)
+        }
+    }
+
+    // MARK: - Helpers
+
+    private nonisolated static func samePlace(_ a: URL, _ b: URL) -> Bool {
+        a.standardizedFileURL.path == b.standardizedFileURL.path
+    }
+
+    /// Runs on the read queue, never on the main thread.
+    private nonisolated static func nearestExistingFolder(above url: URL) -> URL {
+        var current = url.standardizedFileURL
+        while current.path != "/" {
+            current = current.deletingLastPathComponent()
+            var isFolder: ObjCBool = false
+            if FileManager.default.fileExists(atPath: current.path, isDirectory: &isFolder), isFolder.boolValue {
+                return current
+            }
+        }
+        return URL(fileURLWithPath: "/", isDirectory: true)
+    }
+}

@@ -1,0 +1,94 @@
+import Foundation
+import XCTest
+@testable import FinderchenKit
+
+final class DirectoryWatcherTests: XCTestCase {
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        private var handler: (() -> Void)?
+
+        func hit() {
+            lock.lock()
+            value += 1
+            let current = handler
+            lock.unlock()
+            current?()
+        }
+
+        var count: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return value
+        }
+
+        func onNextHit(_ handler: @escaping () -> Void) {
+            lock.lock()
+            self.handler = handler
+            lock.unlock()
+        }
+    }
+
+    /// Waits until the next report arrives (fails after `timeout`).
+    private func waitForReport(_ counter: Counter, timeout: TimeInterval = 3, _ trigger: () throws -> Void) throws {
+        let reported = expectation(description: "reported")
+        reported.assertForOverFulfill = false
+        counter.onNextHit { reported.fulfill() }
+        try trigger()
+        wait(for: [reported], timeout: timeout)
+    }
+
+    func testReportsChangesDirectlyInTheFolder() throws {
+        let temp = try TempFolder()
+        let counter = Counter()
+        let watcher = DirectoryWatcher(folder: temp.url) { counter.hit() }
+        defer { watcher.stop() }
+        try waitForReport(counter) { try temp.file("new.txt") }
+    }
+
+    func testIgnoresChangesInSubfolders() throws {
+        let temp = try TempFolder()
+        let sub = try temp.folder("sub")
+        let counter = Counter()
+        let watcher = DirectoryWatcher(folder: temp.url) { counter.hit() }
+        defer { watcher.stop() }
+
+        // Events of the set-up arrive before those of the markers; wait for two reports.
+        try waitForReport(counter) { try temp.file("marker.txt") }
+        try waitForReport(counter) { try temp.file("marker2.txt") }
+        let before = counter.count
+
+        try Data().write(to: sub.appendingPathComponent("inner.txt"))
+        let silent = expectation(description: "no report")
+        silent.isInverted = true
+        counter.onNextHit { silent.fulfill() }
+        wait(for: [silent], timeout: 0.8)
+        XCTAssertEqual(counter.count, before)
+
+        // The watcher still works afterwards.
+        try waitForReport(counter) { try temp.file("direct.txt") }
+    }
+
+    func testStopIsIdempotentAndSilencesCallbacks() throws {
+        let temp = try TempFolder()
+        let counter = Counter()
+        let watcher = DirectoryWatcher(folder: temp.url) { counter.hit() }
+        watcher.stop()
+        watcher.stop()
+        let silent = expectation(description: "no report after stop")
+        silent.isInverted = true
+        counter.onNextHit { silent.fulfill() }
+        try temp.file("late.txt")
+        wait(for: [silent], timeout: 0.6)
+        XCTAssertEqual(counter.count, 0)
+    }
+
+    func testReportsWhenTheFolderDisappears() throws {
+        let temp = try TempFolder()
+        let child = try temp.folder("child")
+        let counter = Counter()
+        let watcher = DirectoryWatcher(folder: child) { counter.hit() }
+        defer { watcher.stop() }
+        try waitForReport(counter) { try FileManager.default.removeItem(at: child) }
+    }
+}
