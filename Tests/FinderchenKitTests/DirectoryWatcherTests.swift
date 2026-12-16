@@ -1,3 +1,4 @@
+import CoreServices
 import Foundation
 import XCTest
 @testable import FinderchenKit
@@ -90,5 +91,35 @@ final class DirectoryWatcherTests: XCTestCase {
         let watcher = DirectoryWatcher(folder: child) { counter.hit() }
         defer { watcher.stop() }
         try waitForReport(counter) { try FileManager.default.removeItem(at: child) }
+    }
+
+    // MARK: - Decision
+
+    func testRelevanceOfEvents() {
+        let folder = ["/data/home"]
+        let rescan = UInt32(kFSEventStreamEventFlagMustScanSubDirs)
+        let none: UInt32 = 0
+        func relevant(_ path: String, _ flags: UInt32) -> Bool {
+            DirectoryWatcher.isRelevant(eventPath: path, flags: flags, folderPaths: folder)
+        }
+        XCTAssertTrue(relevant("/data/home", none))
+        XCTAssertTrue(relevant("/data/home/", none))
+        XCTAssertFalse(relevant("/data/home/sub", none))
+        XCTAssertFalse(relevant("/data/home/sub/deeper", rescan), "rescan of a subfolder")
+        XCTAssertTrue(relevant("/data/home", rescan))
+        XCTAssertTrue(relevant("/data", rescan), "rescan of an ancestor")
+        XCTAssertTrue(relevant("/", rescan))
+        XCTAssertFalse(relevant("/data/homework", rescan))
+        XCTAssertTrue(relevant("/data/home/sub", UInt32(kFSEventStreamEventFlagUserDropped)))
+        XCTAssertTrue(relevant("/elsewhere", UInt32(kFSEventStreamEventFlagKernelDropped)))
+        XCTAssertTrue(relevant("/data/home", UInt32(kFSEventStreamEventFlagRootChanged)))
+        XCTAssertFalse(relevant("/elsewhere", none))
+    }
+
+    func testStoppingRightAfterCreationIsHarmless() throws {
+        let temp = try TempFolder()
+        for _ in 0..<50 {
+            DirectoryWatcher(folder: temp.url) {}.stop()
+        }
     }
 }

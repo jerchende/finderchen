@@ -1,5 +1,6 @@
 import CoreServices
 import Foundation
+import os
 
 /// Something that watches a folder and can be told to stop. Lets tests replace the real watcher.
 protocol FolderWatching: AnyObject {
@@ -7,20 +8,21 @@ protocol FolderWatching: AnyObject {
 }
 
 /// Reports changes directly inside one folder (FSEvents, 0.2 s coalescing).
-/// Events of subfolders are ignored. Root changes and dropped or coalesced events are reported.
-/// `onChange` runs on a private queue. After `stop()` returns no callback is delivered;
-/// never call `stop()` from inside `onChange`.
+/// Events of subfolders are ignored. Root changes and dropped events are reported; a request to
+/// rescan subfolders only counts when it concerns the folder itself or one of its ancestors.
+/// `init` resolves the real path and starts the stream: call it off the main thread.
+/// `stop()` returns at once (it never waits); callbacks after it are ignored.
 public final class DirectoryWatcher: FolderWatching {
     private final class Context {
-        let folderPath: String
+        let folderPaths: [String]
         let onChange: @Sendable () -> Void
         let lock = NSLock()
         var stopped = false
-        /// Resolved lazily on the watcher queue, so creating a watcher touches no file.
-        var realPath: String?
+        /// Only touched by the creating thread before the start and then by the watcher queue.
+        var stream: FSEventStreamRef?
 
-        init(folderPath: String, onChange: @escaping @Sendable () -> Void) {
-            self.folderPath = folderPath
+        init(folderPaths: [String], onChange: @escaping @Sendable () -> Void) {
+            self.folderPaths = folderPaths
             self.onChange = onChange
         }
 
@@ -38,36 +40,48 @@ public final class DirectoryWatcher: FolderWatching {
             return true
         }
 
-        func isDirectChange(at path: String) -> Bool {
-            let event = Self.trimmed(path)
-            if event.caseInsensitiveCompare(Self.trimmed(folderPath)) == .orderedSame { return true }
-            if realPath == nil {
-                realPath = Self.resolve(folderPath)
-            }
-            return event.caseInsensitiveCompare(Self.trimmed(realPath ?? folderPath)) == .orderedSame
-        }
-
-        private static func trimmed(_ path: String) -> String {
-            path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
-        }
-
-        private static func resolve(_ path: String) -> String {
-            var buffer = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
-            return realpath(path, &buffer) == nil ? path : String(cString: buffer)
+        func tearDown() {
+            guard let stream else { return }
+            FSEventStreamStop(stream)
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+            self.stream = nil
         }
     }
 
-    private static let loudFlags = FSEventStreamEventFlags(
-        kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped
-            | kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagRootChanged
-            | kFSEventStreamEventFlagEventIdsWrapped)
+    private static let log = Logger(subsystem: "net.erchen.finderchen", category: "DirectoryWatcher")
+
+    private static let droppedFlags = FSEventStreamEventFlags(
+        kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped
+            | kFSEventStreamEventFlagRootChanged | kFSEventStreamEventFlagEventIdsWrapped)
+
+    /// Whether one event means "something changed directly in the folder". Pure, so tests can
+    /// call it. `folderPaths` are the folder as given and as resolved.
+    static func isRelevant(eventPath: String, flags: FSEventStreamEventFlags, folderPaths: [String]) -> Bool {
+        if flags & droppedFlags != 0 { return true }
+        let event = trimmed(eventPath).lowercased()
+        let folders = folderPaths.map { trimmed($0).lowercased() }
+        if flags & FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs) != 0 {
+            return folders.contains { $0 == event || event == "/" || $0.hasPrefix(event + "/") }
+        }
+        return folders.contains(event)
+    }
+
+    private static func trimmed(_ path: String) -> String {
+        path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+    }
+
+    private static func resolve(_ path: String) -> String {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
+        return realpath(path, &buffer) == nil ? path : String(cString: buffer)
+    }
 
     private let context: Context
     private let queue = DispatchQueue(label: "net.erchen.finderchen.directory-watcher")
-    private var stream: FSEventStreamRef?
 
     public init(folder: URL, onChange: @escaping @Sendable () -> Void) {
-        context = Context(folderPath: folder.path, onChange: onChange)
+        let real = Self.resolve(folder.path)
+        context = Context(folderPaths: real == folder.path ? [real] : [folder.path, real], onChange: onChange)
 
         var streamContext = FSEventStreamContext(
             version: 0,
@@ -85,41 +99,38 @@ public final class DirectoryWatcher: FolderWatching {
             let context = Unmanaged<Context>.fromOpaque(info).takeUnretainedValue()
             guard !context.isStopped else { return }
             let paths = unsafeBitCast(eventPaths, to: CFArray.self) as? [String] ?? []
-            var changed = false
-            for index in 0..<count {
-                if eventFlags[index] & DirectoryWatcher.loudFlags != 0
-                    || (index < paths.count && context.isDirectChange(at: paths[index])) {
-                    changed = true
-                    break
-                }
+            for index in 0..<min(count, paths.count)
+            where DirectoryWatcher.isRelevant(
+                eventPath: paths[index], flags: eventFlags[index], folderPaths: context.folderPaths) {
+                context.onChange()
+                return
             }
-            if changed { context.onChange() }
         }
         guard let created = FSEventStreamCreate(
             nil, callback, &streamContext, [folder.path] as CFArray,
             FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.2, flags)
         else {
             Unmanaged.passUnretained(context).release()
+            Self.log.error("could not create the folder watcher")
             return
         }
-        stream = created
+        context.stream = created
         FSEventStreamSetDispatchQueue(created, queue)
-        FSEventStreamStart(created)
+        if !FSEventStreamStart(created) {
+            Self.log.error("could not start the folder watcher")
+            let context = context
+            queue.async { context.tearDown() }
+        }
     }
 
     deinit {
         stop()
     }
 
-    /// Safe to call more than once. Waits for a callback that is running right now.
+    /// Safe to call more than once; never waits.
     public func stop() {
         guard context.markStopped() else { return }
-        if let stream {
-            FSEventStreamStop(stream)
-            FSEventStreamInvalidate(stream)
-            FSEventStreamRelease(stream)
-            self.stream = nil
-        }
-        queue.sync {}
+        let context = context
+        queue.async { context.tearDown() }
     }
 }

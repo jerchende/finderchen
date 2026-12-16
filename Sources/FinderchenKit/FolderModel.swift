@@ -21,7 +21,7 @@ public final class FolderModel {
     }
 
     public typealias Reader = @Sendable (URL) throws -> [FileItem]
-    typealias WatcherFactory = (URL, @escaping @Sendable () -> Void) -> FolderWatching
+    typealias WatcherFactory = @Sendable (URL, @escaping @Sendable () -> Void) -> FolderWatching
 
     public private(set) var folder: URL
     public private(set) var requestedFolder: URL
@@ -84,14 +84,66 @@ public final class FolderModel {
     private static let readQueue = DispatchQueue(
         label: "net.erchen.finderchen.folder-reader", qos: .userInitiated, attributes: .concurrent)
 
+    /// Holds the watcher of one open. The watcher is created on a background queue, so the slot
+    /// can be stopped before, during or after that; it never leaks a watcher.
+    private final class WatcherSlot: @unchecked Sendable {
+        private let lock = NSLock()
+        private var watcher: FolderWatching?
+        private var stopped = false
+
+        func install(_ make: () -> FolderWatching) {
+            lock.lock()
+            let alreadyStopped = stopped
+            lock.unlock()
+            if alreadyStopped { return }
+            let created = make()
+            lock.lock()
+            if stopped {
+                lock.unlock()
+                created.stop()
+            } else {
+                watcher = created
+                lock.unlock()
+            }
+        }
+
+        func stop() {
+            lock.lock()
+            stopped = true
+            let current = watcher
+            watcher = nil
+            lock.unlock()
+            current?.stop()
+        }
+    }
+
+    private struct Watch {
+        let slot: WatcherSlot
+        let onChange: @Sendable () -> Void
+    }
+
+    /// A queued reload by a file change starts no earlier than this multiple of the previous
+    /// load's duration after that load, within these bounds.
+    static let calmFactor = 5.0
+    static let calmRange: ClosedRange<TimeInterval> = 0.2...3
+
     private let reader: Reader
     private let loadingDelay: TimeInterval
     private let makeWatcher: WatcherFactory
 
     private var raw: [FileItem] = []
     private var prepared: Prepared
-    private var watcher: FolderWatching?
+    private var watcherSlot: WatcherSlot?
     private var watcherID = 0
+    private var loadStarted: TimeInterval = 0
+    private var lastLoadEnded: TimeInterval = -.infinity
+    private var lastLoadDuration: TimeInterval = 0
+    /// A reload asked for by the user: never delayed.
+    private var externalReloadQueued = false
+    private var calmToken = 0
+    private var calmScheduledToken = -1
+    /// Set by `open`, cleared when the first rows (or an error) take over.
+    private var awaitingFirstRows = false
     private var loadToken = 0
     private var isLoading = false
     private var reloadQueued = false
@@ -121,7 +173,7 @@ public final class FolderModel {
     }
 
     deinit {
-        watcher?.stop()
+        watcherSlot?.stop()
     }
 
     // MARK: - Commands
@@ -137,30 +189,38 @@ public final class FolderModel {
         recomputeToken += 1
         selection = []
         isTransitioning = true
+        awaitingFirstRows = true
         reloadQueued = false
-        startWatching(target)
-        startLoad(of: target)
+        externalReloadQueued = false
+        startLoad(of: target, watch: startWatching(target))
     }
 
     public func reload() {
         if isLoading {
             reloadQueued = true
         } else {
-            startLoad(of: requestedFolder)
+            startLoad(of: requestedFolder, watch: nil)
         }
     }
 
     // MARK: - Loading
 
-    private func startLoad(of target: URL) {
+    private func startLoad(of target: URL, watch: Watch?) {
         loadToken += 1
+        calmToken += 1
         isLoading = true
+        loadStarted = ProcessInfo.processInfo.systemUptime
         let token = loadToken
         let reader = reader
         let sort = sort
         let showHidden = showHidden
+        let makeWatcher = makeWatcher
 
         Self.readQueue.async { [weak self] in
+            // Watch first, read second: a change between the two must not be lost.
+            if let watch {
+                watch.slot.install { makeWatcher(target, watch.onChange) }
+            }
             let outcome: Outcome
             do {
                 let raw = try reader(target)
@@ -224,10 +284,47 @@ public final class FolderModel {
     /// Runs `commit`, then starts the one queued follow-up load, if any.
     private func finishLoad(_ commit: () -> Void) {
         isLoading = false
+        let now = ProcessInfo.processInfo.systemUptime
+        lastLoadDuration = now - loadStarted
+        lastLoadEnded = now
         commit()
         if reloadQueued {
             reloadQueued = false
-            startLoad(of: requestedFolder)
+            externalReloadQueued = false
+            startLoad(of: requestedFolder, watch: nil)
+        } else if externalReloadQueued {
+            externalReloadQueued = false
+            reloadAfterCalm()
+        }
+    }
+
+    /// A reload caused by file changes: at once after a quiet phase, otherwise after the calm time.
+    private func reloadAfterChange() {
+        if isLoading {
+            externalReloadQueued = true
+            return
+        }
+        reloadAfterCalm()
+    }
+
+    private var calmTimerPending: Bool { calmScheduledToken == calmToken }
+
+    private func reloadAfterCalm() {
+        if calmTimerPending { return }
+        let calm = min(max(lastLoadDuration * Self.calmFactor, Self.calmRange.lowerBound), Self.calmRange.upperBound)
+        let wait = lastLoadEnded + calm - ProcessInfo.processInfo.systemUptime
+        if wait <= 0 {
+            startLoad(of: requestedFolder, watch: nil)
+            return
+        }
+        calmToken += 1
+        let token = calmToken
+        calmScheduledToken = token
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, token == self.calmToken, !self.isLoading else { return }
+                self.startLoad(of: self.requestedFolder, watch: nil)
+            }
         }
     }
 
@@ -249,8 +346,9 @@ public final class FolderModel {
     private func commit(folder newFolder: URL, raw newRaw: [FileItem], prepared newPrepared: Prepared, state newState: State) {
         let before = snapshot()
         let replaced = !Self.samePlace(newFolder, folder)
-        let takesOver = replaced || isTransitioning
+        let takesOver = replaced || isTransitioning || awaitingFirstRows
         isTransitioning = false
+        awaitingFirstRows = false
         folder = newFolder
         raw = newRaw
         prepared = newPrepared
@@ -316,12 +414,14 @@ public final class FolderModel {
 
     // MARK: - Watching
 
-    private func startWatching(_ target: URL) {
-        watcher?.stop()
+    /// Stops the old watcher at once; the new one is created by the background part of the load.
+    private func startWatching(_ target: URL) -> Watch {
+        watcherSlot?.stop()
         watcherID += 1
         let id = watcherID
-        // Watch first, read second: a change between the two must not be lost.
-        watcher = makeWatcher(target) { [weak self] in
+        let slot = WatcherSlot()
+        watcherSlot = slot
+        return Watch(slot: slot) { [weak self] in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self?.externalChange(watcherID: id) }
             }
@@ -330,7 +430,7 @@ public final class FolderModel {
 
     private func externalChange(watcherID id: Int) {
         guard id == watcherID else { return }
-        reload()
+        reloadAfterChange()
     }
 
     // MARK: - Reporting

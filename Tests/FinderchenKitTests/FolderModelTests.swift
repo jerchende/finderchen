@@ -36,13 +36,18 @@ private final class FakeWatcher: FolderWatching, @unchecked Sendable {
     func fire() { onChange() }
 }
 
-private final class WatcherLog {
-    private(set) var created: [FakeWatcher] = []
+private final class WatcherLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var list: [FakeWatcher] = []
+
+    var created: [FakeWatcher] { lock.lock(); defer { lock.unlock() }; return list }
 
     var factory: FolderModel.WatcherFactory {
         { [self] folder, onChange in
             let watcher = FakeWatcher(folder: folder, onChange: onChange)
-            created.append(watcher)
+            lock.lock()
+            list.append(watcher)
+            lock.unlock()
             return watcher
         }
     }
@@ -592,6 +597,7 @@ final class FolderModelTests: XCTestCase {
         let watchers = WatcherLog()
         let (model, probe) = makeModel(watchers: watchers) { _ in [item("x")] }
         model.open(a)
+        wait(probe) { model.folder == self.a }
         model.open(b)
         wait(probe) { model.folder == self.b }
         XCTAssertEqual(watchers.created.count, 2)
@@ -602,13 +608,122 @@ final class FolderModelTests: XCTestCase {
 
     func testReleasingTheModelEndsTheWatcher() {
         let watchers = WatcherLog()
-        var model: FolderModel? = FolderModel(reader: { _ in [item("x")] }, loadingDelay: 30, makeWatcher: watchers.factory)
+        let content = Content([item("x")])
+        let reader = ScriptedReader(content: content, reads: 1, test: self)
+        var model: FolderModel? = FolderModel(
+            reader: { try reader.read($0) }, loadingDelay: 30, makeWatcher: watchers.factory)
         model?.open(a)
-        XCTAssertEqual(watchers.created.count, 1)
+        wait(for: [reader.started(0)], timeout: 3)
+        XCTAssertEqual(watchers.created.count, 1, "the watcher exists before the read starts")
         XCTAssertEqual(watchers.created[0].stopCount, 0)
         model = nil
         XCTAssertEqual(watchers.created[0].stopCount, 1)
+        reader.gates[0].signal()
     }
+
+    func testStoppingBeforeTheWatcherExistsLeavesNoWatcherBehind() {
+        let watchers = WatcherLog()
+        let reader = ScriptedReader(content: Content([item("x")]), reads: 1, test: self)
+        var model: FolderModel? = FolderModel(
+            reader: { try reader.read($0) }, loadingDelay: 30, makeWatcher: watchers.factory)
+        model?.open(a)
+        model = nil
+        wait(for: [reader.started(0)], timeout: 3)
+        // Whether or not the watcher got created before the stop, none may keep running.
+        XCTAssertTrue(watchers.created.allSatisfy { $0.stopCount == 1 })
+        reader.gates[0].signal()
+    }
+
+    // MARK: - Slow loads and calming
+
+    func testFilterSetBeforeTheLoadingSwitchSelectsTheFirstMatchOnArrival() {
+        let gate = DispatchSemaphore(value: 0)
+        let (model, probe) = makeModel(delay: 0.05) { url in
+            if url.lastPathComponent == "b" { gate.wait() }
+            return [item("apple"), item("banana"), item("avocado")]
+        }
+        model.open(a)
+        wait(probe) { model.totalCount == 3 }
+        model.open(b)
+        model.filter = "av"
+        wait(probe, for: "loading state") { model.state == .loading }
+        XCTAssertEqual(model.filter, "av")
+        gate.signal()
+        wait(probe) { model.state == .loaded && model.totalCount == 3 }
+        XCTAssertEqual(names(model), ["avocado"])
+        XCTAssertEqual(model.selection, ["avocado"])
+    }
+
+    func testFilterSetDuringTheLoadingStateSelectsTheFirstMatchOnArrival() {
+        let gate = DispatchSemaphore(value: 0)
+        let (model, probe) = makeModel(delay: 0.05) { url in
+            if url.lastPathComponent == "b" { gate.wait() }
+            return [item("apple"), item("banana"), item("avocado")]
+        }
+        model.open(a)
+        wait(probe) { model.totalCount == 3 }
+        model.open(b)
+        wait(probe, for: "loading state") { model.state == .loading }
+        model.filter = "ban"
+        XCTAssertTrue(model.selection.isEmpty)
+        gate.signal()
+        wait(probe) { model.state == .loaded && model.totalCount == 3 }
+        XCTAssertEqual(names(model), ["banana"])
+        XCTAssertEqual(model.selection, ["banana"])
+    }
+
+    func testConstantChangesLoadAtMostEveryCalmInterval() {
+        let content = Content([item("v0")])
+        let reads = MainThreadFlag()
+        let watchers = WatcherLog()
+        let (model, probe) = makeModel(watchers: watchers) { _ in
+            reads.record(false)
+            return content.value
+        }
+        model.open(a)
+        wait(probe) { self.names(model) == ["v0"] }
+        let watcher = watchers.created[0]
+
+        let finished = expectation(description: "changes done")
+        DispatchQueue.global().async {
+            for round in 1...100 {
+                content.value = [item("v\(round)")]
+                watcher.fire()
+                usleep(10_000)
+            }
+            finished.fulfill()
+        }
+        wait(for: [finished], timeout: 5)
+        wait(probe, timeout: 3, for: "final state") { self.names(model) == ["v100"] }
+        // About 1 s of constant changes: one load per 0.2 s plus the first and the last.
+        XCTAssertLessThanOrEqual(reads.count, 9)
+        XCTAssertGreaterThan(reads.count, 2)
+    }
+
+    func testTheFirstChangeAfterAQuietPhaseLoadsAtOnce() {
+        let content = Content([item("one")])
+        let watchers = WatcherLog()
+        let (model, probe) = makeModel(watchers: watchers) { _ in content.value }
+        model.open(a)
+        wait(probe) { self.names(model) == ["one"] }
+        let quiet = expectation(description: "quiet phase")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { quiet.fulfill() }
+        wait(for: [quiet], timeout: 3)
+        content.value = [item("one"), item("two")]
+        watchers.created[0].fire()
+        wait(probe, timeout: 0.15, for: "immediate reload") { self.names(model) == ["one", "two"] }
+    }
+
+    func testTheUserReloadIsNeverDelayed() {
+        let content = Content([item("one")])
+        let (model, probe) = makeModel { _ in content.value }
+        model.open(a)
+        wait(probe) { self.names(model) == ["one"] }
+        content.value = [item("two")]
+        model.reload()
+        wait(probe, timeout: 0.15, for: "reload") { self.names(model) == ["two"] }
+    }
+
 }
 
 private extension URL {
