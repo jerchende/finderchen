@@ -1,0 +1,249 @@
+import Darwin
+import Foundation
+import UniformTypeIdentifiers
+
+public enum ReadError: Error, Equatable {
+    case notFound
+    case noPermission
+    case notAFolder
+    case other(Int32)
+
+    init(errno code: Int32) {
+        switch code {
+        case ENOENT: self = .notFound
+        case EACCES, EPERM: self = .noPermission
+        case ENOTDIR: self = .notAFolder
+        default: self = .other(code)
+        }
+    }
+}
+
+/// Reads one folder with `getattrlistbulk`. Thread-safe: every call owns its buffer.
+public enum DirectoryReader {
+    private static let bufferSize = 256 * 1024
+
+    public static func read(_ folder: URL) throws -> [FileItem] {
+        let context = Context(folder: folder)
+        let fd = open(context.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        if fd < 0 { throw ReadError(errno: errno) }
+        defer { close(fd) }
+        do {
+            return try readBulk(fd: fd, context: context)
+        } catch ReadError.other(ENOTSUP) {
+            return try readWithReaddir(folder)
+        }
+    }
+
+    // MARK: - Bulk
+
+    private static func readBulk(fd: Int32, context: Context) throws -> [FileItem] {
+        var request = attrlist()
+        request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        request.commonattr = attrgroup_t(ATTR_CMN_RETURNED_ATTRS) | attrgroup_t(ATTR_CMN_ERROR)
+            | attrgroup_t(ATTR_CMN_NAME) | attrgroup_t(ATTR_CMN_OBJTYPE) | attrgroup_t(ATTR_CMN_MODTIME)
+            | attrgroup_t(ATTR_CMN_FLAGS) | attrgroup_t(ATTR_CMN_FILEID)
+        request.fileattr = attrgroup_t(ATTR_FILE_DATALENGTH)
+
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: bufferSize, alignment: 8)
+        defer { buffer.deallocate() }
+
+        var items: [FileItem] = []
+        while true {
+            let count = getattrlistbulk(fd, &request, buffer, bufferSize, 0)
+            if count < 0 { throw ReadError(errno: errno) }
+            if count == 0 { break }
+            var entry = UnsafeRawPointer(buffer)
+            for _ in 0..<count {
+                let length = Int(entry.loadUnaligned(as: UInt32.self))
+                items.append(makeItem(parsing: entry, context: context))
+                entry += length
+            }
+        }
+        return items
+    }
+
+    /// Entries are packed in the order of the attribute bit constants; loads must be unaligned.
+    private static func makeItem(parsing entry: UnsafeRawPointer, context: Context) -> FileItem {
+        var offset = 4
+        let returned = entry.loadUnaligned(fromByteOffset: offset, as: attribute_set_t.self)
+        offset += MemoryLayout<attribute_set_t>.size
+        let common = returned.commonattr
+
+        var raw = RawEntry()
+        if common & attrgroup_t(ATTR_CMN_ERROR) != 0 {
+            raw.failed = entry.loadUnaligned(fromByteOffset: offset, as: UInt32.self) != 0
+            offset += 4
+        }
+        if common & attrgroup_t(ATTR_CMN_NAME) != 0 {
+            let reference = entry.loadUnaligned(fromByteOffset: offset, as: attrreference_t.self)
+            raw.name = String(cString: (entry + offset + Int(reference.attr_dataoffset))
+                .assumingMemoryBound(to: CChar.self))
+            offset += MemoryLayout<attrreference_t>.size
+        }
+        if common & attrgroup_t(ATTR_CMN_OBJTYPE) != 0 {
+            raw.type = entry.loadUnaligned(fromByteOffset: offset, as: UInt32.self)
+            offset += 4
+        }
+        if common & attrgroup_t(ATTR_CMN_MODTIME) != 0 {
+            raw.modified = date(entry.loadUnaligned(fromByteOffset: offset, as: timespec.self))
+            offset += MemoryLayout<timespec>.size
+        }
+        if common & attrgroup_t(ATTR_CMN_FLAGS) != 0 {
+            raw.flags = entry.loadUnaligned(fromByteOffset: offset, as: UInt32.self)
+            offset += 4
+        }
+        if common & attrgroup_t(ATTR_CMN_FILEID) != 0 {
+            raw.fileID = entry.loadUnaligned(fromByteOffset: offset, as: UInt64.self)
+            offset += 8
+        }
+        if returned.fileattr & attrgroup_t(ATTR_FILE_DATALENGTH) != 0 {
+            raw.size = entry.loadUnaligned(fromByteOffset: offset, as: Int64.self)
+        }
+        return makeItem(from: raw, context: context)
+    }
+
+    // MARK: - Fallback
+
+    /// `readdir` + `lstat`, for file systems without `getattrlistbulk`. Internal so tests can call it.
+    static func readWithReaddir(_ folder: URL) throws -> [FileItem] {
+        let context = Context(folder: folder)
+        guard let directory = opendir(context.path) else { throw ReadError(errno: errno) }
+        defer { closedir(directory) }
+
+        var items: [FileItem] = []
+        errno = 0
+        while let entry = readdir(directory) {
+            let name = withUnsafePointer(to: &entry.pointee.d_name) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(entry.pointee.d_namlen) + 1) {
+                    String(cString: $0)
+                }
+            }
+            if name == "." || name == ".." { continue }
+
+            var raw = RawEntry()
+            raw.name = name
+            var info = stat()
+            if lstat(context.path(of: name), &info) == 0 {
+                switch info.st_mode & S_IFMT {
+                case S_IFREG: raw.type = UInt32(VREG.rawValue)
+                case S_IFDIR: raw.type = UInt32(VDIR.rawValue)
+                case S_IFLNK: raw.type = UInt32(VLNK.rawValue)
+                default: raw.type = 0
+                }
+                raw.flags = info.st_flags
+                raw.fileID = info.st_ino
+                raw.size = Int64(info.st_size)
+                raw.modified = date(info.st_mtimespec)
+            } else {
+                raw.failed = true
+            }
+            items.append(makeItem(from: raw, context: context))
+            errno = 0
+        }
+        if errno != 0 { throw ReadError(errno: errno) }
+        return items
+    }
+
+    // MARK: - Shared
+
+    private struct RawEntry {
+        var name = ""
+        var type: UInt32 = 0
+        var flags: UInt32 = 0
+        var fileID: UInt64 = 0
+        var size: Int64?
+        var modified: Date?
+        var failed = false
+    }
+
+    private struct Context {
+        let path: String
+        let translatesNames: Bool
+
+        init(folder: URL) {
+            path = folder.path
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            translatesNames = path == "/" || path == "/Users" || path == home
+        }
+
+        func path(of name: String) -> String {
+            path == "/" ? "/" + name : path + "/" + name
+        }
+    }
+
+    private static func date(_ time: timespec) -> Date {
+        Date(timeIntervalSince1970: TimeInterval(time.tv_sec) + TimeInterval(time.tv_nsec) / 1_000_000_000)
+    }
+
+    private static func makeItem(from raw: RawEntry, context: Context) -> FileItem {
+        let isHidden = raw.name.hasPrefix(".") || raw.flags & UInt32(UF_HIDDEN) != 0
+        var kind = FileItem.Kind.file
+        var size: Int64?
+        var isSymlink = false
+
+        if raw.failed {
+            return FileItem(
+                name: raw.name, displayName: raw.name, kind: .file, isSymlink: false,
+                isHidden: isHidden, size: nil, modified: .distantPast, fileID: raw.fileID)
+        }
+
+        switch raw.type {
+        case UInt32(VDIR.rawValue):
+            kind = folderKind(named: raw.name)
+        case UInt32(VLNK.rawValue):
+            isSymlink = true
+            var target = stat()
+            if stat(context.path(of: raw.name), &target) == 0 {
+                if target.st_mode & S_IFMT == S_IFDIR {
+                    kind = folderKind(named: linkTargetName(context.path(of: raw.name)) ?? raw.name)
+                } else {
+                    size = Int64(target.st_size)
+                }
+            }
+        case UInt32(VREG.rawValue):
+            size = raw.size
+        default:
+            break
+        }
+
+        var displayName = raw.name
+        if kind == .folder, context.translatesNames || raw.name.hasSuffix(".localized") {
+            displayName = FolderNames.displayName(of: URL(fileURLWithPath: context.path(of: raw.name)))
+        }
+        return FileItem(
+            name: raw.name, displayName: displayName, kind: kind, isSymlink: isSymlink,
+            isHidden: isHidden, size: size, modified: raw.modified ?? .distantPast, fileID: raw.fileID)
+    }
+
+    private static func linkTargetName(_ path: String) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
+        let length = readlink(path, &buffer, Int(PATH_MAX))
+        guard length > 0 else { return nil }
+        buffer[length] = 0
+        return (String(cString: buffer) as NSString).lastPathComponent
+    }
+
+    // MARK: - Packages
+
+    private final class PackageCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var known: [String: Bool] = [:]
+
+        func isPackage(extension ext: String) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if let cached = known[ext] { return cached }
+            let result = UTType(filenameExtension: ext, conformingTo: .package) != nil
+            known[ext] = result
+            return result
+        }
+    }
+
+    private static let packages = PackageCache()
+
+    private static func folderKind(named name: String) -> FileItem.Kind {
+        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return .folder }
+        let ext = String(name[name.index(after: dot)...]).lowercased()
+        return ext.isEmpty || !packages.isPackage(extension: ext) ? .folder : .package
+    }
+}
