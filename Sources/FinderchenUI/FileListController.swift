@@ -1,0 +1,444 @@
+import AppKit
+import FinderchenKit
+
+/// The file list of one window: table, status bar and the texts in the middle of the list.
+/// It shows what `model` holds; the selection lives in `model.selection`, and typing changes
+/// `model.filter`. Navigation is left to the owner through the callbacks.
+final class FileListController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+    let table = FileTableView()
+    let statusBar = StatusBar()
+
+    /// Items to open and whether that is meant for a new window (Command + double click).
+    var onOpen: (([FileItem], _ newWindow: Bool) -> Void)?
+    /// A header was clicked; the order itself is changed by the owner.
+    var onSort: ((FinderchenKit.SortOrder.Key) -> Void)?
+    /// Space was pressed with a selection.
+    var onPreview: (([FileItem]) -> Void)?
+    /// Called after the list has processed a change of the model.
+    var onModelChange: ((FolderModel.Change) -> Void)?
+
+    var freeBytes: Int64? {
+        get { statusBar.freeBytes }
+        set { statusBar.freeBytes = newValue }
+    }
+
+    var selectedItems: [FileItem] {
+        table.selectedRowIndexes.compactMap { $0 < items.count ? items[$0] : nil }
+    }
+
+    /// Vertical scroll position in points, 0 at the top.
+    var scrollY: Double {
+        get { Double(clipView.bounds.origin.y + scrollView.contentInsets.top) }
+        set { scroll(toContentY: CGFloat(newValue)) }
+    }
+
+    /// Text in the middle of the list, if any.
+    var messageText: String? {
+        switch model.state {
+        case .loading: Strings.loading
+        case let .failed(error): Self.text(for: error)
+        case .loaded: items.isEmpty ? (model.totalCount == 0 ? Strings.emptyFolder : Strings.noMatch) : nil
+        }
+    }
+
+    private let model: FolderModel
+    private let scrollView = NSScrollView()
+    private let messageLabel = PassThroughLabel(labelWithString: "")
+    private let icons = IconProvider()
+    /// The rows the table shows: what the model reported last.
+    private var items: [FileItem]
+    /// Set while the table is changed from the model so that it is not read back.
+    private var syncing = false
+    /// True from a typed filter character until the next arrow, click or Esc.
+    private var typing = false
+    /// The filter the visible name cells were made with (for the highlight).
+    private var renderedFilter = ""
+
+    private var clipView: NSClipView { scrollView.contentView }
+
+    init(model: FolderModel) {
+        self.model = model
+        items = model.rows
+        super.init(nibName: nil, bundle: nil)
+        model.onChange = { [weak self] change in self?.modelChanged(change) }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    // MARK: - View
+
+    override func loadView() {
+        let container = ListContainer()
+        container.onLayout = { [unowned self] in layoutContent($0) }
+        container.addSubview(scrollView)
+        container.addSubview(statusBar)
+        container.addSubview(messageLabel)
+        view = container
+        items = model.rows
+        setUpTable()
+        setUpChrome()
+        table.reloadData()
+        applyModelSelection()
+        refreshChrome()
+    }
+
+    private func setUpTable() {
+        func column(_ key: FinderchenKit.SortOrder.Key, _ title: String, width: CGFloat, minWidth: CGFloat, right: Bool = false) -> NSTableColumn {
+            let column = NSTableColumn(identifier: Self.identifier(of: key))
+            column.title = title
+            column.width = width
+            column.minWidth = minWidth
+            column.resizingMask = key == .name ? [.autoresizingMask, .userResizingMask] : .userResizingMask
+            if right { column.headerCell.alignment = .right }
+            return column
+        }
+        table.addTableColumn(column(.name, Strings.columnName, width: 360, minWidth: 160))
+        table.addTableColumn(column(.modified, Strings.columnModified, width: 130, minWidth: 90))
+        table.addTableColumn(column(.size, Strings.columnSize, width: 90, minWidth: 60, right: true))
+        table.addTableColumn(column(.kind, Strings.columnKind, width: 130, minWidth: 70))
+        table.headerView = NSTableHeaderView(frame: NSRect(x: 0, y: 0, width: 0, height: ListMetrics.headerHeight))
+        table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        table.rowHeight = ListMetrics.rowHeight
+        table.intercellSpacing = .zero
+        table.usesAlternatingRowBackgroundColors = true
+        table.allowsMultipleSelection = true
+        table.allowsEmptySelection = true
+        table.allowsColumnReordering = false
+        table.allowsTypeSelect = false
+        table.focusRingType = .none
+        table.dataSource = self
+        table.delegate = self
+        table.target = self
+        table.doubleAction = #selector(doubleClicked(_:))
+        table.setDraggingSourceOperationMask(.copy, forLocal: false)
+        table.setDraggingSourceOperationMask([], forLocal: true)
+        table.setAccessibilityLabel(Strings.accessibilityList)
+        table.onText = { [unowned self] in typed($0) }
+        table.onKey = { [unowned self] key, _ in handle(key) }
+        table.onNavigation = { [unowned self] in typing = false }
+        table.onMouseDown = { [unowned self] in typing = false }
+
+        scrollView.documentView = table
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+    }
+
+    private func setUpChrome() {
+        messageLabel.font = ListMetrics.font
+        messageLabel.textColor = .secondaryLabelColor
+        messageLabel.alignment = .center
+        messageLabel.isHidden = true
+        statusBar.onClearFilter = { [unowned self] in
+            typing = false
+            setFilter("")
+            view.window?.makeFirstResponder(table)
+        }
+        refreshSortIndicator()
+    }
+
+    private func layoutContent(_ bounds: NSRect) {
+        let barHeight = StatusBar.height
+        statusBar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: barHeight)
+        scrollView.frame = NSRect(x: 0, y: barHeight, width: bounds.width, height: max(bounds.height - barHeight, 0))
+        let labelHeight: CGFloat = 20
+        let top = ListMetrics.headerHeight + 60
+        messageLabel.frame = NSRect(
+            x: 20, y: max(bounds.height - top - labelHeight, barHeight), width: max(bounds.width - 40, 0), height: labelHeight)
+    }
+
+    // MARK: - Model
+
+    private func modelChanged(_ change: FolderModel.Change) {
+        guard isViewLoaded else { return }
+        switch change {
+        case .replaced:
+            typing = false
+            items = model.rows
+            reloadTable()
+            scroll(toContentY: 0)
+            applyModelSelection()
+        case .updated:
+            if items != model.rows {
+                let anchor = captureAnchor()
+                let old = items
+                items = model.rows
+                reloadTable()
+                if let anchor { restore(anchor, from: old) }
+            }
+            applyModelSelection()
+        case .state:
+            break
+        }
+        refreshSortIndicator()
+        refreshFilterDisplay()
+        onModelChange?(change)
+    }
+
+    private func reloadTable() {
+        syncing = true
+        table.reloadData()
+        syncing = false
+        renderedFilter = model.filter
+    }
+
+    /// Typing does not always report a change (when the rows stay the same), so the list looks
+    /// after the highlight and the status bar itself.
+    private func setFilter(_ filter: String) {
+        model.filter = filter
+        refreshFilterDisplay()
+    }
+
+    private func refreshFilterDisplay() {
+        if renderedFilter != model.filter {
+            renderedFilter = model.filter
+            let visible = table.rows(in: table.visibleRect)
+            if visible.length > 0 {
+                syncing = true
+                table.reloadData(
+                    forRowIndexes: IndexSet(integersIn: visible.location..<(visible.location + visible.length)),
+                    columnIndexes: [0])
+                syncing = false
+            }
+        }
+        refreshChrome()
+    }
+
+    /// Shows `model.selection` in the table, scrolling to it when that changes the selection.
+    private func applyModelSelection() {
+        let wanted = model.selection
+        let shown = Set(selectedItems.map(\.name))
+        if wanted == shown { return }
+        var indexes = IndexSet()
+        if !wanted.isEmpty {
+            for (index, item) in items.enumerated() where wanted.contains(item.name) { indexes.insert(index) }
+        }
+        syncing = true
+        table.selectRowIndexes(indexes, byExtendingSelection: false)
+        syncing = false
+        if let first = indexes.first { table.scrollRowToVisible(first) }
+    }
+
+    func refreshSortIndicator() {
+        let sort = model.sort
+        for column in table.tableColumns {
+            let image: NSImage? = Self.key(of: column) == sort.key
+                ? NSImage(named: sort.ascending ? "NSAscendingSortIndicator" : "NSDescendingSortIndicator")
+                : nil
+            table.setIndicatorImage(image, in: column)
+        }
+    }
+
+    private func refreshChrome() {
+        statusBar.update(
+            filter: model.filter, shown: items.count, total: model.totalCount, selected: table.numberOfSelectedRows)
+        let text = messageText
+        // Stripes behind a message would cut through its text.
+        table.usesAlternatingRowBackgroundColors = !items.isEmpty
+        messageLabel.stringValue = text ?? ""
+        messageLabel.isHidden = text == nil
+        messageLabel.setAccessibilityElement(text != nil)
+    }
+
+    private static func text(for error: ReadError) -> String {
+        switch error {
+        case .noPermission: Strings.noAccess
+        case .notFound: Strings.notFound
+        case .notAFolder: Strings.notAFolder
+        case .other: Strings.cannotRead
+        }
+    }
+
+    // MARK: - Scroll position
+
+    private struct Anchor {
+        let row: Int
+        let name: String
+        /// Distance of the top of the visible area below the top of the row.
+        let offset: CGFloat
+        let atTop: Bool
+    }
+
+    private func captureAnchor() -> Anchor? {
+        let top = scrollY
+        guard !items.isEmpty else { return nil }
+        if top <= 0.5 { return Anchor(row: 0, name: items[0].name, offset: 0, atTop: true) }
+        let row = table.row(at: NSPoint(x: 1, y: CGFloat(top)))
+        guard row >= 0, row < items.count else { return nil }
+        return Anchor(row: row, name: items[row].name, offset: CGFloat(top) - table.rect(ofRow: row).minY, atTop: false)
+    }
+
+    /// Keeps the first visible file where it was, or the next one that is still there.
+    private func restore(_ anchor: Anchor, from old: [FileItem]) {
+        if anchor.atTop { return }
+        var target = items.firstIndex { $0.name == anchor.name }
+        var offset = anchor.offset
+        if target == nil {
+            var positions: [String: Int] = [:]
+            positions.reserveCapacity(items.count)
+            for (index, item) in items.enumerated() { positions[item.name] = index }
+            var next = anchor.row + 1
+            while next < old.count {
+                if let found = positions[old[next].name] { target = found; break }
+                next += 1
+            }
+            offset = 0
+        }
+        guard let target else { return }
+        scroll(toContentY: table.rect(ofRow: target).minY + offset)
+    }
+
+    private func scroll(toContentY y: CGFloat) {
+        var origin = NSPoint(x: clipView.bounds.origin.x, y: y - scrollView.contentInsets.top)
+        origin = clipView.constrainBoundsRect(NSRect(origin: origin, size: clipView.bounds.size)).origin
+        clipView.scroll(to: origin)
+        scrollView.reflectScrolledClipView(clipView)
+    }
+
+    // MARK: - Keys
+
+    private func typed(_ text: String) {
+        typing = true
+        setFilter(model.filter + text)
+    }
+
+    /// Returns true when the key is dealt with.
+    private func handle(_ key: FileTableView.Key) -> Bool {
+        switch key {
+        case .backspace:
+            if !model.filter.isEmpty { setFilter(String(model.filter.dropLast())) }
+            if model.filter.isEmpty { typing = false }
+            return true
+        case .escape:
+            typing = false
+            if !model.filter.isEmpty { setFilter("") }
+            return true
+        case .space:
+            if typing && !model.filter.isEmpty { return false }
+            typing = false
+            let selection = selectedItems
+            if !selection.isEmpty { onPreview?(selection) }
+            return true
+        case .enter:
+            typing = false
+            openSelection(newWindow: false)
+            return true
+        case .home:
+            typing = false
+            select(row: 0)
+            return true
+        case .end:
+            typing = false
+            select(row: items.count - 1)
+            return true
+        case .other:
+            return false
+        }
+    }
+
+    private func select(row: Int) {
+        guard row >= 0, row < items.count else { return }
+        table.selectRowIndexes([row], byExtendingSelection: false)
+        table.scrollRowToVisible(row)
+    }
+
+    // MARK: - Opening
+
+    private func openSelection(newWindow: Bool) {
+        let selection = selectedItems
+        if !selection.isEmpty { onOpen?(selection, newWindow) }
+    }
+
+    @objc private func doubleClicked(_ sender: Any?) {
+        let command = NSApp.currentEvent?.modifierFlags.contains(.command) ?? false
+        openClicked(row: table.clickedRow, newWindow: command)
+    }
+
+    /// Opens the row, or the whole selection when the row belongs to it.
+    func openClicked(row: Int, newWindow: Bool) {
+        guard row >= 0, row < items.count else { return }
+        let targets = table.isRowSelected(row) ? selectedItems : [items[row]]
+        onOpen?(targets, newWindow)
+    }
+
+    // MARK: - Table
+
+    func numberOfRows(in tableView: NSTableView) -> Int { items.count }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let view = tableView.makeView(withIdentifier: FileRowView.identifier, owner: nil) as? FileRowView ?? {
+            let created = FileRowView()
+            created.identifier = FileRowView.identifier
+            return created
+        }()
+        view.item = row < items.count ? items[row] : nil
+        return view
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard let tableColumn, row < items.count else { return nil }
+        let item = items[row]
+        let key = Self.key(of: tableColumn)
+        if key == .name {
+            let cell = tableView.makeView(withIdentifier: NameCellView.identifier, owner: nil) as? NameCellView
+                ?? NameCellView(frame: .zero)
+            let folder = model.folder
+            cell.configure(item: item, filter: model.filter) { update in
+                icons.icon(for: item, in: folder, update: update)
+            }
+            return cell
+        }
+        let cell = tableView.makeView(withIdentifier: tableColumn.identifier, owner: nil) as? TextCellView
+            ?? TextCellView(
+                identifier: tableColumn.identifier, alignment: key == .size ? .right : .left,
+                font: key == .kind ? ListMetrics.font : ListMetrics.digitFont)
+        switch key {
+        case .modified: cell.configure(Formatters.date(item.modified, now: Date()), hidden: item.isHidden)
+        case .size: cell.configure(Formatters.size(item.size), hidden: item.isHidden)
+        default: cell.configure(FileKinds.name(for: item), hidden: item.isHidden)
+        }
+        return cell
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        guard !syncing else { return }
+        model.selection = Set(selectedItems.map(\.name))
+        refreshChrome()
+    }
+
+    func tableView(_ tableView: NSTableView, didClick tableColumn: NSTableColumn) {
+        onSort?(Self.key(of: tableColumn))
+    }
+
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+        guard row < items.count else { return nil }
+        let item = items[row]
+        return model.folder.appendingPathComponent(item.name, isDirectory: item.kind != .file) as NSURL
+    }
+
+    // MARK: - Columns
+
+    private static func identifier(of key: FinderchenKit.SortOrder.Key) -> NSUserInterfaceItemIdentifier {
+        NSUserInterfaceItemIdentifier(key.rawValue)
+    }
+
+    private static func key(of column: NSTableColumn) -> FinderchenKit.SortOrder.Key {
+        FinderchenKit.SortOrder.Key(rawValue: column.identifier.rawValue) ?? .name
+    }
+}
+
+private final class ListContainer: NSView {
+    var onLayout: ((NSRect) -> Void)?
+
+    override func layout() {
+        super.layout()
+        onLayout?(bounds)
+    }
+}
+
+/// A label that lets clicks through to the list below.
+private final class PassThroughLabel: NSTextField {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}

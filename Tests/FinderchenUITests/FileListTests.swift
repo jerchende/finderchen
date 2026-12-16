@@ -1,0 +1,439 @@
+import AppKit
+import XCTest
+@testable import FinderchenKit
+@testable import FinderchenUI
+
+func file(_ name: String, size: Int64? = 1000, modified: TimeInterval = 1_700_000_000, hidden: Bool = false) -> FileItem {
+    FileItem(
+        name: name, displayName: name, kind: .file, isSymlink: false, isHidden: hidden,
+        size: size, modified: Date(timeIntervalSince1970: modified), fileID: UInt64(abs(name.hashValue % 1_000_000)))
+}
+
+func folder(_ name: String) -> FileItem {
+    FileItem(
+        name: name, displayName: name, kind: .folder, isSymlink: false, isHidden: false,
+        size: nil, modified: Date(timeIntervalSince1970: 1_700_000_000), fileID: UInt64(abs(name.hashValue % 1_000_000)))
+}
+
+final class Content: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [FileItem]
+    private var failure: ReadError?
+    init(_ items: [FileItem], failure: ReadError? = nil) { self.items = items; self.failure = failure }
+
+    var value: [FileItem] {
+        get { lock.lock(); defer { lock.unlock() }; return items }
+        set { lock.lock(); items = newValue; lock.unlock() }
+    }
+
+    func read() throws -> [FileItem] {
+        lock.lock()
+        defer { lock.unlock() }
+        if let failure { throw failure }
+        return items
+    }
+}
+
+final class NoWatcher: FolderWatching, @unchecked Sendable {
+    func stop() {}
+}
+
+/// A list in a window that is never shown.
+@MainActor
+final class Harness {
+    let content: Content
+    let model: FolderModel
+    let list: FileListController
+    let window: NSWindow
+    var opened: [([FileItem], Bool)] = []
+    var previews: [[FileItem]] = []
+    var sorts: [FinderchenKit.SortOrder.Key] = []
+
+    init(_ items: [FileItem], failure: ReadError? = nil, size: NSSize = NSSize(width: 1000, height: 640)) {
+        _ = NSApplication.shared
+        content = Content(items, failure: failure)
+        let content = content
+        model = FolderModel(reader: { _ in try content.read() }, loadingDelay: 1, makeWatcher: { _, _ in NoWatcher() })
+        list = FileListController(model: model)
+        window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = list.view
+        list.view.frame = NSRect(origin: .zero, size: size)
+        list.onOpen = { [unowned self] in opened.append(($0, $1)) }
+        list.onPreview = { [unowned self] in previews.append($0) }
+        list.onSort = { [unowned self] in sorts.append($0) }
+        window.makeFirstResponder(list.table)
+    }
+
+    func open(waitingFor count: Int? = nil, file: StaticString = #filePath, line: UInt = #line) {
+        model.open(URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true))
+        wait(file: file, line: line) { self.model.state != .loading && (count.map { self.model.rows.count == $0 } ?? true) && self.model.requestedFolder == self.model.folder }
+        list.view.layoutSubtreeIfNeeded()
+    }
+
+    func wait(file: StaticString = #filePath, line: UInt = #line, until condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(5)
+        while !condition() && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.005)) }
+        XCTAssertTrue(condition(), "timed out", file: file, line: line)
+    }
+
+    var names: [String] { list.table.numberOfRows == 0 ? [] : (0..<list.table.numberOfRows).compactMap { name(at: $0) } }
+
+    func name(at row: Int) -> String? {
+        (list.table.view(atColumn: 0, row: row, makeIfNecessary: true) as? NameCellView)?.textField?.stringValue
+    }
+
+    var selectedNames: [String] { list.selectedItems.map(\.name) }
+
+    func key(_ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags = []) {
+        let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: characters,
+            charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+        list.table.keyDown(with: event)
+    }
+
+    func type(_ text: String) {
+        for character in text { key(String(character), code: Harness.codes[character] ?? 0) }
+    }
+
+    func arrowDown() { key(String(UnicodeScalar(NSDownArrowFunctionKey)!), code: 125) }
+    func arrowUp() { key(String(UnicodeScalar(NSUpArrowFunctionKey)!), code: 126) }
+    func space() { key(" ", code: 49) }
+    func backspace() { key("\u{7F}", code: 51) }
+    func escape() { key("\u{1B}", code: 53) }
+    func returnKey() { key("\r", code: 36) }
+
+    static let codes: [Character: UInt16] = ["r": 15, "e": 14, "c": 8, "h": 4, "x": 7, "b": 11, "a": 0, "n": 45, "u": 32, "g": 5]
+}
+
+@MainActor
+final class FileListTests: XCTestCase {
+    private func sample() -> [FileItem] {
+        [file("Rechnung 1.pdf"), file("Rechnung 2.pdf"), file("Reise.txt"), file("Bericht.txt"), file("Foto.png")]
+    }
+
+    func testTypingFilters() {
+        let h = Harness(sample())
+        h.open(waitingFor: 5)
+        h.type("rech")
+        XCTAssertEqual(h.model.filter, "rech")
+        XCTAssertEqual(h.names, ["Rechnung 1.pdf", "Rechnung 2.pdf"])
+        XCTAssertEqual(h.selectedNames, ["Rechnung 1.pdf"])
+        h.backspace()
+        XCTAssertEqual(h.model.filter, "rec")
+        h.escape()
+        XCTAssertEqual(h.model.filter, "")
+        XCTAssertEqual(h.names.count, 5)
+    }
+
+    func testBackspaceOnEmptyFilterDoesNothing() {
+        let h = Harness(sample())
+        h.open(waitingFor: 5)
+        h.backspace()
+        XCTAssertEqual(h.model.filter, "")
+        XCTAssertEqual(h.names.count, 5)
+    }
+
+    func testUmlautsAndOptionCharactersFilter() {
+        let h = Harness([file("Bär.txt"), file("Bar.txt"), file("Pipe|x.txt")])
+        h.open(waitingFor: 3)
+        h.key("ä", code: 0)
+        XCTAssertEqual(h.model.filter, "ä")
+        h.escape()
+        h.key("|", code: 26, modifiers: .option)
+        XCTAssertEqual(h.model.filter, "|")
+        XCTAssertEqual(h.names, ["Pipe|x.txt"])
+    }
+
+    func testCommandKeysDoNotType() {
+        let h = Harness(sample())
+        h.open(waitingFor: 5)
+        h.key("c", code: 8, modifiers: .command)
+        h.key("a", code: 0, modifiers: .control)
+        XCTAssertEqual(h.model.filter, "")
+    }
+
+    func testSpace() {
+        let h = Harness(sample())
+        h.open(waitingFor: 5)
+        h.type("rechnung")
+        h.space()
+        XCTAssertEqual(h.model.filter, "rechnung ")
+        XCTAssertTrue(h.previews.isEmpty)
+        h.arrowDown()
+        XCTAssertEqual(h.selectedNames.count, 1)
+        h.space()
+        XCTAssertEqual(h.previews.count, 1)
+        XCTAssertEqual(h.previews.first?.map(\.name), h.selectedNames)
+        XCTAssertEqual(h.model.filter, "rechnung ")
+    }
+
+    func testSpaceAfterEscAndClickIsPreview() {
+        let h = Harness(sample())
+        h.open(waitingFor: 5)
+        h.type("r")
+        h.escape()
+        h.list.table.selectRowIndexes([1], byExtendingSelection: false)
+        h.space()
+        XCTAssertEqual(h.previews.count, 1)
+        h.type("e")
+        h.list.table.onMouseDown?()
+        h.space()
+        XCTAssertEqual(h.previews.count, 2)
+        XCTAssertEqual(h.model.filter, "e")
+    }
+
+    func testSpaceWithoutSelectionDoesNothing() {
+        let h = Harness(sample())
+        h.open(waitingFor: 5)
+        h.list.table.deselectAll(nil)
+        h.space()
+        XCTAssertTrue(h.previews.isEmpty)
+        XCTAssertEqual(h.model.filter, "")
+    }
+
+    func testArrowsMoveSelectionAndWriteModel() {
+        let h = Harness(sample())
+        h.open(waitingFor: 5)
+        h.arrowDown()
+        XCTAssertEqual(h.selectedNames, [h.names[0]])
+        h.arrowDown()
+        XCTAssertEqual(h.selectedNames, [h.names[1]])
+        XCTAssertEqual(h.model.selection, [h.names[1]])
+        h.arrowUp()
+        XCTAssertEqual(h.model.selection, [h.names[0]])
+    }
+
+    func testHomeEndAndSelectAll() {
+        let h = Harness(sample())
+        h.open(waitingFor: 5)
+        h.key("\u{F72B}", code: 119)
+        XCTAssertEqual(h.selectedNames, [h.names[4]])
+        h.key("\u{F729}", code: 115)
+        XCTAssertEqual(h.selectedNames, [h.names[0]])
+        h.list.table.selectAll(nil)
+        XCTAssertEqual(h.model.selection.count, 5)
+    }
+
+    func testReturnAndDoubleClickOpen() {
+        let h = Harness(sample())
+        h.open(waitingFor: 5)
+        h.list.table.selectRowIndexes([1, 2], byExtendingSelection: false)
+        h.returnKey()
+        XCTAssertEqual(h.opened.count, 1)
+        XCTAssertEqual(h.opened[0].0.map(\.name), [h.names[1], h.names[2]])
+        XCTAssertFalse(h.opened[0].1)
+        h.key("\u{3}", code: 76)
+        XCTAssertEqual(h.opened.count, 2)
+        // A double click on a selected row opens the selection, on another row only that row.
+        h.list.openClicked(row: 2, newWindow: false)
+        XCTAssertEqual(h.opened[2].0.count, 2)
+        h.list.openClicked(row: 4, newWindow: false)
+        XCTAssertEqual(h.opened[3].0.map(\.name), [h.names[4]])
+        h.list.openClicked(row: -1, newWindow: false)
+        XCTAssertEqual(h.opened.count, 4)
+    }
+
+    func testCommandDoubleClickOpensNewWindow() {
+        let h = Harness(sample())
+        h.open(waitingFor: 5)
+        h.list.openClicked(row: 0, newWindow: true)
+        XCTAssertEqual(h.opened.count, 1)
+        XCTAssertTrue(h.opened[0].1)
+    }
+
+    func testReturnWithoutSelectionDoesNothing() {
+        let h = Harness(sample())
+        h.open(waitingFor: 5)
+        h.list.table.deselectAll(nil)
+        h.returnKey()
+        XCTAssertTrue(h.opened.isEmpty)
+    }
+
+    func testHeaderClickSorts() {
+        let h = Harness(sample())
+        h.open(waitingFor: 5)
+        let table = h.list.table
+        let sizeColumn = table.tableColumns[2]
+        h.list.tableView(table, didClick: sizeColumn)
+        XCTAssertEqual(h.sorts, [.size])
+        // The list does not change the order itself.
+        XCTAssertEqual(h.model.sort, .byName)
+        XCTAssertNotNil(table.indicatorImage(in: table.tableColumns[0]))
+        XCTAssertNil(table.indicatorImage(in: sizeColumn))
+        h.model.sort = FinderchenKit.SortOrder(key: .size, ascending: false)
+        h.list.refreshSortIndicator()
+        XCTAssertNil(table.indicatorImage(in: table.tableColumns[0]))
+        XCTAssertEqual(table.indicatorImage(in: sizeColumn)?.name(), "NSDescendingSortIndicator")
+        h.model.sort = FinderchenKit.SortOrder(key: .size, ascending: true)
+        h.list.refreshSortIndicator()
+        XCTAssertEqual(table.indicatorImage(in: sizeColumn)?.name(), "NSAscendingSortIndicator")
+    }
+
+    func testReloadKeepsScrollAndSelection() {
+        let many = (0..<1000).map { file(String(format: "datei %04d.txt", $0)) }
+        let h = Harness(many)
+        h.open(waitingFor: 1000)
+        h.list.scrollY = 5000 + 10
+        let top = h.list.table.row(at: NSPoint(x: 1, y: h.list.scrollY))
+        let topName = many[top].name
+        let offset = h.list.scrollY - Double(h.list.table.rect(ofRow: top).minY)
+        h.list.table.selectRowIndexes([top + 3], byExtendingSelection: false)
+        let selected = h.selectedNames
+        XCTAssertEqual(selected.count, 1)
+
+        h.content.value = [file("aaa neu.txt")] + many
+        h.model.reload()
+        h.wait { h.model.rows.count == 1001 }
+        let newTop = h.list.table.row(at: NSPoint(x: 1, y: h.list.scrollY))
+        XCTAssertEqual(h.model.rows[newTop].name, topName)
+        XCTAssertEqual(h.list.scrollY - Double(h.list.table.rect(ofRow: newTop).minY), offset, accuracy: 0.5)
+        XCTAssertEqual(h.selectedNames, selected)
+        XCTAssertTrue(h.window.firstResponder === h.list.table)
+    }
+
+    func testReplacedScrollsToTopAndScrollYCanBeRestored() {
+        let many = (0..<1000).map { file(String(format: "datei %04d.txt", $0)) }
+        let h = Harness(many)
+        h.open(waitingFor: 1000)
+        h.list.scrollY = 3000
+        h.open(waitingFor: 1000)
+        XCTAssertEqual(h.list.scrollY, 3000, accuracy: 0.5, "same folder keeps its position")
+        h.model.open(URL(fileURLWithPath: "/"))
+        h.wait { h.model.folder.path == "/" }
+        XCTAssertEqual(h.list.scrollY, 0, accuracy: 0.5)
+        h.list.scrollY = 1200
+        XCTAssertEqual(h.list.scrollY, 1200, accuracy: 0.5)
+    }
+
+    func testFormatters() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .autoupdatingCurrent
+        func date(_ d: Int, _ m: Int, _ y: Int, _ hh: Int, _ mm: Int) -> Date {
+            calendar.date(from: DateComponents(year: y, month: m, day: d, hour: hh, minute: mm))!
+        }
+        let now = date(16, 12, 2026, 18, 0)
+        XCTAssertEqual(Formatters.date(date(16, 12, 2026, 17, 8), now: now), "Heute, 17:08")
+        XCTAssertEqual(Formatters.date(date(15, 12, 2026, 14, 30), now: now), "Gestern, 14:30")
+        XCTAssertEqual(Formatters.date(date(14, 12, 2026, 22, 27), now: now), "14.12.26, 22:27")
+        XCTAssertEqual(Formatters.date(date(1, 1, 2026, 0, 5), now: now), "01.01.26, 00:05")
+        XCTAssertEqual(Formatters.date(.distantPast, now: now), "–")
+        XCTAssertEqual(Formatters.size(182_000), "182 KB")
+        XCTAssertEqual(Formatters.size(nil), "–")
+        XCTAssertEqual(Formatters.size(0), "0 Byte")
+        XCTAssertEqual(Formatters.size(999), "999 Byte")
+        XCTAssertEqual(Formatters.size(999_600), "1,0 MB")
+        XCTAssertEqual(Formatters.size(18_400_000), "18,4 MB")
+        XCTAssertEqual(Formatters.size(128_000_000_000), "128 GB")
+        XCTAssertEqual(Formatters.size(1_200_000_000_000), "1,2 TB")
+    }
+
+    func testErrorAndEmptyTexts() {
+        let denied = Harness([], failure: .noPermission)
+        denied.open()
+        XCTAssertEqual(denied.list.messageText, "Kein Zugriff auf diesen Ordner")
+
+        let empty = Harness([])
+        empty.open()
+        XCTAssertEqual(empty.list.messageText, "Dieser Ordner ist leer.")
+
+        let h = Harness(sample())
+        h.open(waitingFor: 5)
+        XCTAssertNil(h.list.messageText)
+        h.type("xxx")
+        XCTAssertEqual(h.list.messageText, "Kein Treffer. Esc zeigt wieder alles.")
+        h.escape()
+        XCTAssertNil(h.list.messageText)
+    }
+
+    func testStatusBar() {
+        let h = Harness((0..<20).map { file("datei \($0).txt") } + [file("Rechnung.pdf")])
+        h.open(waitingFor: 21)
+        let bar = h.list.statusBar
+        XCTAssertEqual(bar.countText, "21 Objekte")
+        XCTAssertNil(bar.freeSpaceText)
+        h.list.freeBytes = 128_000_000_000
+        XCTAssertEqual(bar.freeSpaceText, "128 GB frei")
+        h.list.freeBytes = nil
+        XCTAssertNil(bar.freeSpaceText)
+        h.list.table.selectRowIndexes([0, 1, 2], byExtendingSelection: false)
+        XCTAssertEqual(bar.countText, "3 von 21 ausgewählt")
+        h.type("rech")
+        XCTAssertEqual(bar.countText, "1 von 21")
+        XCTAssertEqual(bar.chipText, "Filter: rech")
+        bar.clickClear()
+        XCTAssertEqual(h.model.filter, "")
+        XCTAssertFalse(bar.isChipVisible)
+        XCTAssertEqual(bar.countText, "21 Objekte")
+        let single = Harness([file("a.txt")])
+        single.open(waitingFor: 1)
+        XCTAssertEqual(single.list.statusBar.countText, "1 Objekt")
+    }
+
+    func testCellsShowDatesSizesAndDashes() {
+        let h = Harness([folder("Ordner A"), file("a.txt", size: 182_000, modified: 0), file("b.txt", size: nil)])
+        h.open(waitingFor: 3)
+        func text(_ column: Int, _ row: Int) -> String? {
+            (h.list.table.view(atColumn: column, row: row, makeIfNecessary: true) as? TextCellView)?.textField?.stringValue
+        }
+        XCTAssertEqual(text(2, 0), "–")
+        XCTAssertEqual(text(3, 0), "Ordner")
+        XCTAssertEqual(text(2, 1), "182 KB")
+        XCTAssertEqual(text(2, 2), "–")
+    }
+
+    func testDragWritesFileURLs() throws {
+        let h = Harness(sample())
+        h.open(waitingFor: 5)
+        let writer = h.list.tableView(h.list.table, pasteboardWriterForRow: 0)
+        let url = try XCTUnwrap(writer as? NSURL)
+        XCTAssertEqual(url.lastPathComponent, h.names[0])
+        XCTAssertEqual(url.deletingLastPathComponent?.standardizedFileURL.path, h.model.folder.standardizedFileURL.path)
+    }
+
+    func testRowAccessibilityReadsNameKindSizeAndDate() {
+        let h = Harness([file("Bericht.txt", size: 182_000, modified: 0)])
+        h.open(waitingFor: 1)
+        let row = h.list.table.rowView(atRow: 0, makeIfNecessary: true) as? FileRowView
+        let label = row?.accessibilityLabel() ?? ""
+        XCTAssertTrue(label.hasPrefix("Bericht.txt, "), label)
+        XCTAssertTrue(label.contains("182 KB"), label)
+    }
+
+    func testNoWindowIsVisible() {
+        let h = Harness(sample())
+        h.open(waitingFor: 5)
+        XCTAssertFalse(h.window.isVisible)
+    }
+}
+
+@MainActor
+final class IconProviderTests: XCTestCase {
+    func testTypeIconsAreCachedByExtension() {
+        let provider = IconProvider()
+        let root = URL(fileURLWithPath: "/")
+        let first = provider.icon(for: file("a.pdf"), in: root) { _ in XCTFail("files have no async icon") }
+        let second = provider.icon(for: file("b.PDF"), in: root) { _ in }
+        XCTAssertTrue(first === second)
+        XCTAssertEqual(provider.pendingCount, 0)
+    }
+
+    func testFolderIconArrivesLaterAndOldRequestsAreDropped() {
+        let provider = IconProvider(backlogLimit: 3)
+        let root = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        let arrived = expectation(description: "icon")
+        arrived.assertForOverFulfill = false
+        var delivered = 0
+        for index in 0..<10 {
+            _ = provider.icon(for: folder("finderchen-icons-\(index)"), in: root) { _ in delivered += 1; arrived.fulfill() }
+        }
+        XCTAssertLessThanOrEqual(provider.pendingCount, 4, "limit 3 plus the one being loaded")
+        wait(for: [arrived], timeout: 5)
+        let deadline = Date().addingTimeInterval(5)
+        while provider.pendingCount > 0 && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertEqual(provider.pendingCount, 0)
+        XCTAssertLessThanOrEqual(delivered, 4)
+        XCTAssertGreaterThan(delivered, 0)
+    }
+}

@@ -1,0 +1,107 @@
+import AppKit
+
+/// The table of the file list. It hands typing and special keys to its controller and
+/// leaves everything else (arrows, Page Up/Down, Command shortcuts) to the system.
+final class FileTableView: NSTableView, NSTextInputClient {
+    enum Key {
+        case backspace, escape, space, enter, home, end, other
+    }
+
+    /// Characters typed without Command or Control, including umlauts and Option characters.
+    var onText: ((String) -> Void)?
+    /// Keys the list handles itself; return false to give the key to the system.
+    var onKey: ((Key, NSEvent) -> Bool)?
+    /// An arrow, Page Up/Down or other navigation key was pressed.
+    var onNavigation: (() -> Void)?
+    var onMouseDown: (() -> Void)?
+
+    private var marked: NSAttributedString?
+    private var textArrived = false
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        onMouseDown?()
+        super.mouseDown(with: event)
+    }
+
+    // MARK: - Keys
+
+    static func key(for event: NSEvent) -> Key {
+        switch event.keyCode {
+        case 51: .backspace
+        case 53: .escape
+        case 49: .space
+        case 36, 76: .enter
+        case 115: .home
+        case 119: .end
+        default: .other
+        }
+    }
+
+    /// Arrows, Page Up/Down, Tab, forward delete and function keys.
+    private static func isNavigationKey(_ event: NSEvent) -> Bool {
+        switch event.keyCode {
+        case 123...126, 116, 121, 48, 117: return true
+        default: break
+        }
+        guard let first = event.charactersIgnoringModifiers?.unicodeScalars.first else { return false }
+        return (0xF700...0xF8FF).contains(first.value)
+    }
+
+    static func isPrintable(_ text: String) -> Bool {
+        !text.isEmpty && text.unicodeScalars.allSatisfy { scalar in
+            scalar.properties.generalCategory != .control && !(0xF700...0xF8FF).contains(scalar.value)
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if !event.modifierFlags.intersection([.command, .control]).isEmpty {
+            super.keyDown(with: event)
+            return
+        }
+        let key = Self.key(for: event)
+        if marked == nil {
+            if key != .other, onKey?(key, event) == true { return }
+            if key == .other && Self.isNavigationKey(event) {
+                onNavigation?()
+                super.keyDown(with: event)
+                return
+            }
+        }
+        // Everything else is typing: the input context resolves dead keys and Option characters.
+        textArrived = false
+        interpretKeyEvents([event])
+        if !textArrived, marked == nil, let text = event.characters, Self.isPrintable(text) {
+            onText?(text)
+        }
+    }
+
+    // MARK: - NSTextInputClient
+
+    func insertText(_ string: Any, replacementRange: NSRange) {
+        marked = nil
+        textArrived = true
+        let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+        if Self.isPrintable(text) { onText?(text) }
+    }
+
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        let text = (string as? NSAttributedString) ?? NSAttributedString(string: (string as? String) ?? "")
+        marked = text.length == 0 ? nil : text
+        textArrived = true
+    }
+
+    func unmarkText() { marked = nil }
+    func selectedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
+    func markedRange() -> NSRange {
+        marked.map { NSRange(location: 0, length: $0.length) } ?? NSRange(location: NSNotFound, length: 0)
+    }
+    func hasMarkedText() -> Bool { marked != nil }
+    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? { nil }
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        window?.convertToScreen(convert(visibleRect, to: nil)) ?? .zero
+    }
+    func characterIndex(for point: NSPoint) -> Int { NSNotFound }
+}

@@ -1,0 +1,140 @@
+import AppKit
+
+/// Bottom bar: filter chip with a clear button, item counts, free space.
+final class StatusBar: NSView {
+    static let height: CGFloat = 30
+
+    var onClearFilter: (() -> Void)?
+
+    /// Free bytes of the volume, set from outside; the label is hidden for nil.
+    var freeBytes: Int64? {
+        didSet { if freeBytes != oldValue { updateFreeSpace() } }
+    }
+
+    private let separator = NSBox()
+    private let chip = ChipView()
+    private let countLabel = NSTextField(labelWithString: "")
+    private let freeLabel = NSTextField(labelWithString: "")
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        separator.boxType = .separator
+        for label in [countLabel, freeLabel] {
+            label.font = .systemFont(ofSize: 12)
+            label.textColor = .secondaryLabelColor
+            label.lineBreakMode = .byTruncatingTail
+        }
+        freeLabel.alignment = .right
+        chip.isHidden = true
+        chip.onClear = { [weak self] in self?.onClearFilter?() }
+        freeLabel.isHidden = true
+        for view in [separator, chip, countLabel, freeLabel] { addSubview(view) }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// "Filter: abc" chip plus "4 von 20", "3 von 20 ausgewählt" or "20 Objekte".
+    func update(filter: String, shown: Int, total: Int, selected: Int) {
+        chip.isHidden = filter.isEmpty
+        chip.text = filter.isEmpty ? "" : Strings.filterChip(filter)
+        if !filter.isEmpty {
+            countLabel.stringValue = Strings.filterCount(shown: shown, total: total)
+        } else if selected > 1 {
+            countLabel.stringValue = Strings.selectedCount(selected: selected, total: total)
+        } else {
+            countLabel.stringValue = Strings.itemCount(total)
+        }
+        needsLayout = true
+    }
+
+    var countText: String { countLabel.stringValue }
+    var freeSpaceText: String? { freeLabel.isHidden ? nil : freeLabel.stringValue }
+    var chipText: String? { chip.isHidden ? nil : chip.text }
+    var isChipVisible: Bool { !chip.isHidden }
+
+    func clickClear() { chip.clear() }
+
+    private func updateFreeSpace() {
+        if let freeBytes {
+            freeLabel.stringValue = Strings.freeSpace(Formatters.size(freeBytes))
+            freeLabel.isHidden = false
+        } else {
+            freeLabel.isHidden = true
+        }
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        separator.frame = NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1)
+        var x: CGFloat = 12
+        if !chip.isHidden {
+            let size = chip.fittingSize
+            chip.frame = NSRect(x: x, y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height)
+            x = chip.frame.maxX + 12
+        }
+        let height: CGFloat = 16
+        let y = ((bounds.height - height) / 2).rounded()
+        var right = bounds.width - 12
+        if !freeLabel.isHidden {
+            let width = ceil(freeLabel.attributedStringValue.size().width) + 4
+            freeLabel.frame = NSRect(x: right - width, y: y, width: width, height: height)
+            right = freeLabel.frame.minX - 12
+        }
+        countLabel.frame = NSRect(x: x, y: y, width: max(right - x, 0), height: height)
+    }
+}
+
+/// Accent coloured pill: the filter text and a button that clears it.
+private final class ChipView: NSView {
+    var onClear: (() -> Void)?
+    var text = "" {
+        didSet { label.stringValue = text; needsLayout = true }
+    }
+
+    private let label = NSTextField(labelWithString: "")
+    private let button = NSButton()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        label.font = .systemFont(ofSize: 12)
+        label.textColor = .white
+        label.lineBreakMode = .byTruncatingTail
+        button.title = "✕"
+        button.font = .systemFont(ofSize: 11)
+        button.isBordered = false
+        button.contentTintColor = .white
+        button.focusRingType = .none
+        button.setAccessibilityLabel(Strings.clearFilter)
+        button.target = self
+        button.action = #selector(clearPressed)
+        addSubview(label)
+        addSubview(button)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var fittingSize: NSSize {
+        NSSize(width: 9 + min(ceil(label.attributedStringValue.size().width) + 4, 260) + 22, height: 20)
+    }
+
+    override func updateLayer() {
+        layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    @objc private func clearPressed() { onClear?() }
+    func clear() { onClear?() }
+
+    override func layout() {
+        super.layout()
+        let labelHeight: CGFloat = 16
+        label.frame = NSRect(x: 9, y: ((bounds.height - labelHeight) / 2).rounded(), width: max(bounds.width - 9 - 22, 0), height: labelHeight)
+        button.frame = NSRect(x: bounds.width - 22, y: 0, width: 22, height: bounds.height)
+    }
+}

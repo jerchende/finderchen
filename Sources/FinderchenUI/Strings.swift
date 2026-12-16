@@ -41,4 +41,39 @@ enum Strings {
     static let windowMenu = "Fenster"
     static let minimize = "Im Dock ablegen"
     static let zoom = "Zoomen"
+
+    // File list: columns
+    static let columnName = "Name"
+    static let columnModified = "Geändert"
+    static let columnSize = "Größe"
+    static let columnKind = "Art"
+
+    // File list: dates and sizes
+    static let today = "Heute"
+    static let yesterday = "Gestern"
+    static let noValue = "–"
+    static let byteUnit = "Byte"
+
+    // File list: texts in the middle of the list
+    static let loading = "Wird geladen …"
+    static let noAccess = "Kein Zugriff auf diesen Ordner"
+    static let notFound = "Dieser Ordner existiert nicht mehr."
+    static let notAFolder = "Das ist kein Ordner."
+    static let cannotRead = "Dieser Ordner konnte nicht gelesen werden."
+    static let emptyFolder = "Dieser Ordner ist leer."
+    static let noMatch = "Kein Treffer. Esc zeigt wieder alles."
+
+    // File list: status bar
+    static let clearFilter = "Filter löschen"
+    static func filterChip(_ filter: String) -> String { "Filter: \(filter)" }
+    static func itemCount(_ count: Int) -> String { count == 1 ? "1 Objekt" : "\(count) Objekte" }
+    static func filterCount(shown: Int, total: Int) -> String { "\(shown) von \(total)" }
+    static func selectedCount(selected: Int, total: Int) -> String { "\(selected) von \(total) ausgewählt" }
+    static func freeSpace(_ size: String) -> String { "\(size) frei" }
+
+    // File list: VoiceOver
+    static let accessibilityList = "Dateiliste"
+    static func accessibilityRow(name: String, modified: String, size: String, kind: String) -> String {
+        "\(name), \(kind), \(size), geändert \(modified)"
+    }
 }
