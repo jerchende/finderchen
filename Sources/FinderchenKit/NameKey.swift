@@ -8,13 +8,47 @@ import Foundation
 /// a one-time check of canary pairs against the system comparison per process.
 /// The system comparison is slow (about 0.5 µs) and does not scale across threads.
 enum NameKey {
-    /// Pairs whose order differs in languages that sort some letters separately.
-    private static let canaries: [(String, String)] = [
-        ("\u{E4}b", "zz"), ("\u{D6}l", "Oz"), ("\u{F1}a", "oa"), ("Ia", "ib"), ("ch", "hz"),
-        ("\u{E5}a", "zz"), ("\u{FC}a", "zz"), ("\u{E7}a", "da"), ("\u{E9}a", "fa"),
-        ("va", "wa"), ("wa", "xa"), ("ya", "za"), ("aa", "ab"), ("aa", "zz"), ("csa", "cz"),
-        ("la", "lz"), ("ll", "lz"), ("na", "nz"), ("a\u{308}b", "zz"), ("n\u{303}a", "oa"),
-    ]
+    /// Pairs that must be ordered by the keys exactly as by the system, generated from the key
+    /// table so that no language has to be known in advance:
+    /// - every mapped accented letter sorts like its base letter (not after or before it),
+    /// - every letter ends before the next one starts (`az` < `ba`),
+    /// - no pair of letters acts as one letter (`ch`, `ll`, `cs`, `aa`: `xyz` < `x(y+1)a`),
+    /// - decomposed accents and digits before letters.
+    private static let canaries: [(String, String)] = {
+        var pairs: [(String, String)] = []
+        let letters = Array("abcdefghijklmnopqrstuvwxyz")
+        for index in 0..<(letters.count - 1) {
+            pairs.append((String(letters[index]) + "z", String(letters[index + 1]) + "a"))
+            for first in letters {
+                pairs.append((
+                    String(first) + String(letters[index]) + "z",
+                    String(first) + String(letters[index + 1]) + "a"))
+            }
+        }
+        var representatives = Set<String>()
+        for code in 0xC0...0xFF {
+            guard let base = latinBase[code - 0xC0], let scalar = Unicode.Scalar(code) else { continue }
+            let accented = String(Character(scalar))
+            let plain = String(Character(Unicode.Scalar(base)))
+            for form in [accented, accented.decomposedStringWithCanonicalMapping] {
+                pairs.append((form + "a", plain + "z"))
+                pairs.append((plain + "a", form + "z"))
+            }
+            // Some languages let a later letter decide next to an accent (Dutch "I" for "IJ"),
+            // so one accented letter per base letter is tried against every following letter.
+            if !representatives.contains(plain) {
+                representatives.insert(plain)
+                for follower in letters.dropFirst() {
+                    for text in [String(follower), String(follower).uppercased()] {
+                        pairs.append((accented + "a", plain + text))
+                        pairs.append((plain + "a", accented + text))
+                    }
+                }
+            }
+        }
+        pairs.append(("9z", "aa"))
+        return pairs
+    }()
 
     /// True when the key order equals `compare` on all canary pairs and the keys decide them.
     static func keysAgree(with compare: (String, String) -> ComparisonResult) -> Bool {
@@ -76,11 +110,13 @@ enum NameKey {
                 guard let base = latinBase[Int(scalar.value - 0xC0)] else { return nil }
                 byte = base
             case 0x300...0x36F:
-                // Accents are secondary: skip them, but only on a letter.
+                // Accents are secondary: skip them, but only one directly after a plain ASCII letter.
                 if !lastWasLetter { return nil }
+                lastWasLetter = false
                 continue
             default: return nil
             }
+            let plain = scalar.value < 0x80
             lastWasLetter = false
             switch byte {
             case 0x30...0x39:
@@ -89,11 +125,11 @@ enum NameKey {
             case 0x61...0x7A:
                 flushDigits()
                 key.append(letterBase + (byte - 0x61))
-                lastWasLetter = true
+                lastWasLetter = plain
             case 0x41...0x5A:
                 flushDigits()
                 key.append(letterBase + (byte - 0x41))
-                lastWasLetter = true
+                lastWasLetter = plain
             default:
                 flushDigits()
                 key.append(table[Int(byte)])

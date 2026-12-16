@@ -221,6 +221,23 @@ final class NameKeyTests: XCTestCase {
         })
     }
 
+    func testSpanishLikeComparisonDisablesKeys() {
+        // Behaves like Spanish: n-tilde sorts after every word with n.
+        XCTAssertFalse(NameKey.keysAgree { a, b in
+            func rank(_ s: String) -> String {
+                s.replacingOccurrences(of: "\u{F1}", with: "n\u{10FFFF}")
+                    .replacingOccurrences(of: "\u{D1}", with: "N\u{10FFFF}")
+            }
+            return rank(a).localizedStandardCompare(rank(b))
+        })
+    }
+
+    func testCanaryCheckIsCheap() {
+        let start = Date()
+        _ = NameKey.keysAgree { $0.localizedStandardCompare($1) }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.1)
+    }
+
     func testDisabledKeysGiveSystemOrder() {
         let names = ["\u{E4}b", "zz", "\u{D6}l", "Oz", "a10", "a2", "B", "b", "x.txt", "x1.txt"]
         let items = names.enumerated().map { index, name in
