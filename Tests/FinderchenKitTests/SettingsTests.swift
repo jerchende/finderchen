@@ -64,6 +64,37 @@ final class JSONStoreTests: XCTestCase {
         XCTAssertEqual(store.value, 2)
     }
 
+    func testUnreadableFileIsNeitherRenamedNorOverwritten() throws {
+        let temp = try TempFolder()
+        let file = temp.url.appendingPathComponent("store.json")
+        try Data("5".utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
+        let store = JSONStore(file: file, default: 1)
+        XCTAssertFalse(store.isWritable)
+        XCTAssertEqual(store.value, 1)
+        store.value = 2
+        store.flush()
+        XCTAssertEqual(store.value, 2)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "5")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path + ".defekt"))
+    }
+
+    func testFailedRenameDoesNotOverwriteDamagedFile() throws {
+        let temp = try TempFolder()
+        let folder = try temp.folder("locked")
+        let file = folder.appendingPathComponent("store.json")
+        try Data("{ broken".utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+        let store = JSONStore(file: file, default: 1)
+        XCTAssertFalse(store.isWritable)
+        store.value = 2
+        store.flush()
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "{ broken")
+    }
+
     func testSavedWindowRoundTrips() throws {
         let window = SavedWindow(folder: URL(fileURLWithPath: "/tmp/demo", isDirectory: true), frame: "1 2 3 4")
         let data = try JSONEncoder().encode([window])
@@ -116,6 +147,17 @@ final class FolderSortsTests: XCTestCase {
         XCTAssertEqual(value.order(for: downloads), .newestFirst)
     }
 
+    func testOneBadEntryKeepsTheOthers() throws {
+        let json = """
+        {"orders": {"/a": {"key": "size", "ascending": true},
+                    "/b": {"key": "bogus", "ascending": true},
+                    "/c": 7}}
+        """
+        let value = try JSONDecoder().decode(FolderSorts.self, from: Data(json.utf8))
+        XCTAssertEqual(value.order(for: URL(fileURLWithPath: "/a")), SortOrder(key: .size, ascending: true))
+        XCTAssertEqual(value.order(for: URL(fileURLWithPath: "/b")), .byName)
+    }
+
     func testMoveTakesSubfoldersButNotSiblings() {
         var value = sorts()
         let size = SortOrder(key: .size, ascending: true)
@@ -159,6 +201,12 @@ final class FavoritesTests: XCTestCase {
         value.move(from: 5, to: 0)
         value.move(from: 0, to: 9)
         XCTAssertEqual(value.folders.map(\.path), ["/a", "/b", "/c"])
+    }
+
+    func testOneBadEntryKeepsTheOthers() throws {
+        let json = #"{"folders": ["file:///a/", 5, "file:///b/"]}"#
+        let value = try JSONDecoder().decode(Favorites.self, from: Data(json.utf8))
+        XCTAssertEqual(value.folders.map(\.path), ["/a", "/b"])
     }
 
     func testRemoveIgnoresOutOfRange() {

@@ -20,7 +20,9 @@ public struct FolderSorts: Codable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        orders = try container.decode([String: SortOrder].self, forKey: .orders)
+        // One broken entry must not cost all the others.
+        let all = try container.decode([String: Lossy<SortOrder>].self, forKey: .orders)
+        orders = all.compactMapValues(\.value)
         downloadsKey = Self.key(Self.userDownloads)
     }
 
@@ -63,5 +65,14 @@ public struct FolderSorts: Codable, Equatable {
             let target = key == oldKey ? newKey : newPrefix + key.dropFirst(prefix.count)
             store(order, forKey: target)
         }
+    }
+}
+
+/// Decodes to nil instead of throwing, so one bad element can be skipped.
+struct Lossy<Wrapped: Decodable>: Decodable {
+    let value: Wrapped?
+
+    init(from decoder: Decoder) throws {
+        value = try? decoder.singleValueContainer().decode(Wrapped.self)
     }
 }

@@ -8,6 +8,8 @@ public enum PathInput {
         case notFound
     }
 
+    /// Reads the file system: call it off the main thread, a network path may hang.
+    ///
     /// Understands `~`, `~/x`, absolute and relative paths, `file://` addresses, one pair of
     /// surrounding quotes and backslash-escaped characters as Terminal writes them. The text is
     /// tried literally first. `~user` is not supported. Symlinks are not resolved.

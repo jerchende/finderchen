@@ -8,6 +8,14 @@ public struct Favorites: Codable, Equatable {
         self.folders = folders
     }
 
+    private enum CodingKeys: String, CodingKey { case folders }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        // Bad entries are skipped, the others stay.
+        folders = try container.decode([Lossy<URL>].self, forKey: .folders).compactMap(\.value)
+    }
+
     /// Downloads, Documents and Applications.
     public static let initial: Favorites = {
         let manager = FileManager.default
