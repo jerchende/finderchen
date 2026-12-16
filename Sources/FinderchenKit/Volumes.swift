@@ -11,10 +11,16 @@ public struct Volume: Equatable {
     public let freeBytes: Int64?
     /// Identifies the physical device, also across APFS containers. `nil` for network volumes.
     public let deviceID: String?
+    /// Stable identity that survives re-mounting but not a different drive at the same path: the volume UUID,
+    /// or, when the file system has none, volume identifier + creation date + total capacity. `nil` if neither
+    /// can be determined; `Ejector` then compares everything that is known and refuses on any difference.
+    public let identity: String?
 
     public init(
-        url: URL, name: String, isEjectable: Bool, isNetwork: Bool, freeBytes: Int64?, deviceID: String?
+        url: URL, name: String, isEjectable: Bool, isNetwork: Bool, freeBytes: Int64?, deviceID: String?,
+        identity: String? = nil
     ) {
+        self.identity = identity
         self.url = url
         self.name = name
         self.isEjectable = isEjectable
@@ -54,38 +60,55 @@ public enum Volumes {
     }
 
     /// The rule behind `Volume.isEjectable`, kept pure so it can be tested without drives.
+    /// Fails closed: a local volume is only ejectable when both its own device and the startup device are
+    /// known and differ. Network volumes have no device and stay ejectable.
     static func isEjectable(
         removable: Bool, ejectable: Bool, internal isInternal: Bool, network: Bool, diskImage: Bool,
-        isStartup: Bool, sharesDeviceWithStartup: Bool
+        isStartup: Bool, deviceID: String?, startupDeviceID: String?
     ) -> Bool {
-        if isStartup || sharesDeviceWithStartup { return false }
+        if isStartup { return false }
+        if !network {
+            guard let deviceID, let startupDeviceID, deviceID != startupDeviceID else { return false }
+        }
         return removable || ejectable || !isInternal || network || diskImage
     }
 
-    /// Describes the volume mounted at `url`, also when it is not listed by `mounted()` (for example `-nobrowse`).
-    static func volume(at url: URL, startupDeviceID: String? = nil) -> Volume? {
+    /// Describes the volume mounted at `url` (which must be a volume root), also when `mounted()` does not
+    /// list it (for example `-nobrowse`). `startupDeviceID` is `nil` when the lookup failed; local volumes are
+    /// then reported as not ejectable.
+    static func volume(at url: URL, startupDeviceID: String?) -> Volume? {
         let keys: Set<URLResourceKey> = [
             .volumeNameKey, .volumeIsRemovableKey, .volumeIsEjectableKey, .volumeIsInternalKey,
             .volumeIsLocalKey, .volumeIsRootFileSystemKey, .volumeAvailableCapacityKey,
-            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeAvailableCapacityForImportantUsageKey, .volumeURLKey, .volumeUUIDStringKey,
+            .volumeIdentifierKey, .volumeCreationDateKey, .volumeTotalCapacityKey,
         ]
-        guard let values = try? url.resourceValues(forKeys: keys) else { return nil }
+        guard let values = try? url.resourceValues(forKeys: keys), let root = values.volume,
+            root.resolvingSymlinksInPath().path == url.resolvingSymlinksInPath().path
+        else { return nil }
         let isNetwork = values.volumeIsLocal == false
         let isStartup = values.volumeIsRootFileSystem == true
         let disk = isNetwork ? nil : diskInfo(for: url)
         let device = disk?.device
-        let name = values.volumeName ?? url.lastPathComponent
-        let shares = device != nil && device == startupDeviceID
         return Volume(
             url: url,
-            name: name,
+            name: values.volumeName ?? url.lastPathComponent,
             isEjectable: isEjectable(
                 removable: values.volumeIsRemovable ?? false, ejectable: values.volumeIsEjectable ?? false,
                 internal: values.volumeIsInternal ?? true, network: isNetwork, diskImage: disk?.isDiskImage ?? false,
-                isStartup: isStartup, sharesDeviceWithStartup: shares),
+                isStartup: isStartup, deviceID: device, startupDeviceID: startupDeviceID),
             isNetwork: isNetwork,
             freeBytes: freeBytes(important: values.volumeAvailableCapacityForImportantUsage, plain: values.volumeAvailableCapacity),
-            deviceID: device)
+            deviceID: device,
+            identity: identity(of: values))
+    }
+
+    private static func identity(of values: URLResourceValues) -> String? {
+        if let uuid = values.volumeUUIDString, !uuid.isEmpty { return "uuid:" + uuid }
+        guard let identifier = values.volumeIdentifier, let created = values.volumeCreationDate,
+            let capacity = values.volumeTotalCapacity
+        else { return nil }
+        return "fallback:\(identifier)|\(created.timeIntervalSince1970)|\(capacity)"
     }
 
     static func freeBytes(important: Int64?, plain: Int?) -> Int64? {
@@ -93,7 +116,7 @@ public enum Volumes {
         return plain.map(Int64.init)
     }
 
-    private static func startupDeviceID() -> String? {
+    static func startupDeviceID() -> String? {
         diskInfo(for: URL(fileURLWithPath: "/", isDirectory: true))?.device
     }
 
