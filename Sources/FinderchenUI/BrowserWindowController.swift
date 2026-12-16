@@ -7,6 +7,13 @@ extension URL {
         standardizedFileURL.path == other.standardizedFileURL.path
     }
 
+    /// "/Volumes/X" for a folder on another volume, "/" for the rest; no file access.
+    var volumeKey: String {
+        let parts = standardizedFileURL.pathComponents
+        if parts.count >= 3, parts[1] == "Volumes" { return "/Volumes/" + parts[2] }
+        return "/"
+    }
+
     /// True for the folder itself and everything below it; no file access.
     func contains(_ other: URL) -> Bool {
         let base = standardizedFileURL.path
@@ -41,6 +48,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     var onSortChange: ((BrowserWindowController, URL) -> Void)?
     var onViewSettingsChange: (() -> Void)?
     var onClose: ((BrowserWindowController) -> Void)?
+    var onBecomeKey: ((BrowserWindowController) -> Void)?
 
     private(set) var reloadsRequested = 0
     /// Called on the main thread after each check of a network folder (tests wait for it).
@@ -76,6 +84,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     private var isStepping = false
     private var stepGeneration = 0
     private var historyVersion = 0
+    private var cancelFreeSpace: (() -> Void)?
+    private var cancelNetworkCheck: (() -> Void)?
+    private var freeSpaceVolume: String?
+    private var nameSlots: (bar: String, title: String) = (UUID().uuidString, UUID().uuidString)
     private var pathToken = 0
     private var freeSpaceToken = 0
     private var pathBarFolder: URL?
@@ -124,7 +136,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         pathBar.onSubmit = { [weak self] text in self?.submitPath(text) }
         pathBar.onEndEditing = { [weak self] in self?.pathEditingEnded() }
 
-        window.title = services.names.names(for: [folder], resolved: { [weak self] names in
+        window.title = services.names.names(for: [folder], slot: nameSlots.title, resolved: { [weak self] names in
             if let self, self.titleFolder == nil { self.window?.title = names[0] }
         })[0]
         begin(folder, kind: .initial, select: select, scrollY: nil)
@@ -230,12 +242,23 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         if !isStepping { runNextStep() }
     }
 
+    /// A visit that has not arrived yet counts as made when Back or Forward is pressed: Back then
+    /// returns to the folder that is shown, with its selection and scroll position, and the
+    /// folder that was loading is available through Forward.
+    private func commitPendingVisit() {
+        guard var current = pending, !current.arrived, current.kind == .visit else { return }
+        history.visit(current.folder.standardizedFileURL, leaving: current.leaving)
+        current.kind = .step
+        pending = current
+    }
+
     private func runNextStep() {
         guard let direction = stepQueue.first else {
             isStepping = false
             return
         }
         isStepping = true
+        commitPendingVisit()
         let candidates = direction == .back ? history.backFolders : history.forwardFolders
         guard !candidates.isEmpty else {
             stepQueue.removeFirst()
@@ -247,17 +270,31 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         let current = history.current
         let exists = services.folderExists
         let timeout = services.checkTimeout
-        let inFlight = services.inFlight
+        let checks = services.folderChecks
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            // Steps whose folder is gone (or is where we are) are skipped.
-            var skipped = 0
+            // Entries known to be gone are dropped; entries that could not be checked in time are
+            // passed but stay in the history. After a timeout the rest of that volume is skipped.
+            var keeping: [Bool] = []
             var found = false
+            var slow: Set<String> = []
             for candidate in candidates {
-                if !candidate.isSamePlace(as: current), Self.check(candidate, exists, timeout, inFlight) {
-                    found = true
-                    break
+                if candidate.isSamePlace(as: current) {
+                    keeping.append(false)
+                    continue
                 }
-                skipped += 1
+                let volume = candidate.volumeKey
+                if slow.contains(volume) {
+                    keeping.append(true)
+                    continue
+                }
+                switch Self.check(candidate, exists, timeout, checks) {
+                case .exists: found = true
+                case .gone: keeping.append(false)
+                case .timedOut:
+                    slow.insert(volume)
+                    keeping.append(true)
+                }
+                if found { break }
             }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
@@ -268,45 +305,46 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
                         return
                     }
                     self.stepQueue.removeFirst()
-                    if found { self.takeStep(direction, skipping: skipped) }
+                    if found { self.takeStep(direction, keeping: keeping) }
                     self.runNextStep()
                 }
             }
         }
     }
 
-    private func takeStep(_ direction: Direction, skipping skipped: Int) {
+    private func takeStep(_ direction: Direction, keeping: [Bool]) {
         let leaving = leavingEntry()
         let entry = direction == .back
-            ? history.back(leaving: leaving, discarding: skipped)
-            : history.forward(leaving: leaving, discarding: skipped)
+            ? history.back(leaving: leaving, keeping: keeping)
+            : history.forward(leaving: leaving, keeping: keeping)
         guard let entry else { return }
         begin(entry.folder, kind: .step, select: entry.selection, scrollY: entry.scrollY)
     }
 
-    private final class Answer: @unchecked Sendable {
+    private enum Existence { case exists, gone, timedOut }
+
+    private final class Box: @unchecked Sendable {
         private let lock = NSLock()
-        private var stored = false
-        var value: Bool {
+        private var stored = Existence.timedOut
+        var value: Existence {
             get { lock.lock(); defer { lock.unlock() }; return stored }
             set { lock.lock(); stored = newValue; lock.unlock() }
         }
     }
 
-    /// A check that does not answer in time, or is still running from before, counts as "gone".
+    /// Joins a check another window may be running already; only this caller's own timeout makes
+    /// the folder "slow".
     private nonisolated static func check(
-        _ url: URL, _ exists: @escaping @Sendable (URL) -> Bool, _ timeout: TimeInterval, _ inFlight: InFlight
-    ) -> Bool {
-        let key = "folder:" + url.standardizedFileURL.path
-        guard inFlight.begin(key) else { return false }
-        let answer = Answer()
+        _ url: URL, _ exists: @escaping @Sendable (URL) -> Bool, _ timeout: TimeInterval, _ checks: Lookups<Bool>
+    ) -> Existence {
+        let box = Box()
         let done = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .userInitiated).async {
-            answer.value = exists(url)
-            inFlight.end(key)
+        checks.request("folder:" + url.standardizedFileURL.path, timeout: timeout, work: { exists(url) }) { outcome in
+            if case let .value(found) = outcome { box.value = found ? .exists : .gone }
             done.signal()
         }
-        return done.wait(timeout: .now() + timeout) == .success && answer.value
+        done.wait()
+        return box.value
     }
 
     // MARK: - Chrome
@@ -321,7 +359,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         guard force || (pathBarFolder.map({ !$0.isSamePlace(as: target) }) ?? true) else { return }
         pathBarFolder = target
         let urls = PathSegments.folders(for: target)
-        let known = services.names.names(for: urls) { [weak self] names in
+        let known = services.names.names(for: urls, slot: nameSlots.bar) { [weak self] names in
             guard let self, let shown = self.pathBarFolder, shown.isSamePlace(as: target) else { return }
             self.pathBar.setSegments(Array(zip(urls, names)))
         }
@@ -331,7 +369,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     private func updateTitle() {
         let shown = model.folder
         titleFolder = shown
-        let known = services.names.names(for: [shown]) { [weak self] names in
+        let known = services.names.names(for: [shown], slot: nameSlots.title) { [weak self] names in
             guard let self, let current = self.titleFolder, current.isSamePlace(as: shown) else { return }
             self.window?.title = names[0]
         }
@@ -342,20 +380,18 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         freeSpaceToken += 1
         let token = freeSpaceToken
         let folder = model.folder
+        let volume = folder.volumeKey
+        cancelFreeSpace?()
+        // The old value stays until the new one arrives, unless it belongs to another volume.
+        if freeSpaceVolume != volume { list.freeBytes = nil }
         let read = services.freeSpace
-        let inFlight = services.inFlight
-        let key = "free:" + folder.standardizedFileURL.path
-        guard inFlight.begin(key) else {
-            // Still asking from before (a hung volume): show nothing rather than ask again.
-            list.freeBytes = nil
-            return
-        }
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let bytes = read(folder)
-            inFlight.end(key)
+        cancelFreeSpace = services.freeSpaceLookups.request("free:" + folder.standardizedFileURL.path, work: { read(folder) }) {
+            [weak self] outcome in
+            guard case let .value(bytes) = outcome else { return }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self, token == self.freeSpaceToken else { return }
+                    self.freeSpaceVolume = volume
                     self.list.freeBytes = bytes
                 }
             }
@@ -515,6 +551,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         pathToken += 1
         stepGeneration += 1
         stepQueue.removeAll()
+        // Nothing may keep waiting for this window behind a hung volume.
+        cancelFreeSpace?()
+        cancelNetworkCheck?()
+        services.names.cancel(slot: nameSlots.bar)
+        services.names.cancel(slot: nameSlots.title)
         onClose?(self)
     }
 
@@ -524,14 +565,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// Folders on network volumes only learn about changes from this Mac, so they are read
     /// again when the window comes to the front.
     func windowDidBecomeKey(_ notification: Notification) {
+        onBecomeKey?(self)
         let folder = model.folder
         let isNetwork = services.isNetwork
-        let inFlight = services.inFlight
-        let key = "network:" + folder.standardizedFileURL.path
-        guard inFlight.begin(key) else { return }
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let network = isNetwork(folder)
-            inFlight.end(key)
+        cancelNetworkCheck?()
+        cancelNetworkCheck = services.networkChecks.request("network:" + folder.standardizedFileURL.path, work: { isNetwork(folder) }) {
+            [weak self] outcome in
+            guard case let .value(network) = outcome else { return }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }

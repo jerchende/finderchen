@@ -402,23 +402,113 @@ final class BrowserWindowTests: XCTestCase {
         XCTAssertEqual(window.history.current, folders[1])
     }
 
-    func testBackDoesNotGetStuckOnAHungFolder() throws {
+    func testBackWhileAVisitIsStillLoadingReturnsToTheShownFolder() throws {
         let scratch = try Scratch()
-        let folders = try ["a", "b", "c"].map { try scratch.folder($0) }
+        let a = try scratch.folder("a")
+        let b = try scratch.folder("b")
+        for number in 0..<300 { try scratch.file(String(format: "a/file %03d.txt", number)) }
+        try scratch.file("b/x.txt")
+        let window = controller(at: a, try testServices(scratch))
+        window.window?.contentView?.layoutSubtreeIfNeeded()
+        window.list.scrollY = 900
+        window.list.table.selectRowIndexes([40], byExtendingSelection: false)
+        let scrolled = window.list.scrollY
+        window.go(to: b)
+        window.goBack(nil)
+        window.waitForRows(of: a)
+        waitUntil { window.model.selection == ["file 040.txt"] }
+        XCTAssertEqual(window.list.scrollY, scrolled, accuracy: 1)
+        XCTAssertEqual(window.history.current, a)
+        XCTAssertEqual(window.history.forwardFolders, [b])
+        window.goForward(nil)
+        window.waitForRows(of: b)
+    }
+
+    func testAnUnansweredCheckSkipsTheRestOfTheVolumeAndKeepsTheHistory() throws {
+        let scratch = try Scratch()
+        let folders = try ["a", "b", "c", "d"].map { try scratch.folder($0) }
         var services = try testServices(scratch)
-        services.checkTimeout = 0.2
-        let hung = DispatchSemaphore(value: 0)
-        let hungFolder = folders[1].path
-        services.folderExists = { url in
-            if url.standardizedFileURL.path == hungFolder { _ = hung.wait(timeout: .now() + 5) }
+        services.checkTimeout = 0.3
+        let hold = DispatchSemaphore(value: 0)
+        let counter = Gate()
+        services.folderExists = { _ in
+            _ = counter.next()
+            _ = hold.wait(timeout: .now() + 5)
             return true
         }
         let window = controller(at: folders[0], services)
-        visit(window, [folders[1], folders[2]])
+        visit(window, Array(folders.dropFirst()))
+        let started = Date()
         window.goBack(nil)
-        // b hangs and counts as gone: back lands on a.
-        window.waitForRows(of: folders[0])
-        hung.signal()
+        // One timeout, then everything else on the same volume is skipped without asking.
+        waitUntil { counter.next() >= 2 }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1.5)
+        XCTAssertEqual(window.history.current, folders[3])
+        XCTAssertEqual(window.history.backFolders, [folders[2], folders[1], folders[0]], "nothing is dropped")
+        hold.signal()
+    }
+
+    func testACheckRunByAnotherWindowIsNotTakenForGone() throws {
+        let scratch = try Scratch()
+        let folders = try ["a", "b", "c"].map { try scratch.folder($0) }
+        var services = try testServices(scratch)
+        services.checkTimeout = 5
+        let gate = Gate()
+        services.folderExists = { _ in
+            if gate.next() == 1 { gate.release.wait() }
+            return true
+        }
+        let first = controller(at: folders[0], services)
+        let second = controller(at: folders[0], services)
+        visit(first, [folders[1], folders[2]])
+        visit(second, [folders[1], folders[2]])
+        first.goBack(nil)
+        let key = "folder:" + folders[1].standardizedFileURL.path
+        waitUntil { services.folderChecks.waitingCount(key) == 1 }
+        second.goBack(nil)
+        waitUntil { services.folderChecks.waitingCount(key) == 2 }
+        gate.release.signal()
+        first.waitForRows(of: folders[1])
+        second.waitForRows(of: folders[1])
+    }
+
+    func testFreeSpaceIsSharedAndKeptWhileTheNewOneIsLoading() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        var services = try testServices(scratch)
+        let gate = Gate()
+        services.freeSpace = { _ in
+            if gate.next() == 1 { gate.release.wait() }
+            return 7_000_000
+        }
+        let first = BrowserWindowController(folder: a, select: [], services: services)
+        let second = BrowserWindowController(folder: a, select: [], services: services)
+        first.waitForRows(of: a)
+        second.waitForRows(of: a)
+        // Quick reloads while the first lookup still runs: they join it, nobody clears the value.
+        first.reloadFolder(nil)
+        first.reloadFolder(nil)
+        second.reloadFolder(nil)
+        gate.release.signal()
+        waitUntil { first.list.statusBar.freeSpaceText != nil && second.list.statusBar.freeSpaceText != nil }
+        XCTAssertEqual(gate.next(), 2, "one lookup served everybody")
+        // The old value stays while a new lookup runs.
+        let held = Gate()
+        services.freeSpaceLookups = Lookups<Int64?>()
+        services.freeSpace = { _ in
+            held.release.wait()
+            return 8_000_000
+        }
+        let third = BrowserWindowController(folder: a, select: [], services: services)
+        third.waitForRows(of: a)
+        held.release.signal()
+        waitUntil { third.list.statusBar.freeSpaceText != nil }
+        let shown = third.list.statusBar.freeSpaceText
+        third.reloadFolder(nil)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(third.list.statusBar.freeSpaceText, shown)
+        held.release.signal()
     }
 
     func testReloadAction() throws {

@@ -256,13 +256,27 @@ final class NavigationHistoryTests: XCTestCase {
         history.visit(url("/c"), leaving: entry("/b"))
         history.visit(url("/d"), leaving: entry("/c"))
         XCTAssertEqual(history.backFolders, [url("/c"), url("/b"), url("/a")])
-        XCTAssertEqual(history.back(leaving: entry("/d"), discarding: 1)?.folder, url("/b"))
+        XCTAssertEqual(history.back(leaving: entry("/d"), keeping: [false])?.folder, url("/b"))
         XCTAssertEqual(history.current, url("/b"))
         XCTAssertEqual(history.forwardFolders, [url("/d")])
         history.replaceCurrent(with: url("/x"))
         XCTAssertEqual(history.current, url("/x"))
         XCTAssertEqual(history.backFolders, [url("/a")])
-        XCTAssertEqual(history.forward(leaving: entry("/x"), discarding: 5), nil)
+        XCTAssertEqual(history.forward(leaving: entry("/x"), keeping: [false, false, false, false, false]), nil)
+    }
+
+    func testKeptEntriesStayReachable() {
+        var history = NavigationHistory(start: url("/a"))
+        history.visit(url("/b"), leaving: entry("/a"))
+        history.visit(url("/c"), leaving: entry("/b"))
+        history.visit(url("/d"), leaving: entry("/c"))
+        // "c" could not be checked, "b" exists: back goes to b, c stays between b and d.
+        XCTAssertEqual(history.back(leaving: entry("/d"), keeping: [true])?.folder, url("/b"))
+        XCTAssertEqual(history.forwardFolders, [url("/c"), url("/d")])
+        XCTAssertEqual(history.backFolders, [url("/a")])
+        // Too many entries to pass: nothing changes.
+        XCTAssertNil(history.back(leaving: entry("/b"), keeping: [false, false, false]))
+        XCTAssertEqual(history.backFolders, [url("/a")])
     }
 
     func testVisitingCurrentFolderAddsNothing() {

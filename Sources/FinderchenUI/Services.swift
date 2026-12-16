@@ -26,8 +26,10 @@ struct Services {
     var folderExists: @Sendable (URL) -> Bool = { Services.isFolder($0) }
     /// A check that takes longer counts as "folder gone", so a hung mount never blocks Back.
     var checkTimeout: TimeInterval = 1
-    /// Background lookups that may hang are never started twice for the same path.
-    var inFlight = InFlight()
+    /// Lookups shared by all windows: a second caller for the same path waits for the running one.
+    var folderChecks = Lookups<Bool>()
+    var freeSpaceLookups = Lookups<Int64?>()
+    var networkChecks = Lookups<Bool>()
 
     nonisolated static let supportDirectoryVariable = "FINDERCHEN_SUPPORT_DIR"
 
@@ -68,26 +70,6 @@ struct Services {
 
     private nonisolated static func isNetworkFolder(_ url: URL) -> Bool {
         (try? url.resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal == false
-    }
-}
-
-/// Keys of lookups that are running. A lookup on a hung volume may never return, so the same one
-/// is not started again while it runs.
-final class InFlight: @unchecked Sendable {
-    private let lock = NSLock()
-    private var keys: Set<String> = []
-
-    /// False when the key is already running.
-    func begin(_ key: String) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return keys.insert(key).inserted
-    }
-
-    func end(_ key: String) {
-        lock.lock()
-        keys.remove(key)
-        lock.unlock()
     }
 }
 

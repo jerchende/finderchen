@@ -186,12 +186,35 @@ final class WindowManagerTests: XCTestCase {
         XCTAssertFalse(released)
     }
 
-    func testDockReopenOpensAWindowWhenNothingIsOnScreen() throws {
+    func testDockReopenOpensAWindowOnlyWithoutAnyWindow() throws {
         let scratch = try Scratch()
         let manager = WindowManager(services: try testServices(scratch), showsWindows: false)
+        var brought: [BrowserWindowController] = []
+        manager.bringBack = { brought.append($0) }
         XCTAssertTrue(manager.handleReopen())
-        // The window in this test never shows, like a minimized one: another click opens another.
+        XCTAssertEqual(manager.controllers.count, 1)
+        XCTAssertTrue(brought.isEmpty)
+    }
+
+    func testDockReopenBringsBackTheMinimizedWindowUsedLast() throws {
+        let scratch = try Scratch()
+        let manager = WindowManager(services: try testServices(scratch), showsWindows: false)
+        var brought: [BrowserWindowController] = []
+        manager.bringBack = { brought.append($0) }
+        let first = manager.newWindow(at: try scratch.folder("a"))
+        let second = manager.newWindow(at: try scratch.folder("b"))
+        let third = manager.newWindow(at: try scratch.folder("c"))
+        // Windows that never show count as not on screen, like minimized ones.
+        for window in [second, first, third, first] {
+            window.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
+        }
         XCTAssertTrue(manager.handleReopen())
+        XCTAssertEqual(manager.controllers.count, 3, "no new window")
+        XCTAssertTrue(brought.last === first)
+        // Closing the window used last: the one before comes back.
+        first.close()
+        XCTAssertTrue(manager.handleReopen())
+        XCTAssertTrue(brought.last === third)
         XCTAssertEqual(manager.controllers.count, 2)
     }
 

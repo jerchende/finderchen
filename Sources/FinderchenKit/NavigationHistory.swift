@@ -50,19 +50,33 @@ public struct NavigationHistory {
         current = folder
     }
 
-    /// `discarding` nearest steps are dropped first (entries that no longer exist).
-    public mutating func back(leaving: Entry, discarding: Int = 0) -> Entry? {
-        backStack.removeLast(min(max(discarding, 0), backStack.count))
-        guard let target = backStack.popLast() else { return nil }
+    /// `keeping` has one flag per entry that is passed on the way to the target (nearest first):
+    /// true keeps it (it could not be checked), false drops it (it is gone). Kept entries stay
+    /// reachable through the other direction.
+    public mutating func back(leaving: Entry, keeping: [Bool] = []) -> Entry? {
+        let passed = Array(backStack.suffix(keeping.count).reversed())
+        guard passed.count == keeping.count else { return nil }
+        backStack.removeLast(passed.count)
+        guard let target = backStack.popLast() else {
+            backStack.append(contentsOf: passed.reversed())
+            return nil
+        }
         Self.push(leaving, onto: &forwardStack)
+        for (entry, keep) in zip(passed, keeping) where keep { Self.push(entry, onto: &forwardStack) }
         current = target.folder
         return target
     }
 
-    public mutating func forward(leaving: Entry, discarding: Int = 0) -> Entry? {
-        forwardStack.removeLast(min(max(discarding, 0), forwardStack.count))
-        guard let target = forwardStack.popLast() else { return nil }
+    public mutating func forward(leaving: Entry, keeping: [Bool] = []) -> Entry? {
+        let passed = Array(forwardStack.suffix(keeping.count).reversed())
+        guard passed.count == keeping.count else { return nil }
+        forwardStack.removeLast(passed.count)
+        guard let target = forwardStack.popLast() else {
+            forwardStack.append(contentsOf: passed.reversed())
+            return nil
+        }
         Self.push(leaving, onto: &backStack)
+        for (entry, keep) in zip(passed, keeping) where keep { Self.push(entry, onto: &backStack) }
         current = target.folder
         return target
     }

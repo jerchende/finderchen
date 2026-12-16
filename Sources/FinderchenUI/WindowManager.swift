@@ -10,6 +10,8 @@ final class WindowManager {
     private let services: Services
     /// Tests turn this off so that no window ever appears.
     private let showsWindows: Bool
+    /// Windows in the order they were in front, the newest last.
+    private var recent: [BrowserWindowController] = []
     private var isRestoring = false
     private var isQuitting = false
 
@@ -33,6 +35,10 @@ final class WindowManager {
             self?.controllers.forEach { $0.applyViewSettings() }
         }
         controller.onClose = { [weak self] closed in self?.closed(closed) }
+        controller.onBecomeKey = { [weak self] front in
+            self?.recent.removeAll { $0 === front }
+            self?.recent.append(front)
+        }
         if let window = controller.window {
             window.setFrame(frame ?? nextFrame(size: window.frame.size), display: false)
         }
@@ -99,6 +105,7 @@ final class WindowManager {
 
     private func closed(_ controller: BrowserWindowController) {
         controllers.removeAll { $0 === controller }
+        recent.removeAll { $0 === controller }
         saveState()
     }
 
@@ -127,13 +134,24 @@ final class WindowManager {
         controllers.contains { $0.window.map { $0.isVisible && !$0.isMiniaturized } ?? false }
     }
 
-    /// A click on the Dock icon: with nothing on screen (no window, or only minimized ones) a new
-    /// window opens at home, and the system does not bring a minimized one back. Returns whether
-    /// a window was opened.
+    /// Brings a minimized window back and in front; tests replace it.
+    var bringBack: (BrowserWindowController) -> Void = { controller in
+        controller.window?.deminiaturize(nil)
+        controller.showWindow(nil)
+    }
+
+    /// A click on the Dock icon. Without any browser window a new one opens at home. With windows
+    /// but none on screen (all minimized) the one used last comes back, and no new window opens.
+    /// With a window on screen the system does its usual. Returns true when this was dealt with
+    /// here, so the system must not do more.
     @discardableResult
     func handleReopen() -> Bool {
         guard !hasWindowOnScreen else { return false }
-        newWindow(at: services.home)
+        if let last = recent.last(where: { controllers.contains($0) }) ?? controllers.last {
+            bringBack(last)
+        } else {
+            newWindow(at: services.home)
+        }
         return true
     }
 

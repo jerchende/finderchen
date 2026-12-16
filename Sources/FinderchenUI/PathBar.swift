@@ -3,31 +3,22 @@ import FinderchenKit
 
 /// Translated folder names for the path bar and window titles. Reading a name touches the file
 /// system, so it happens in the background; the main thread only ever sees the cache. Every call
-/// looks the names up again (a folder may have been renamed), but a path that is still being
-/// looked up is never queued a second time.
+/// looks the names up again (a folder may have been renamed). A path that is being looked up is
+/// not looked up twice (callers share the answer), and every name is shown as soon as it is known,
+/// so one hung segment does not hold back the others.
 @MainActor
 final class DisplayNames {
     typealias Fetch = @Sendable (URL) -> String
 
-    private final class Request {
-        var remaining: Int
-        let urls: [URL]
-        let returned: [String]
-        let resolved: @MainActor ([String]) -> Void
-
-        init(remaining: Int, urls: [URL], returned: [String], resolved: @escaping @MainActor ([String]) -> Void) {
-            self.remaining = remaining
-            self.urls = urls
-            self.returned = returned
-            self.resolved = resolved
-        }
+    private final class Call {
+        var last: [String]
+        init(last: [String]) { self.last = last }
     }
 
     private var cache: [String: String] = [:]
-    private var running: Set<String> = []
-    private var waiting: [String: [Request]] = [:]
+    private var cancels: [AnyHashable: [() -> Void]] = [:]
+    private let lookups = Lookups<String>()
     private let fetch: Fetch
-    private static let queue = DispatchQueue(label: "net.erchen.finderchen.names", qos: .userInitiated, attributes: .concurrent)
 
     init(fetch: @escaping Fetch = { FolderNames.displayName(of: $0) }) {
         self.fetch = fetch
@@ -35,43 +26,40 @@ final class DisplayNames {
 
     private nonisolated static func key(_ url: URL) -> String { url.standardizedFileURL.path }
 
-    /// Returns the names known now (the plain last component for the others). When the lookup
-    /// that follows finds other names, `resolved` is called with all names.
-    func names(for urls: [URL], resolved: @escaping @MainActor ([String]) -> Void) -> [String] {
+    /// Returns the names known now (the plain last component for the others). Each name found
+    /// later calls `resolved` with all names, as far as they changed. A new call with the same
+    /// `slot` drops the callers of the earlier one, `cancel(slot:)` drops them all.
+    func names(for urls: [URL], slot: AnyHashable? = nil, resolved: @escaping @MainActor ([String]) -> Void) -> [String] {
         let known = urls.map { cache[Self.key($0)] ?? Self.fallback($0) }
+        if let slot { cancel(slot: slot) }
+        let call = Call(last: known)
         var unique: [String: URL] = [:]
         for url in urls { unique[Self.key(url)] = url }
-        let request = Request(remaining: unique.count, urls: urls, returned: known, resolved: resolved)
-        var start: [(String, URL)] = []
-        for (key, url) in unique {
-            waiting[key, default: []].append(request)
-            if running.insert(key).inserted { start.append((key, url)) }
-        }
         let fetch = fetch
-        for (key, url) in start {
-            // One task per path: a hung volume only holds its own thread.
-            Self.queue.async { [weak self] in
-                let name = fetch(url)
+        var mine: [() -> Void] = []
+        for (key, url) in unique {
+            let cancel = lookups.request(key, work: { fetch(url) }) { [weak self] outcome in
+                guard case let .value(name) = outcome else { return }
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard let self else { return }
                         self.cache[key] = name
-                        self.running.remove(key)
-                        self.complete(key)
+                        let now = urls.map { self.cache[Self.key($0)] ?? Self.fallback($0) }
+                        if now != call.last {
+                            call.last = now
+                            resolved(now)
+                        }
                     }
                 }
             }
+            mine.append(cancel)
         }
+        if let slot { cancels[slot] = mine }
         return known
     }
 
-    private func complete(_ key: String) {
-        for request in waiting.removeValue(forKey: key) ?? [] {
-            request.remaining -= 1
-            guard request.remaining == 0 else { continue }
-            let now = request.urls.map { cache[Self.key($0)] ?? Self.fallback($0) }
-            if now != request.returned { request.resolved(now) }
-        }
+    func cancel(slot: AnyHashable) {
+        for cancel in cancels.removeValue(forKey: slot) ?? [] { cancel() }
     }
 
     private static func fallback(_ url: URL) -> String {

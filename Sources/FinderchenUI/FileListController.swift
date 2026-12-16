@@ -213,9 +213,10 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     private func fitColumns(to width: CGFloat) {
+        guard width > 0 else { return }
         let available = ColumnFit.available(
             contentWidth: width, insets: tableInsets(), spacing: columnSpacing * CGFloat(max(shownColumnCount - 1, 0)))
-        let hidden = ColumnFit.hidden(available: available, minimums: ColumnFit.minimums)
+        let hidden = ColumnFit.hidden(available: available, minimums: ColumnFit.minimums, sortedBy: model.sort.key)
         for column in table.tableColumns {
             let key = Self.key(of: column)
             if column.isHidden != hidden.contains(key) { column.isHidden = hidden.contains(key) }
@@ -328,6 +329,8 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
                 : nil
             table.setIndicatorImage(image, in: column)
         }
+        // The sorted column must not be the one that is hidden.
+        fitColumns(to: clipView.bounds.width)
     }
 
     private func refreshChrome() {

@@ -96,8 +96,7 @@ final class PathBarTests: XCTestCase {
         let urls = [URL(fileURLWithPath: "/", isDirectory: true), URL(fileURLWithPath: "/Users", isDirectory: true)]
         let first = names.names(for: urls) { resolved = $0 }
         XCTAssertEqual(first, ["/", "Users"])
-        waitUntil { resolved != nil }
-        XCTAssertEqual(resolved, ["Name /", "Name Users"])
+        waitUntil { resolved == ["Name /", "Name Users"] }
         seen.lock.lock()
         XCTAssertFalse(seen.onMain)
         seen.lock.unlock()
@@ -127,10 +126,28 @@ final class PathBarTests: XCTestCase {
         counter.gate.signal()
         waitUntil { first != nil && second != nil }
         XCTAssertEqual(counter.count, 1)
+        counter.lock.lock()
+        counter.lock.unlock()
         // The next navigation looks again.
         _ = names.names(for: urls) { _ in }
         counter.gate.signal()
         waitUntil { counter.count == 2 }
+    }
+
+    func testAHungNameDoesNotHoldBackTheOthers() {
+        final class Gate: @unchecked Sendable { let hold = DispatchSemaphore(value: 0) }
+        let gate = Gate()
+        let names = DisplayNames(fetch: { url in
+            if url.lastPathComponent == "Hung" { _ = gate.hold.wait(timeout: .now() + 5) }
+            return "N " + (url.path == "/" ? "root" : url.lastPathComponent)
+        })
+        let urls = ["/", "/Hung", "/Hung/Deeper"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        var seen: [[String]] = []
+        _ = names.names(for: urls) { seen.append($0) }
+        waitUntil { seen.last?.first == "N root" && seen.last?.last == "N Deeper" }
+        XCTAssertEqual(seen.last?[1], "Hung", "the hung one keeps its plain name")
+        gate.hold.signal()
+        waitUntil { seen.last?[1] == "N Hung" }
     }
 
     func testColumnsHideArtFirstThenGroesse() {
@@ -140,6 +157,11 @@ final class PathBarTests: XCTestCase {
         XCTAssertEqual(ColumnFit.hidden(available: 280, minimums: minimums), [.kind])
         XCTAssertEqual(ColumnFit.hidden(available: 279, minimums: minimums), [.kind, .size])
         XCTAssertEqual(ColumnFit.hidden(available: 10, minimums: minimums), [.kind, .size])
+        // Sorted by "Art": that column stays and "Größe" goes first.
+        XCTAssertEqual(ColumnFit.hidden(available: 369, minimums: minimums, sortedBy: .kind), [.size])
+        XCTAssertEqual(ColumnFit.hidden(available: 290, minimums: minimums, sortedBy: .kind), [.size])
+        XCTAssertEqual(ColumnFit.hidden(available: 289, minimums: minimums, sortedBy: .kind), [.size, .kind])
+        XCTAssertEqual(ColumnFit.hidden(available: 369, minimums: minimums, sortedBy: .size), [.kind])
         XCTAssertEqual(ColumnFit.available(contentWidth: 370, insets: NSEdgeInsets(top: 0, left: 14, bottom: 0, right: 16), spacing: 12), 328)
         // Real minimums: dates and sizes keep their full width at the smallest window.
         let narrow = ColumnFit.hidden(available: 370, minimums: ColumnFit.minimums)
