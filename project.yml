@@ -1,0 +1,48 @@
+# Edit Info.plist keys here: `xcodegen generate` overwrites App/Info.plist.
+name: finderchen
+options:
+  bundleIdPrefix: net.erchen
+  deploymentTarget:
+    macOS: "26.0"
+packages:
+  Finderchen:
+    path: .
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    ENABLE_HARDENED_RUNTIME: YES
+    CODE_SIGN_STYLE: Automatic
+    # No App Sandbox, no extra entitlements in Release (only Hardened Runtime).
+    ENABLE_APP_SANDBOX: NO
+  configs:
+    Release:
+      CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+targets:
+  finderchen:
+    type: application
+    platform: macOS
+    sources:
+      - App
+    dependencies:
+      - package: Finderchen
+        product: FinderchenUI
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: finderchen
+        CFBundleDevelopmentRegion: de
+        LSApplicationCategoryType: public.app-category.utilities
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.erchen.finderchen
+        PRODUCT_NAME: finderchen
+schemes:
+  finderchen:
+    build:
+      targets:
+        finderchen: all
+    run:
+      config: Debug
+    archive:
+      config: Release
