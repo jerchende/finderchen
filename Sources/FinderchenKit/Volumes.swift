@@ -11,9 +11,11 @@ public struct Volume: Equatable {
     public let freeBytes: Int64?
     /// Identifies the physical device, also across APFS containers. `nil` for network volumes.
     public let deviceID: String?
-    /// Stable identity that survives re-mounting but not a different drive at the same path: the volume UUID,
-    /// or, when the file system has none, volume identifier + creation date + total capacity. `nil` if neither
-    /// can be determined; `Ejector` then compares everything that is known and refuses on any difference.
+    /// Identity that tells a different drive at the same path from the one the user chose: the volume UUID, which
+    /// survives re-mounting, or, when the file system has none, volume identifier + creation date (+ total
+    /// capacity for local volumes). The fallback may change when the volume is mounted again; that only makes
+    /// `Ejector` refuse, never eject the wrong drive. `nil` if nothing can be determined; `Ejector` then compares
+    /// everything that is known and refuses on any difference.
     public let identity: String?
 
     public init(
@@ -100,14 +102,18 @@ public enum Volumes {
             isNetwork: isNetwork,
             freeBytes: freeBytes(important: values.volumeAvailableCapacityForImportantUsage, plain: values.volumeAvailableCapacity),
             deviceID: device,
-            identity: identity(of: values))
+            identity: identity(
+                uuid: values.volumeUUIDString, identifier: values.volumeIdentifier.map { "\($0)" },
+                created: values.volumeCreationDate, capacity: values.volumeTotalCapacity, isNetwork: isNetwork))
     }
 
-    private static func identity(of values: URLResourceValues) -> String? {
-        if let uuid = values.volumeUUIDString, !uuid.isEmpty { return "uuid:" + uuid }
-        guard let identifier = values.volumeIdentifier, let created = values.volumeCreationDate,
-            let capacity = values.volumeTotalCapacity
-        else { return nil }
+    /// The capacity is left out for network volumes: a share can grow or shrink while it stays mounted, and
+    /// that must not make a disconnect fail.
+    static func identity(uuid: String?, identifier: String?, created: Date?, capacity: Int?, isNetwork: Bool) -> String? {
+        if let uuid, !uuid.isEmpty { return "uuid:" + uuid }
+        guard let identifier, let created else { return nil }
+        if isNetwork { return "fallback:\(identifier)|\(created.timeIntervalSince1970)" }
+        guard let capacity else { return nil }
         return "fallback:\(identifier)|\(created.timeIntervalSince1970)|\(capacity)"
     }
 

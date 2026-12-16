@@ -11,6 +11,14 @@ final class StatusBar: NSView {
         didSet { if freeBytes != oldValue { updateFreeSpace() } }
     }
 
+    /// How long a message stays.
+    var messageDuration: TimeInterval = 5
+    /// A short message that replaces the counts, or nil.
+    private(set) var messageText: String?
+
+    private var messageTimer: Timer?
+    private var shownFilter = ""
+    private let messageLabel = NSTextField(labelWithString: "")
     private let separator = NSBox()
     private let chip = ChipView()
     private let countLabel = NSTextField(labelWithString: "")
@@ -19,7 +27,7 @@ final class StatusBar: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         separator.boxType = .separator
-        for label in [countLabel, freeLabel] {
+        for label in [countLabel, freeLabel, messageLabel] {
             label.font = .systemFont(ofSize: 12)
             label.textColor = .secondaryLabelColor
             label.lineBreakMode = .byTruncatingTail
@@ -28,14 +36,22 @@ final class StatusBar: NSView {
         chip.isHidden = true
         chip.onClear = { [weak self] in self?.onClearFilter?() }
         freeLabel.isHidden = true
-        for view in [separator, chip, countLabel, freeLabel] { addSubview(view) }
+        messageLabel.isHidden = true
+        for view in [separator, chip, countLabel, freeLabel, messageLabel] { addSubview(view) }
     }
+
+    deinit { messageTimer?.invalidate() }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
     /// "Filter: abc" chip plus "4 von 20", "3 von 20 ausgewählt" or "20 Objekte".
     func update(filter: String, shown: Int, total: Int, selected: Int) {
+        // A new filter is the next action of the user.
+        if filter != shownFilter {
+            shownFilter = filter
+            clearMessage()
+        }
         chip.isHidden = filter.isEmpty
         chip.text = filter.isEmpty ? "" : Strings.filterChip(filter)
         if !filter.isEmpty {
@@ -49,19 +65,44 @@ final class StatusBar: NSView {
     }
 
     var countText: String { countLabel.stringValue }
-    var freeSpaceText: String? { freeLabel.isHidden ? nil : freeLabel.stringValue }
+    var freeSpaceText: String? { freeBytes == nil ? nil : freeLabel.stringValue }
     var chipText: String? { chip.isHidden ? nil : chip.text }
     var isChipVisible: Bool { !chip.isHidden }
 
     func clickClear() { chip.clear() }
 
-    private func updateFreeSpace() {
-        if let freeBytes {
-            freeLabel.stringValue = Strings.freeSpace(Formatters.size(freeBytes))
-            freeLabel.isHidden = false
-        } else {
-            freeLabel.isHidden = true
+    /// Shows `text` instead of the counts until the timer ends or `clearMessage` is called.
+    func showMessage(_ text: String) {
+        messageTimer?.invalidate()
+        messageText = text
+        messageLabel.stringValue = text
+        messageLabel.toolTip = text
+        messageLabel.setAccessibilityLabel(text)
+        applyMessageVisibility()
+        messageTimer = Timer.scheduledTimer(withTimeInterval: messageDuration, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.clearMessage() }
         }
+    }
+
+    func clearMessage() {
+        messageTimer?.invalidate()
+        messageTimer = nil
+        guard messageText != nil else { return }
+        messageText = nil
+        applyMessageVisibility()
+    }
+
+    private func applyMessageVisibility() {
+        let showing = messageText != nil
+        messageLabel.isHidden = !showing
+        countLabel.isHidden = showing
+        freeLabel.isHidden = showing || freeBytes == nil
+        needsLayout = true
+    }
+
+    private func updateFreeSpace() {
+        if let freeBytes { freeLabel.stringValue = Strings.freeSpace(Formatters.size(freeBytes)) }
+        freeLabel.isHidden = freeBytes == nil || messageText != nil
         needsLayout = true
     }
 
@@ -83,6 +124,7 @@ final class StatusBar: NSView {
             right = freeLabel.frame.minX - 12
         }
         countLabel.frame = NSRect(x: x, y: y, width: max(right - x, 0), height: height)
+        messageLabel.frame = countLabel.frame
     }
 }
 

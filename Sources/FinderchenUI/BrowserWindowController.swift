@@ -61,6 +61,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     var onNetworkCheck: (() -> Void)?
 
     private let services: Services
+    private let sidebarSource: SidebarSource
+    let sidebar: SidebarController
+    private let split = NSSplitViewController()
+    private var splitObserver: NSObjectProtocol?
+    private var lastSidebarWidth: Double?
+    private var isClosed = false
+    /// Shows the sheet for a failed eject; tests replace it.
+    var presentSheet: ((NSAlert) -> Void)?
 
     /// A navigation that has not finished: from the request until the rows are shown and the
     /// selection and scroll position are applied.
@@ -99,23 +107,29 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     private var pathBarFolder: URL?
     private var titleFolder: URL?
 
-    init(folder: URL, select: Set<String>, services: Services) {
+    static let standardSidebarWidth: Double = 200
+    static let sidebarWidths: ClosedRange<Double> = 140...320
+
+    /// `sidebar` is the source all windows share; a window made on its own gets a private one.
+    init(folder: URL, select: Set<String>, services: Services, sidebar shared: SidebarSource? = nil) {
         self.services = services
+        let source = shared ?? SidebarSource(services: services)
+        sidebarSource = source
+        sidebar = SidebarController(source: source)
         let model = FolderModel()
         self.model = model
         model.showHidden = services.view.value.showHidden
         list = FileListController(model: model, icons: services.icons)
         history = NavigationHistory(start: folder)
 
-        let split = NSSplitViewController()
-        let sidebar = NSSplitViewItem(sidebarWithViewController: SidebarContainerController())
-        sidebar.minimumThickness = 150
-        sidebar.maximumThickness = 320
-        sidebar.canCollapse = true
+        let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
+        sidebarItem.minimumThickness = Self.sidebarWidths.lowerBound
+        sidebarItem.maximumThickness = Self.sidebarWidths.upperBound
+        sidebarItem.canCollapse = true
         let content = BrowserContentController(pathBar: pathBar, list: list)
         let main = NSSplitViewItem(viewController: content)
         main.minimumThickness = 320
-        split.addSplitViewItem(sidebar)
+        split.addSplitViewItem(sidebarItem)
         split.addSplitViewItem(main)
 
         let window = NSWindow(
@@ -131,7 +145,19 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         window.tabbingMode = .disallowed
         super.init(window: window)
         window.delegate = self
-        split.splitView.setPosition(190, ofDividerAt: 0)
+        split.splitView.setPosition(CGFloat(Self.standardSidebarWidth), ofDividerAt: 0)
+        lastSidebarWidth = sidebarWidth
+        splitObserver = NotificationCenter.default.addObserver(
+            forName: NSSplitView.didResizeSubviewsNotification, object: split.splitView, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sidebarMayHaveChanged() }
+        }
+        sidebar.onOpen = { [weak self] url, newWindow in self?.openFromSidebar(url, newWindow: newWindow) }
+        sidebar.onEject = { [weak self] volume in self?.eject(volume) }
+        sidebar.returnFocus = { [weak self] in
+            guard let self else { return }
+            self.window?.makeFirstResponder(self.list.table)
+        }
 
         list.onOpen = { [weak self] items, newWindow in self?.open(items, newWindow: newWindow) }
         list.onSort = { [weak self] key in self?.headerClicked(key) }
@@ -174,6 +200,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             isStepping = false
         }
         closePathField()
+        list.statusBar.clearMessage()
         var next = Pending(kind: kind, folder: folder, select: select, scrollY: scrollY, leaving: leavingEntry())
         next.awaitsFirstChange = kind == .initial && folder.isSamePlace(as: model.folder)
         pending = next
@@ -363,6 +390,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
 
     private func refreshPathBar(force: Bool = false) {
+        sidebar.show(current: model.requestedFolder)
         let target = model.requestedFolder
         guard force || (pathBarFolder.map({ !$0.isSamePlace(as: target) }) ?? true) else { return }
         pathBarFolder = target
@@ -428,6 +456,83 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         }
         for folder in folders.prefix(Self.openLimit) { onOpenInNewWindow?(url(folder)) }
         for item in items where item.kind != .folder { services.opener(url(item)) }
+    }
+
+    // MARK: - Sidebar
+
+    /// The width of the sidebar in points, remembered with the window.
+    var sidebarWidth: Double {
+        get {
+            guard let item = split.splitViewItems.first, !item.isCollapsed else { return lastSidebarWidth ?? Self.standardSidebarWidth }
+            return Double(item.viewController.view.frame.width.rounded())
+        }
+        set {
+            let width = min(max(newValue, Self.sidebarWidths.lowerBound), Self.sidebarWidths.upperBound)
+            split.splitView.setPosition(CGFloat(width), ofDividerAt: 0)
+            lastSidebarWidth = sidebarWidth
+        }
+    }
+
+    private func sidebarMayHaveChanged() {
+        guard split.splitViewItems.first?.isCollapsed == false else { return }
+        let width = sidebarWidth
+        guard width != lastSidebarWidth else { return }
+        lastSidebarWidth = width
+        onStateChange?(self)
+    }
+
+    private func openFromSidebar(_ url: URL, newWindow: Bool) {
+        list.statusBar.clearMessage()
+        if newWindow {
+            onOpenInNewWindow?(url)
+        } else if url.isSamePlace(as: model.requestedFolder), url.isSamePlace(as: model.folder), pending == nil {
+            // Already shown: nothing to do, the filter and the selection stay.
+            return
+        } else {
+            go(to: url)
+        }
+    }
+
+    // MARK: - Eject
+
+    /// The ejectable volume the shown folder lies on.
+    private var ejectableVolume: Volume? {
+        sidebarSource.volume(containing: model.folder).flatMap { $0.isEjectable && !sidebarSource.isEjecting($0) ? $0 : nil }
+    }
+
+    func eject(_ volume: Volume) {
+        guard !sidebarSource.isEjecting(volume) else { return }
+        list.statusBar.clearMessage()
+        let source = sidebarSource
+        Task { @MainActor [weak self] in
+            guard let outcome = await source.eject(volume), let self, !self.isClosed else { return }
+            self.finishEject(outcome, volume: volume)
+        }
+    }
+
+    private func finishEject(_ outcome: SidebarSource.EjectOutcome, volume: Volume) {
+        switch outcome {
+        case let .ejected(names, isNetwork):
+            list.statusBar.showMessage(Strings.ejected(names, isNetwork: isNetwork))
+        case let .failed(error):
+            let text = Strings.ejectFailure(error)
+            presentFailure(title: text.title, detail: text.detail)
+        case .stillInUse:
+            presentFailure(title: Strings.ejectBlockedByWindow(volume.name), detail: nil)
+        }
+    }
+
+    private func presentFailure(title: String, detail: String?) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        if let detail { alert.informativeText = detail }
+        alert.addButton(withTitle: Strings.ok)
+        if let presentSheet {
+            presentSheet(alert)
+        } else if let window {
+            alert.beginSheetModal(for: window)
+        }
     }
 
     // MARK: - Sorting and view settings
@@ -523,6 +628,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         onViewSettingsChange?()
     }
 
+    @objc func ejectVolume(_ sender: Any?) {
+        if let volume = ejectableVolume { eject(volume) }
+    }
+
     @objc func reloadFolder(_ sender: Any?) {
         reload()
     }
@@ -546,6 +655,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         case #selector(BrowserActions.goForward(_:)): return history.canGoForward
         case #selector(BrowserActions.goToEnclosingFolder(_:)): return model.folder.standardizedFileURL.path != "/"
         case #selector(BrowserActions.openSelection(_:)): return !list.selectedItems.isEmpty
+        case #selector(BrowserActions.ejectVolume(_:)): return ejectableVolume != nil
         case #selector(BrowserActions.toggleHiddenFiles(_:)):
             item.state = services.view.value.showHidden ? .on : .off
             return true
@@ -556,6 +666,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     // MARK: - Window
 
     func windowWillClose(_ notification: Notification) {
+        isClosed = true
+        if let splitObserver { NotificationCenter.default.removeObserver(splitObserver) }
+        splitObserver = nil
+        list.statusBar.clearMessage()
         pathToken += 1
         stepGeneration += 1
         stepQueue.removeAll()

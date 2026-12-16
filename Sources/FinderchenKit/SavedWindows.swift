@@ -4,10 +4,13 @@ import Foundation
 public struct SavedWindow: Codable, Equatable {
     public var folder: URL
     public var frame: String
+    /// Width of the sidebar in points; `nil` for the standard width.
+    public var sidebarWidth: Double?
 
-    public init(folder: URL, frame: String) {
+    public init(folder: URL, frame: String, sidebarWidth: Double? = nil) {
         self.folder = folder
         self.frame = frame
+        self.sidebarWidth = sidebarWidth
     }
 }
 

@@ -1,3 +1,4 @@
+import FinderchenKit
 import Foundation
 
 /// All user-visible texts (German).
@@ -89,5 +90,49 @@ enum Strings {
     static let accessibilityList = "Dateiliste"
     static func accessibilityRow(name: String, modified: String, size: String, kind: String) -> String {
         "\(name), \(kind), \(size), geändert \(modified)"
+    }
+
+    // Sidebar
+    static let favorites = "Favoriten"
+    static let devices = "Geräte"
+    static let favoriteMissing = "Ordner nicht gefunden"
+    static let openInNewWindow = "In neuem Fenster öffnen"
+    static let removeFromFavorites = "Aus Favoriten entfernen"
+    static let sidebarList = "Seitenleiste"
+    static func ejectVolume(_ name: String) -> String { "\(name) auswerfen" }
+
+    // Sidebar: eject messages
+    /// "A", "A und B", "A, B und C".
+    static func joined(_ names: [String]) -> String {
+        guard names.count > 1, let last = names.last else { return names.first ?? "" }
+        return names.dropLast().joined(separator: ", ") + " und " + last
+    }
+
+    static func ejected(_ names: [String], isNetwork: Bool) -> String {
+        isNetwork
+            ? "\(joined(names)) getrennt."
+            : "\(joined(names)) ausgeworfen. Du kannst das Gerät jetzt abziehen."
+    }
+
+    /// Title and detail of the sheet shown when a volume could not be ejected.
+    static func ejectFailure(_ error: EjectError) -> (title: String, detail: String?) {
+        let name = error.volumeName
+        switch error.reason {
+        case .volumeChanged:
+            return ("\(name) hat sich geändert und wurde nicht ausgeworfen. Bitte noch einmal versuchen.", nil)
+        case .notEjectable:
+            return ("\(name) lässt sich nicht auswerfen.", nil)
+        case .systemRefused:
+            if !error.blockers.isEmpty {
+                let verb = error.blockers.count == 1 ? "benutzt" : "benutzen"
+                return ("\(name) lässt sich nicht auswerfen: \(joined(error.blockers)) \(verb) es noch.", nil)
+            }
+            let message = error.systemMessage.flatMap { $0.isEmpty ? nil : $0 }
+            return ("\(name) lässt sich nicht auswerfen.", message)
+        }
+    }
+
+    static func ejectBlockedByWindow(_ name: String) -> String {
+        "\(name) lässt sich nicht auswerfen: \(appName) benutzt es noch."
     }
 }

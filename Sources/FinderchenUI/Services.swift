@@ -17,13 +17,15 @@ struct Services {
     var opener: (URL) -> Void = Opener.open
     var eject: (Volume) async throws -> Void = { try await Ejector.eject($0) }
     /// Reads the file system: only called off the main thread.
-    var volumes: () -> [Volume] = { Volumes.mounted() }
+    var volumes: @Sendable () -> [Volume] = { Volumes.mounted() }
     /// Free bytes of the volume holding a folder, read in the background.
     var freeSpace: @Sendable (URL) -> Int64? = { Services.freeBytes($0) }
     /// Whether a folder is on a network volume, read in the background.
     var isNetwork: @Sendable (URL) -> Bool = { Services.isNetworkFolder($0) }
     /// Whether a folder still exists, asked in the background before Back and Forward.
     var folderExists: @Sendable (URL) -> Bool = { Services.isFolder($0) }
+    /// Whether a dropped item may become a favorite: a folder, not a package. Read in the background.
+    var isDroppableFolder: @Sendable (URL) -> Bool = { Services.isPlainFolder($0) }
     /// A check that takes longer counts as "folder gone", so a hung mount never blocks Back.
     var checkTimeout: TimeInterval = 1
     /// Lookups shared by all windows: a second caller for the same path waits for the running one.
@@ -66,6 +68,11 @@ struct Services {
     nonisolated static func isFolder(_ url: URL) -> Bool {
         var isFolder: ObjCBool = false
         return FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder) && isFolder.boolValue
+    }
+
+    nonisolated static func isPlainFolder(_ url: URL) -> Bool {
+        guard isFolder(url) else { return false }
+        return (try? url.resourceValues(forKeys: [.isPackageKey]))?.isPackage != true
     }
 
     private nonisolated static func isNetworkFolder(_ url: URL) -> Bool {

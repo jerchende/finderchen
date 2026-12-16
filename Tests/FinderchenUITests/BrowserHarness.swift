@@ -54,6 +54,11 @@ func testServices(_ scratch: Scratch, opened: OpenerLog = OpenerLog()) throws ->
     services.opener = { opened.urls.append($0) }
     services.freeSpace = { _ in 4_321_000 }
     services.isNetwork = { _ in false }
+    // The sidebar neither lists the real drives nor checks real favorites, and can never eject
+    // anything: tests that look at those replace these.
+    services.favorites.value = Favorites(folders: [])
+    services.volumes = { [] }
+    services.eject = { volume in throw EjectError(volumeName: volume.name, reason: .notEjectable) }
     return services
 }
 

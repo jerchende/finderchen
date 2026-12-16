@@ -243,6 +243,36 @@ final class VolumeTests: XCTestCase {
         XCTAssertEqual(recorder.options, [[.allPartitionsAndEjectDisk]])
     }
 
+    func testChangedDeviceIDIsRefused() async throws {
+        let old = volume("a", device: "disk5", path: "/v/a", identity: "uuid:1")
+        let moved = volume("a", device: "disk6", path: "/v/a", identity: "uuid:1")
+        let recorder = UnmountRecorder()
+        await assertEject(old, reason: .volumeChanged, recorder: recorder, fresh: moved)
+        XCTAssertTrue(recorder.urls.isEmpty)
+    }
+
+    func testChangedIsNetworkIsRefused() async throws {
+        let local = volume("a", device: nil, path: "/v/a", identity: "uuid:1")
+        let net = Volume(
+            url: local.url, name: "a", isEjectable: true, isNetwork: true, freeBytes: nil, deviceID: nil, identity: "uuid:1")
+        let recorder = UnmountRecorder()
+        await assertEject(net, reason: .volumeChanged, recorder: recorder, fresh: local)
+        XCTAssertTrue(recorder.urls.isEmpty)
+    }
+
+    func testFallbackIdentityIgnoresCapacityOnlyForNetworkVolumes() {
+        let created = Date(timeIntervalSince1970: 1000)
+        XCTAssertEqual(
+            Volumes.identity(uuid: nil, identifier: "7", created: created, capacity: 100, isNetwork: true),
+            Volumes.identity(uuid: nil, identifier: "7", created: created, capacity: 200, isNetwork: true))
+        XCTAssertNotEqual(
+            Volumes.identity(uuid: nil, identifier: "7", created: created, capacity: 100, isNetwork: false),
+            Volumes.identity(uuid: nil, identifier: "7", created: created, capacity: 200, isNetwork: false))
+        XCTAssertNil(Volumes.identity(uuid: nil, identifier: "7", created: created, capacity: nil, isNetwork: false))
+        XCTAssertNotNil(Volumes.identity(uuid: nil, identifier: "7", created: created, capacity: nil, isNetwork: true))
+        XCTAssertEqual(Volumes.identity(uuid: "U", identifier: nil, created: nil, capacity: nil, isNetwork: true), "uuid:U")
+    }
+
     func testNetworkVolumeUnmountsWithoutEjectOption() async throws {
         let net = Volume(
             url: URL(fileURLWithPath: "/v/net"), name: "net", isEjectable: true, isNetwork: true, freeBytes: nil,

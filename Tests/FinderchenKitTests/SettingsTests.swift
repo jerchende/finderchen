@@ -101,6 +101,14 @@ final class JSONStoreTests: XCTestCase {
         let back = try JSONDecoder().decode([SavedWindow].self, from: data)
         XCTAssertEqual(back, [window])
     }
+
+    func testSavedWindowKeepsSidebarWidthAndReadsOldFiles() throws {
+        let window = SavedWindow(folder: URL(fileURLWithPath: "/tmp/demo", isDirectory: true), frame: "1 2 3 4", sidebarWidth: 240)
+        let back = try JSONDecoder().decode([SavedWindow].self, from: try JSONEncoder().encode([window]))
+        XCTAssertEqual(back.first?.sidebarWidth, 240)
+        let old = Data(#"[{"folder":"file:///tmp/demo/","frame":"1 2 3 4"}]"#.utf8)
+        XCTAssertNil(try JSONDecoder().decode([SavedWindow].self, from: old).first?.sidebarWidth)
+    }
 }
 
 final class FolderSortsTests: XCTestCase {

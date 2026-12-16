@@ -8,6 +8,8 @@ final class WindowManager {
 
     private(set) var controllers: [BrowserWindowController] = []
     private let services: Services
+    /// The favorites and volumes all windows show.
+    let sidebar: SidebarSource
     /// Tests turn this off so that no window ever appears.
     private let showsWindows: Bool
     /// Windows in the order they were in front, the newest last.
@@ -18,13 +20,18 @@ final class WindowManager {
     init(services: Services, showsWindows: Bool = true) {
         self.services = services
         self.showsWindows = showsWindows
+        sidebar = SidebarSource(services: services)
+        sidebar.leaveVolume = { [weak self] volume in await self?.leaveVolume(volume) ?? true }
     }
 
     // MARK: - Opening
 
     @discardableResult
-    func newWindow(at folder: URL, select: Set<String> = [], frame: NSRect? = nil) -> BrowserWindowController {
-        let controller = BrowserWindowController(folder: folder, select: select, services: services)
+    func newWindow(
+        at folder: URL, select: Set<String> = [], frame: NSRect? = nil, sidebarWidth: Double? = nil
+    ) -> BrowserWindowController {
+        let controller = BrowserWindowController(folder: folder, select: select, services: services, sidebar: sidebar)
+        if let sidebarWidth { controller.sidebarWidth = sidebarWidth }
         controller.onStateChange = { [weak self] _ in self?.saveState() }
         controller.onOpenInNewWindow = { [weak self] url in self?.newWindow(at: url) }
         controller.onSortChange = { [weak self] source, folder in
@@ -80,7 +87,7 @@ final class WindowManager {
             return
         }
         for entry in saved {
-            let controller = newWindow(at: entry.folder)
+            let controller = newWindow(at: entry.folder, sidebarWidth: entry.sidebarWidth)
             if let window = controller.window {
                 window.setFrame(from: entry.frame)
                 window.setFrame(Self.fit(window.frame, onto: Self.screenFrames()), display: false)
@@ -92,7 +99,8 @@ final class WindowManager {
         guard !isRestoring, !isQuitting else { return }
         services.windows.value = controllers.compactMap { controller in
             guard let window = controller.window else { return nil }
-            return SavedWindow(folder: controller.model.requestedFolder, frame: window.frameDescriptor)
+            return SavedWindow(
+                folder: controller.model.requestedFolder, frame: window.frameDescriptor, sidebarWidth: controller.sidebarWidth)
         }
     }
 
