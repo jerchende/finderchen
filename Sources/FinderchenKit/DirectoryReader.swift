@@ -233,7 +233,7 @@ public enum DirectoryReader {
             lock.lock()
             defer { lock.unlock() }
             if let cached = known[ext] { return cached }
-            let result = UTType(filenameExtension: ext, conformingTo: .package) != nil
+            let result = UTType(tag: ext, tagClass: .filenameExtension, conformingTo: nil)?.conforms(to: .package) ?? false
             known[ext] = result
             return result
         }

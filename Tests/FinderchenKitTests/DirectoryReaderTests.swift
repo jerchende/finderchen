@@ -119,4 +119,66 @@ final class DirectoryReaderTests: XCTestCase {
         let own = try temp.folder("Eigener Ordner")
         XCTAssertEqual(FolderNames.displayName(of: own), "Eigener Ordner")
     }
+
+    func testFoldersWithUnknownExtensionsStayFolders() throws {
+        let temp = try TempFolder()
+        for name in ["Ordner.v2", "a.txt", "v1.2", "Backup.2024", "com.example"] {
+            try temp.folder(name)
+        }
+        try temp.folder("Real.app")
+        for items in [try DirectoryReader.read(temp.url), try DirectoryReader.readWithReaddir(temp.url)] {
+            let byName = Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0) })
+            for name in ["Ordner.v2", "a.txt", "v1.2", "Backup.2024", "com.example"] {
+                XCTAssertEqual(byName[name]?.kind, .folder, name)
+            }
+            XCTAssertEqual(byName["Real.app"]?.kind, .package)
+        }
+    }
+
+    func testConcurrentReads() throws {
+        let temp = try TempFolder()
+        var expected: [Set<String>] = []
+        var folders: [URL] = []
+        for folderIndex in 0..<8 {
+            let folder = try temp.folder("f\(folderIndex)")
+            let inner = TempFolderView(folder)
+            var names = Set<String>()
+            for index in 0..<300 {
+                let name = "n\(folderIndex)-\(index).txt"
+                try inner.touch(name)
+                names.insert(name)
+            }
+            folders.append(folder)
+            expected.append(names)
+        }
+        let lock = NSLock()
+        var failures = 0
+        DispatchQueue.concurrentPerform(iterations: 64) { iteration in
+            let slot = iteration % folders.count
+            let names = (try? DirectoryReader.read(folders[slot]))?.map(\.name)
+            if names.map(Set.init) != expected[slot] || names?.count != 300 {
+                lock.lock(); failures += 1; lock.unlock()
+            }
+        }
+        XCTAssertEqual(failures, 0)
+    }
+
+    func testReadAppliesLocalizedNames() throws {
+        let root = try DirectoryReader.read(URL(fileURLWithPath: "/"))
+        let applications = try XCTUnwrap(root.first { $0.name == "Applications" })
+        XCTAssertEqual(applications.displayName, FileManager.default.displayName(atPath: "/Applications"))
+
+        let temp = try TempFolder()
+        try temp.folder("Plain")
+        let items = try DirectoryReader.read(temp.url)
+        XCTAssertEqual(items.first?.displayName, "Plain")
+    }
+}
+
+private struct TempFolderView {
+    let url: URL
+    init(_ url: URL) { self.url = url }
+    func touch(_ name: String) throws {
+        try Data().write(to: url.appendingPathComponent(name))
+    }
 }
