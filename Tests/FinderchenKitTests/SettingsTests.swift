@@ -250,6 +250,21 @@ final class NavigationHistoryTests: XCTestCase {
         XCTAssertNil(history.forward(leaving: entry("/d")))
     }
 
+    func testDiscardingAndReplacing() {
+        var history = NavigationHistory(start: url("/a"))
+        history.visit(url("/b"), leaving: entry("/a"))
+        history.visit(url("/c"), leaving: entry("/b"))
+        history.visit(url("/d"), leaving: entry("/c"))
+        XCTAssertEqual(history.backFolders, [url("/c"), url("/b"), url("/a")])
+        XCTAssertEqual(history.back(leaving: entry("/d"), discarding: 1)?.folder, url("/b"))
+        XCTAssertEqual(history.current, url("/b"))
+        XCTAssertEqual(history.forwardFolders, [url("/d")])
+        history.replaceCurrent(with: url("/x"))
+        XCTAssertEqual(history.current, url("/x"))
+        XCTAssertEqual(history.backFolders, [url("/a")])
+        XCTAssertEqual(history.forward(leaving: entry("/x"), discarding: 5), nil)
+    }
+
     func testVisitingCurrentFolderAddsNothing() {
         var history = NavigationHistory(start: url("/a"))
         history.visit(url("/a/"), leaving: entry("/a"))

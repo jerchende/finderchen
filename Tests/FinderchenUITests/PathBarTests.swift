@@ -1,0 +1,230 @@
+import AppKit
+import XCTest
+@testable import FinderchenKit
+@testable import FinderchenUI
+
+@MainActor
+final class PathBarTests: XCTestCase {
+    private func bar(width: CGFloat, names: [String]) -> (PathBar, [URL]) {
+        let bar = PathBar(frame: NSRect(x: 0, y: 0, width: width, height: PathBar.height))
+        var url = URL(fileURLWithPath: "/", isDirectory: true)
+        var segments: [(url: URL, name: String)] = [(url, "Macintosh HD")]
+        for name in names {
+            url = url.appendingPathComponent(name, isDirectory: true)
+            segments.append((url, name))
+        }
+        bar.setSegments(segments)
+        bar.layoutSubtreeIfNeeded()
+        return (bar, segments.map(\.url))
+    }
+
+    func testPathSegments() {
+        let names = ["Benutzer", "ich", "Projekte", "Quartalsabschluss", "Belege", "Eingang"]
+        let (wide, urls) = bar(width: 900, names: names)
+        XCTAssertEqual(wide.visibleTitles, ["Macintosh HD"] + names)
+        XCTAssertTrue(wide.collapsedTitles.isEmpty)
+
+        let (narrow, _) = bar(width: 300, names: names)
+        XCTAssertEqual(narrow.visibleTitles.first, "Macintosh HD")
+        XCTAssertEqual(narrow.visibleTitles.last, "Eingang")
+        XCTAssertTrue(narrow.visibleTitles.contains("…"))
+        XCTAssertFalse(narrow.collapsedTitles.isEmpty)
+        // The segments next to the folder stay longest; the collapsed ones are the ones after the top.
+        XCTAssertEqual(narrow.collapsedTitles.first, "Benutzer")
+
+        var clicked: [URL] = []
+        wide.onSelect = { clicked.append($0) }
+        wide.clickSegment(at: 2)
+        wide.clickSegment(at: urls.count - 1)
+        XCTAssertEqual(clicked, [urls[2]])
+    }
+
+    func testCollapsedMenuListsHiddenSegments() {
+        let names = ["Benutzer", "ich", "Projekte", "Quartalsabschluss", "Belege", "Eingang"]
+        let (narrow, urls) = bar(width: 300, names: names)
+        let menu = narrow.collapsedMenu()
+        XCTAssertEqual(menu.items.count, narrow.collapsedTitles.count)
+        var chosen: URL?
+        narrow.onSelect = { chosen = $0 }
+        let item = menu.items[0]
+        _ = item.target?.perform(item.action, with: item)
+        XCTAssertNotNil(chosen)
+        XCTAssertTrue(urls.contains(chosen!))
+    }
+
+    func testVeryNarrowBarShrinksFirstAndLast() {
+        let (narrow, _) = bar(width: 150, names: ["Eine", "Sehr", "Lange Beschriftung des letzten Ordners"])
+        XCTAssertEqual(narrow.visibleTitles.first, "Macintosh HD")
+        XCTAssertEqual(narrow.visibleTitles.last, "Lange Beschriftung des letzten Ordners")
+    }
+
+    func testPlan() {
+        let fits = PathSegments.plan(widths: [50, 50, 50], available: 300, separator: 10, ellipsis: 20)
+        XCTAssertTrue(fits.hidden.isEmpty)
+        let collapses = PathSegments.plan(widths: [50, 50, 50, 50, 50], available: 150, separator: 10, ellipsis: 20)
+        XCTAssertEqual(collapses.hidden, 1..<4)
+        let longName = PathSegments.plan(widths: [500, 500], available: 300, separator: 10, ellipsis: 20)
+        XCTAssertTrue(longName.hidden.isEmpty)
+        XCTAssertLessThanOrEqual(longName.widths.reduce(0, +) + 10, 300.5)
+        XCTAssertEqual(PathSegments.plan(widths: [], available: 100, separator: 10, ellipsis: 20).widths, [])
+    }
+
+    func testSegmentFolders() {
+        func paths(_ path: String) -> [String] {
+            PathSegments.folders(for: URL(fileURLWithPath: path, isDirectory: true)).map(\.path)
+        }
+        XCTAssertEqual(paths("/"), ["/"])
+        XCTAssertEqual(paths("/Users/someone/Downloads"), ["/", "/Users", "/Users/someone", "/Users/someone/Downloads"])
+        XCTAssertEqual(paths("/Volumes/Backup"), ["/Volumes/Backup"])
+        XCTAssertEqual(paths("/Volumes/Backup/Fotos/2026"), ["/Volumes/Backup", "/Volumes/Backup/Fotos", "/Volumes/Backup/Fotos/2026"])
+        XCTAssertEqual(paths("/Volumes"), ["/", "/Volumes"])
+    }
+
+    func testNamesComeFromTheBackground() {
+        final class Seen: @unchecked Sendable {
+            let lock = NSLock()
+            var onMain = false
+        }
+        let seen = Seen()
+        let names = DisplayNames(fetch: { url in
+            seen.lock.lock()
+            if Thread.isMainThread { seen.onMain = true }
+            seen.lock.unlock()
+            return "Name " + url.lastPathComponent
+        })
+        var resolved: [String]?
+        let urls = [URL(fileURLWithPath: "/", isDirectory: true), URL(fileURLWithPath: "/Users", isDirectory: true)]
+        let first = names.names(for: urls) { resolved = $0 }
+        XCTAssertEqual(first, ["/", "Users"])
+        waitUntil { resolved != nil }
+        XCTAssertEqual(resolved, ["Name /", "Name Users"])
+        seen.lock.lock()
+        XCTAssertFalse(seen.onMain)
+        seen.lock.unlock()
+        XCTAssertEqual(names.names(for: urls) { _ in XCTFail("cached") }, ["Name /", "Name Users"])
+    }
+
+    // MARK: - In a window
+
+    func testClickOnSegmentOpensIt() throws {
+        let scratch = try Scratch()
+        let deep = try scratch.folder("one/two/three")
+        let window = BrowserWindowController(folder: deep, select: [], services: try testServices(scratch))
+        window.waitForRows(of: deep)
+        let count = PathSegments.folders(for: deep).count
+        waitUntil { window.pathBar.visibleTitles.last == "three" }
+        window.pathBar.clickSegment(at: count - 3)
+        let target = scratch.url.appendingPathComponent("one", isDirectory: true)
+        window.waitForRows(of: target)
+        XCTAssertEqual(window.model.rows.map(\.name), ["two"])
+        window.pathBar.clickSegment(at: PathSegments.folders(for: target).count - 1)
+        XCTAssertTrue(window.model.folder.isSamePlace(as: target))
+    }
+
+    func testPathBarGetsClicksInTheTitleBar() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        let window = BrowserWindowController(folder: a, select: [], services: try testServices(scratch))
+        window.waitForRows(of: a)
+        let host = try XCTUnwrap(window.window)
+        host.setContentSize(NSSize(width: 960, height: 600))
+        host.contentView?.layoutSubtreeIfNeeded()
+        let frameView = try XCTUnwrap(host.contentView?.superview)
+        let bar = window.pathBar
+        XCTAssertGreaterThan(bar.bounds.height, 30)
+        for x in [bar.bounds.maxX - 30, bar.bounds.midX] {
+            let point = bar.convert(NSPoint(x: x, y: bar.bounds.midY), to: nil)
+            let hit = frameView.hitTest(point)
+            XCTAssertNotNil(hit)
+            XCTAssertTrue(hit?.isDescendant(of: bar) ?? false, "hit \(String(describing: hit)) at x \(x)")
+        }
+        XCTAssertFalse(bar.mouseDownCanMoveWindow)
+        // The bar sits level with the window buttons.
+        let zoom = try XCTUnwrap(host.standardWindowButton(.zoomButton))
+        let buttonMid = bar.convert(zoom.convert(NSPoint(x: 0, y: zoom.bounds.midY), to: nil), from: nil).y
+        XCTAssertEqual(buttonMid, bar.bounds.midY, accuracy: 2)
+    }
+
+    func testPathEntry() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        let b = try scratch.folder("b")
+        try scratch.file("a/here.txt")
+        try scratch.file("b/note.txt")
+        let window = BrowserWindowController(folder: a, select: [], services: try testServices(scratch))
+        window.waitForRows(of: a)
+
+        window.enterPath(nil)
+        XCTAssertTrue(window.pathBar.isEditing)
+        XCTAssertEqual(window.pathBar.text, a.path)
+
+        // A file opens its folder and selects the file.
+        window.pathBar.text = b.appendingPathComponent("note.txt").path
+        window.pathBar.submit()
+        window.waitForRows(of: b)
+        waitUntil { window.list.selectedItems.map(\.name) == ["note.txt"] }
+        XCTAssertFalse(window.pathBar.isEditing)
+
+        // Nonsense keeps the field open and says so.
+        window.enterPath(nil)
+        window.pathBar.text = "no/such/place"
+        window.pathBar.submit()
+        waitUntil { window.pathBar.errorText != nil }
+        XCTAssertEqual(window.pathBar.errorText, "Ordner nicht gefunden")
+        XCTAssertTrue(window.pathBar.isEditing)
+        XCTAssertTrue(window.model.folder.isSamePlace(as: b))
+
+        // Esc closes it.
+        window.pathBar.cancelEditing()
+        XCTAssertFalse(window.pathBar.isEditing)
+        XCTAssertNil(window.pathBar.errorText)
+    }
+
+    func testFolderEntryNavigatesAndLateAnswerAfterEscIsIgnored() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        let b = try scratch.folder("b")
+        let window = BrowserWindowController(folder: a, select: [], services: try testServices(scratch))
+        window.waitForRows(of: a)
+        window.enterPath(nil)
+        window.pathBar.text = b.path
+        window.pathBar.submit()
+        window.pathBar.cancelEditing()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertTrue(window.model.requestedFolder.isSamePlace(as: a))
+
+        window.enterPath(nil)
+        window.pathBar.text = b.path
+        window.pathBar.submit()
+        window.waitForRows(of: b)
+        XCTAssertFalse(window.pathBar.isEditing)
+    }
+
+    func testEnterAndEscapeCommandsOfTheField() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        let window = BrowserWindowController(folder: a, select: [], services: try testServices(scratch))
+        window.waitForRows(of: a)
+        var submitted: [String] = []
+        window.pathBar.onSubmit = { submitted.append($0) }
+        window.enterPath(nil)
+        let field = NSTextField()
+        let editor = NSTextView()
+        XCTAssertTrue(window.pathBar.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        XCTAssertEqual(submitted, [a.path])
+        XCTAssertTrue(window.pathBar.isEditing)
+        XCTAssertTrue(window.pathBar.control(field, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+        XCTAssertFalse(window.pathBar.isEditing)
+        XCTAssertFalse(window.pathBar.control(field, textView: editor, doCommandBy: #selector(NSResponder.moveLeft(_:))))
+    }
+
+    func testLosingFocusClosesTheField() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        let window = BrowserWindowController(folder: a, select: [], services: try testServices(scratch))
+        window.waitForRows(of: a)
+        window.enterPath(nil)
+        window.pathBar.controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification))
+        XCTAssertFalse(window.pathBar.isEditing)
+    }
+}

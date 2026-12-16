@@ -42,6 +42,18 @@ enum Strings {
     static let minimize = "Im Dock ablegen"
     static let zoom = "Zoomen"
 
+    // Path bar and windows
+    static let pathBar = "Pfadleiste"
+    static let pathField = "Pfad"
+    static let pathNotFound = "Ordner nicht gefunden"
+    static let collapsedSegments = "…"
+    static let collapsedSegmentsHelp = "Weitere Ordner im Pfad"
+    static let editPathHelp = "Klick auf die freie Fläche oder ⌘L: Pfad eintippen"
+    static let backHelp = "Zurück (⌘[)"
+    static let forwardHelp = "Vor (⌘])"
+    static let ok = "OK"
+    static func openFailed(_ name: String) -> String { "„\(name)“ konnte nicht geöffnet werden." }
+
     // File list: columns
     static let columnName = "Name"
     static let columnModified = "Geändert"

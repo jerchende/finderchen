@@ -1,0 +1,67 @@
+import AppKit
+import XCTest
+@testable import FinderchenKit
+@testable import FinderchenUI
+
+/// A throwaway folder that removes itself on `deinit`.
+final class Scratch {
+    let url: URL
+
+    init() throws {
+        url = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("finderchen-ui-test-\(UUID().uuidString)", isDirectory: true)
+            .standardizedFileURL
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    }
+
+    deinit { try? FileManager.default.removeItem(at: url) }
+
+    @discardableResult
+    func folder(_ path: String) throws -> URL {
+        let folder = url.appendingPathComponent(path, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    @discardableResult
+    func file(_ path: String, size: Int = 0) throws -> URL {
+        let file = url.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(count: size).write(to: file)
+        return file
+    }
+}
+
+@MainActor
+func waitUntil(_ timeout: TimeInterval = 5, file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) {
+    let deadline = Date().addingTimeInterval(timeout)
+    while !condition() && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.005)) }
+    XCTAssertTrue(condition(), "timed out", file: file, line: line)
+}
+
+final class OpenerLog {
+    var urls: [URL] = []
+}
+
+/// Services that touch nothing outside the scratch folder: own settings folder, own pasteboard,
+/// an opener that only records.
+@MainActor
+func testServices(_ scratch: Scratch, opened: OpenerLog = OpenerLog()) throws -> Services {
+    let support = try scratch.folder("support")
+    var services = Services.make(supportDirectory: support)
+    services.home = try scratch.folder("home")
+    services.pasteboard = NSPasteboard(name: NSPasteboard.Name("finderchen-test-\(UUID().uuidString)"))
+    services.opener = { opened.urls.append($0) }
+    services.freeSpace = { _ in 4_321_000 }
+    services.isNetwork = { _ in false }
+    return services
+}
+
+extension BrowserWindowController {
+    /// Waits until the rows of `folder` are on screen.
+    func waitForRows(of folder: URL, file: StaticString = #filePath, line: UInt = #line) {
+        waitUntil(file: file, line: line) {
+            model.folder.isSamePlace(as: folder) && model.requestedFolder.isSamePlace(as: folder) && model.state == .loaded
+        }
+    }
+}

@@ -1,0 +1,542 @@
+import AppKit
+import FinderchenKit
+
+/// Translated folder names for the path bar and window titles. Reading a name touches the file
+/// system, so it happens in the background; the main thread only ever sees the cache.
+@MainActor
+final class DisplayNames {
+    typealias Fetch = @Sendable (URL) -> String
+
+    private var cache: [String: String] = [:]
+    private let fetch: Fetch
+    private static let queue = DispatchQueue(label: "net.erchen.finderchen.names", qos: .userInitiated, attributes: .concurrent)
+
+    init(fetch: @escaping Fetch = { FolderNames.displayName(of: $0) }) {
+        self.fetch = fetch
+    }
+
+    private nonisolated static func key(_ url: URL) -> String { url.standardizedFileURL.path }
+
+    /// Returns the names known now (the plain last component for the others). When some names
+    /// were missing, `resolved` is called later with all names.
+    func names(for urls: [URL], resolved: @escaping @MainActor ([String]) -> Void) -> [String] {
+        let missing = urls.filter { cache[Self.key($0)] == nil }
+        if !missing.isEmpty {
+            let fetch = fetch
+            Self.queue.async { [weak self] in
+                let found = missing.map { (Self.key($0), fetch($0)) }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        for (key, name) in found { self.cache[key] = name }
+                        resolved(urls.map { self.cache[Self.key($0)] ?? $0.lastPathComponent })
+                    }
+                }
+            }
+        }
+        return urls.map { cache[Self.key($0)] ?? Self.fallback($0) }
+    }
+
+    private static func fallback(_ url: URL) -> String {
+        url.standardizedFileURL.path == "/" ? "/" : url.lastPathComponent
+    }
+}
+
+enum PathSegments {
+    /// The folders of a path from the top: "/" for the startup volume, `/Volumes/X` for another one.
+    static func folders(for folder: URL) -> [URL] {
+        let parts = folder.standardizedFileURL.pathComponents.filter { $0 != "/" }
+        var start = 0
+        var base = URL(fileURLWithPath: "/", isDirectory: true)
+        if parts.count >= 2, parts[0] == "Volumes" {
+            base = base.appendingPathComponent("Volumes", isDirectory: true).appendingPathComponent(parts[1], isDirectory: true)
+            start = 2
+        }
+        var result = [base]
+        var current = base
+        for part in parts[start...] {
+            current = current.appendingPathComponent(part, isDirectory: true)
+            result.append(current)
+        }
+        return result
+    }
+
+    /// Which segments stay visible. `hidden` is the range collapsed into "…"; `widths` are the
+    /// widths the visible segments get (long names are cut in the middle when even that is not enough).
+    static func plan(
+        widths: [CGFloat], available: CGFloat, separator: CGFloat, ellipsis: CGFloat, maxWidth: CGFloat = 240, minWidth: CGFloat = 40
+    ) -> (hidden: Range<Int>, widths: [CGFloat]) {
+        let capped = widths.map { min($0, maxWidth) }
+        let count = capped.count
+        guard count > 0 else { return (0..<0, []) }
+        func needed(hidden: Range<Int>) -> CGFloat {
+            var total: CGFloat = 0
+            var parts = 0
+            for (index, width) in capped.enumerated() where !hidden.contains(index) {
+                total += width
+                parts += 1
+            }
+            if !hidden.isEmpty {
+                total += ellipsis
+                parts += 1
+            }
+            return total + separator * CGFloat(max(parts - 1, 0))
+        }
+        let maxHidden = max(count - 2, 0)
+        for hiddenCount in 0...maxHidden {
+            let hidden = hiddenCount == 0 ? 0..<0 : 1..<(1 + hiddenCount)
+            if needed(hidden: hidden) <= available { return (hidden, capped) }
+        }
+        // Even first and last alone are too wide: shrink them evenly.
+        let hidden = maxHidden > 0 ? 1..<(count - 1) : 0..<0
+        let overflow = needed(hidden: hidden) - available
+        var shrunk = capped
+        let shrinking = [0, count - 1].filter { !hidden.contains($0) }
+        let unique = Array(Set(shrinking)).sorted()
+        for index in unique {
+            shrunk[index] = max(capped[index] - overflow / CGFloat(unique.count), minWidth)
+        }
+        return (hidden, shrunk)
+    }
+}
+
+/// Back and forward buttons plus the path, in the title bar area. A click on a segment opens it;
+/// a click on the free area (or ⌘L) turns the path into a text field.
+final class PathBar: NSView, NSTextFieldDelegate {
+    static let height: CGFloat = 40
+    private static let font = NSFont.systemFont(ofSize: 13)
+    private static let lastFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
+    private static let segmentPadding: CGFloat = 14
+    private static let separatorWidth: CGFloat = 12
+    private static let ellipsisWidth: CGFloat = 28
+    private static let buttonSize = NSSize(width: 28, height: 26)
+
+    /// A segment was clicked (the last one never reports).
+    var onSelect: ((URL) -> Void)?
+    var onBack: (() -> Void)?
+    var onForward: (() -> Void)?
+    /// Enter in the text field.
+    var onSubmit: ((String) -> Void)?
+    /// The text field was closed by Esc or by losing the focus.
+    var onEndEditing: (() -> Void)?
+
+    /// Space the window buttons take on the left, set by the owner.
+    var leadingInset: CGFloat = 12 {
+        didSet { if leadingInset != oldValue { needsLayout = true } }
+    }
+
+    var canGoBack = false {
+        didSet { backButton.isEnabled = canGoBack }
+    }
+    var canGoForward = false {
+        didSet { forwardButton.isEnabled = canGoForward }
+    }
+
+    private let backButton = NSButton()
+    private let forwardButton = NSButton()
+    private let field = NSTextField()
+    private let errorLabel = NSTextField(labelWithString: "")
+    private let pathArea = PathArea()
+    private var segments: [(url: URL, name: String)] = []
+    private var buttons: [SegmentButton] = []
+    private let ellipsisButton = SegmentButton()
+    private var separatorXs: [CGFloat] = []
+    private var collapsed: Range<Int> = 0..<0
+    private var isBeginningEditing = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityLabel(Strings.pathBar)
+        setAccessibilityRole(.group)
+        for (button, symbol, label, help) in [
+            (backButton, "chevron.left", Strings.back, Strings.backHelp),
+            (forwardButton, "chevron.right", Strings.forward, Strings.forwardHelp),
+        ] {
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+            button.bezelStyle = .toolbar
+            button.isBordered = false
+            button.imagePosition = .imageOnly
+            button.setAccessibilityLabel(label)
+            button.toolTip = help
+            button.target = self
+            button.isEnabled = false
+            addSubview(button)
+        }
+        backButton.action = #selector(backPressed)
+        forwardButton.action = #selector(forwardPressed)
+
+        pathArea.toolTip = Strings.editPathHelp
+        pathArea.onClickInFreeArea = { [unowned self] in beginEditing(text: currentPath) }
+        addSubview(pathArea)
+
+        ellipsisButton.title = Strings.collapsedSegments
+        ellipsisButton.toolTip = Strings.collapsedSegmentsHelp
+        ellipsisButton.setAccessibilityLabel(Strings.collapsedSegmentsHelp)
+        ellipsisButton.target = self
+        ellipsisButton.action = #selector(ellipsisPressed(_:))
+        ellipsisButton.isHidden = true
+        pathArea.addSubview(ellipsisButton)
+
+        field.delegate = self
+        field.font = Self.font
+        field.placeholderString = nil
+        field.setAccessibilityLabel(Strings.pathField)
+        field.isHidden = true
+        field.focusRingType = .default
+        field.bezelStyle = .roundedBezel
+        addSubview(field)
+
+        errorLabel.font = .systemFont(ofSize: 12)
+        errorLabel.textColor = .systemRed
+        errorLabel.lineBreakMode = .byTruncatingTail
+        errorLabel.isHidden = true
+        addSubview(errorLabel)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    // MARK: - Path
+
+    private var currentPath: String {
+        segments.last.map(\.url.path) ?? "/"
+    }
+
+    /// `segments` run from the top down to the folder.
+    func setSegments(_ new: [(url: URL, name: String)]) {
+        segments = new
+        rebuildButtons()
+        needsLayout = true
+    }
+
+    private func rebuildButtons() {
+        for button in buttons { button.removeFromSuperview() }
+        buttons = segments.enumerated().map { index, segment in
+            let button = SegmentButton()
+            button.title = segment.name
+            button.isLast = index == segments.count - 1
+            button.font = button.isLast ? Self.lastFont : Self.font
+            button.tag = index
+            button.target = self
+            button.action = #selector(segmentPressed(_:))
+            button.setAccessibilityLabel(segment.name)
+            pathArea.addSubview(button, positioned: .below, relativeTo: ellipsisButton)
+            return button
+        }
+    }
+
+    /// Titles of the segments that are shown now ("…" stands for the collapsed ones).
+    var visibleTitles: [String] {
+        var titles: [String] = []
+        for (index, button) in buttons.enumerated() {
+            if index == collapsed.lowerBound, !collapsed.isEmpty { titles.append(Strings.collapsedSegments) }
+            if !button.isHidden { titles.append(button.title) }
+        }
+        return titles
+    }
+
+    /// Names of the segments inside "…".
+    var collapsedTitles: [String] { collapsed.map { segments[$0].name } }
+
+    func clickSegment(at index: Int) {
+        guard buttons.indices.contains(index) else { return }
+        segmentPressed(buttons[index])
+    }
+
+    @objc private func segmentPressed(_ sender: NSButton) {
+        guard segments.indices.contains(sender.tag), sender.tag != segments.count - 1 else { return }
+        onSelect?(segments[sender.tag].url)
+    }
+
+    func collapsedMenu() -> NSMenu {
+        let menu = NSMenu()
+        for index in collapsed.reversed() {
+            let item = NSMenuItem(title: segments[index].name, action: #selector(menuItemChosen(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = index
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func ellipsisPressed(_ sender: NSButton) {
+        collapsedMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 2), in: sender)
+    }
+
+    @objc private func menuItemChosen(_ sender: NSMenuItem) {
+        guard segments.indices.contains(sender.tag) else { return }
+        onSelect?(segments[sender.tag].url)
+    }
+
+    @objc private func backPressed() { onBack?() }
+    @objc private func forwardPressed() { onForward?() }
+
+    // MARK: - Text field
+
+    var isEditing: Bool { !field.isHidden }
+    var text: String {
+        get { field.stringValue }
+        set { field.stringValue = newValue }
+    }
+    var errorText: String? { errorLabel.isHidden ? nil : errorLabel.stringValue }
+
+    func beginEditing(text: String) {
+        field.stringValue = text
+        clearError()
+        field.isHidden = false
+        pathArea.isHidden = true
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        guard let window else { return }
+        // Moving the focus into the field makes the system report the end of earlier editing.
+        isBeginningEditing = true
+        window.makeFirstResponder(field)
+        field.selectText(nil)
+        isBeginningEditing = false
+    }
+
+    /// Closes the field without telling the owner.
+    func endEditing() {
+        guard isEditing else { return }
+        clearError()
+        field.isHidden = true
+        pathArea.isHidden = false
+        needsLayout = true
+    }
+
+    func showError() {
+        errorLabel.stringValue = Strings.pathNotFound
+        errorLabel.isHidden = false
+        field.setAccessibilityHelp(Strings.pathNotFound)
+        errorLabel.setAccessibilityLabel(Strings.pathNotFound)
+        needsLayout = true
+        NSAccessibility.post(
+            element: field, notification: .announcementRequested,
+            userInfo: [.announcement: Strings.pathNotFound, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+
+    private func clearError() {
+        errorLabel.isHidden = true
+        field.setAccessibilityHelp(nil)
+    }
+
+    func submit() {
+        guard isEditing else { return }
+        clearError()
+        onSubmit?(field.stringValue)
+    }
+
+    func cancelEditing() {
+        guard isEditing else { return }
+        endEditing()
+        onEndEditing?()
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)):
+            submit()
+            return true
+        case #selector(NSResponder.cancelOperation(_:)):
+            cancelEditing()
+            return true
+        default:
+            return false
+        }
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        if isBeginningEditing { return }
+        // Enter keeps the field open (handled above); only a lost focus gets here.
+        if (notification.userInfo?["NSTextMovement"] as? Int) == NSReturnTextMovement { return }
+        cancelEditing()
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        if !errorLabel.isHidden { clearError(); needsLayout = true }
+    }
+
+    // MARK: - Layout
+
+    override func layout() {
+        super.layout()
+        let size = Self.buttonSize
+        let y = ((bounds.height - size.height) / 2).rounded()
+        backButton.frame = NSRect(origin: NSPoint(x: leadingInset, y: y), size: size)
+        forwardButton.frame = NSRect(origin: NSPoint(x: backButton.frame.maxX, y: y), size: size)
+        let left = forwardButton.frame.maxX + 8
+        let areaWidth = max(bounds.width - left - 12, 0)
+        let areaHeight: CGFloat = 28
+        let areaY = ((bounds.height - areaHeight) / 2).rounded()
+        pathArea.frame = NSRect(x: left, y: areaY, width: areaWidth, height: areaHeight)
+        if isEditing {
+            layoutField(left: left, width: areaWidth, y: areaY, height: areaHeight)
+        } else {
+            layoutSegments(width: areaWidth, height: areaHeight)
+        }
+    }
+
+    private func layoutField(left: CGFloat, width: CGFloat, y: CGFloat, height: CGFloat) {
+        var errorWidth: CGFloat = 0
+        if !errorLabel.isHidden {
+            errorWidth = min(ceil(errorLabel.attributedStringValue.size().width) + 12, width / 2)
+            errorLabel.frame = NSRect(
+                x: left + width - errorWidth + 4, y: y + (height - 16) / 2, width: errorWidth - 4, height: 16)
+        }
+        field.frame = NSRect(x: left, y: y, width: max(width - errorWidth, 0), height: height)
+    }
+
+    private func layoutSegments(width: CGFloat, height: CGFloat) {
+        guard !buttons.isEmpty else { return }
+        let widths = buttons.map { button -> CGFloat in
+            let font = button.isLast ? Self.lastFont : Self.font
+            return ceil(NSAttributedString(string: button.title, attributes: [.font: font]).size().width) + Self.segmentPadding
+        }
+        let plan = PathSegments.plan(
+            widths: widths, available: width - 8, separator: Self.separatorWidth, ellipsis: Self.ellipsisWidth)
+        collapsed = plan.hidden
+        var x: CGFloat = 4
+        separatorXs = []
+        var placedAny = false
+        func advance(_ width: CGFloat) {
+            if placedAny { separatorXs.append(x + Self.separatorWidth / 2); x += Self.separatorWidth }
+            placedAny = true
+        }
+        let buttonHeight: CGFloat = 22
+        let buttonY = ((height - buttonHeight) / 2).rounded()
+        for (index, button) in buttons.enumerated() {
+            if index == collapsed.lowerBound, !collapsed.isEmpty {
+                advance(Self.ellipsisWidth)
+                ellipsisButton.frame = NSRect(x: x, y: buttonY, width: Self.ellipsisWidth, height: buttonHeight)
+                x += Self.ellipsisWidth
+            }
+            if collapsed.contains(index) {
+                button.isHidden = true
+                continue
+            }
+            button.isHidden = false
+            advance(plan.widths[index])
+            button.frame = NSRect(x: x, y: buttonY, width: plan.widths[index], height: buttonHeight)
+            x += plan.widths[index]
+        }
+        ellipsisButton.isHidden = collapsed.isEmpty
+        pathArea.separatorXs = separatorXs
+        pathArea.needsDisplay = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        pathArea.needsDisplay = true
+    }
+
+    // MARK: - Window dragging
+
+    /// The bar sits in the title bar: a drag on free space moves the window, a click opens the field.
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        trackDragOrClick(event, in: window) { [unowned self] in beginEditing(text: currentPath) }
+    }
+}
+
+/// Runs `click` for a click without movement and starts a window drag otherwise.
+@MainActor
+func trackDragOrClick(_ event: NSEvent, in window: NSWindow, click: () -> Void) {
+    let start = event.locationInWindow
+    while let next = window.nextEvent(matching: [.leftMouseUp, .leftMouseDragged], until: .distantFuture, inMode: .eventTracking, dequeue: true) {
+        if next.type == .leftMouseUp {
+            click()
+            return
+        }
+        if hypot(next.locationInWindow.x - start.x, next.locationInWindow.y - start.y) > 3 {
+            window.performDrag(with: event)
+            return
+        }
+    }
+}
+
+/// The strip the segments sit in: draws the separators and a hover hint, and takes clicks on the
+/// free space between and after the segments.
+private final class PathArea: NSView {
+    var onClickInFreeArea: (() -> Void)?
+    var separatorXs: [CGFloat] = []
+    private var hovering = false { didSet { if hovering != oldValue { needsDisplay = true } } }
+    private var tracking: NSTrackingArea?
+
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        trackDragOrClick(event, in: window) { [weak self] in self?.onClickInFreeArea?() }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if hovering {
+            NSColor.quaternaryLabelColor.withAlphaComponent(0.5).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+        }
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.tertiaryLabelColor,
+        ]
+        let glyph = NSAttributedString(string: "›", attributes: attributes)
+        let size = glyph.size()
+        for x in separatorXs {
+            glyph.draw(at: NSPoint(x: x - size.width / 2, y: (bounds.height - size.height) / 2))
+        }
+    }
+}
+
+/// One path segment: plain text, a light background under the pointer.
+private final class SegmentButton: NSButton {
+    var isLast = false
+    private var hovering = false { didSet { if hovering != oldValue { needsDisplay = true } } }
+    private var tracking: NSTrackingArea?
+
+    init() {
+        super.init(frame: .zero)
+        isBordered = false
+        setButtonType(.momentaryChange)
+        lineBreakMode = .byTruncatingMiddle
+        (cell as? NSButtonCell)?.lineBreakMode = .byTruncatingMiddle
+        focusRingType = .none
+        alignment = .center
+        wantsLayer = true
+        layer?.cornerRadius = 5
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = !isLast }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        layer?.backgroundColor = hovering ? NSColor.quaternaryLabelColor.cgColor : nil
+    }
+
+    override func drawFocusRingMask() {}
+}

@@ -1,0 +1,174 @@
+import AppKit
+import XCTest
+@testable import FinderchenKit
+@testable import FinderchenUI
+
+@MainActor
+final class WindowManagerTests: XCTestCase {
+    func testNewWindowUsesCurrentFolder() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        let b = try scratch.folder("b")
+        let manager = WindowManager(services: try testServices(scratch), showsWindows: false)
+        let first = manager.newWindow(at: a)
+        first.waitForRows(of: a)
+        first.go(to: b)
+        first.waitForRows(of: b)
+        first.newBrowserWindow(nil)
+        XCTAssertEqual(manager.controllers.count, 2)
+        let second = manager.controllers[1]
+        XCTAssertTrue(second.model.requestedFolder.isSamePlace(as: b))
+        // New windows are offset, not stacked exactly.
+        XCTAssertNotEqual(first.window?.frame.origin, second.window?.frame.origin)
+    }
+
+    func testRestoreSkipsMissingFolders() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        let services = try testServices(scratch)
+        let missing = a.appendingPathComponent("gone/deeper", isDirectory: true)
+        services.windows.value = [
+            SavedWindow(folder: missing, frame: ""),
+            SavedWindow(folder: scratch.url, frame: ""),
+        ]
+        let manager = WindowManager(services: services, showsWindows: false)
+        manager.restore()
+        XCTAssertEqual(manager.controllers.count, 2)
+        // The missing folder becomes the nearest one that exists.
+        waitUntil { manager.controllers[0].model.folder.isSamePlace(as: a) && manager.controllers[0].model.state == .loaded }
+        manager.controllers[1].waitForRows(of: scratch.url)
+    }
+
+    func testRestoreWithoutSavedWindowsOpensHome() throws {
+        let scratch = try Scratch()
+        let services = try testServices(scratch)
+        let manager = WindowManager(services: services, showsWindows: false)
+        manager.restore()
+        XCTAssertEqual(manager.controllers.count, 1)
+        XCTAssertTrue(manager.controllers[0].model.requestedFolder.isSamePlace(as: services.home))
+    }
+
+    func testRestoredFramesKeepOrderAndSize() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        let b = try scratch.folder("b")
+        let services = try testServices(scratch)
+        let source = WindowManager(services: services, showsWindows: false)
+        let first = source.newWindow(at: a, frame: NSRect(x: 60, y: 80, width: 700, height: 420))
+        let second = source.newWindow(at: b, frame: NSRect(x: 100, y: 120, width: 800, height: 500))
+        first.waitForRows(of: a)
+        second.waitForRows(of: b)
+        source.saveState()
+        services.windows.flush()
+
+        let again = try testServices(scratch)
+        XCTAssertEqual(again.windows.value.map(\.folder.lastPathComponent), ["a", "b"])
+        let restored = WindowManager(services: again, showsWindows: false)
+        restored.restore()
+        XCTAssertEqual(restored.controllers.map { $0.model.requestedFolder.lastPathComponent }, ["a", "b"])
+        let screens = NSScreen.screens.map(\.visibleFrame)
+        if !screens.isEmpty {
+            let expected = WindowManager.fit(NSRect(x: 60, y: 80, width: 700, height: 420), onto: screens)
+            XCTAssertEqual(restored.controllers[0].window?.frame.size, expected.size)
+        }
+    }
+
+    func testFramesOutsideAllScreensMoveOntoOne() {
+        let screens = [NSRect(x: 0, y: 0, width: 1440, height: 900)]
+        let inside = NSRect(x: 100, y: 100, width: 800, height: 600)
+        XCTAssertEqual(WindowManager.fit(inside, onto: screens), inside)
+        let away = NSRect(x: 5000, y: 3000, width: 800, height: 600)
+        let moved = WindowManager.fit(away, onto: screens)
+        XCTAssertTrue(screens[0].contains(moved))
+        XCTAssertEqual(moved.size, away.size)
+        let huge = NSRect(x: 5000, y: 3000, width: 4000, height: 3000)
+        XCTAssertTrue(screens[0].contains(WindowManager.fit(huge, onto: screens)))
+        let edge = NSRect(x: 1430, y: 100, width: 800, height: 600)
+        XCTAssertTrue(screens[0].contains(WindowManager.fit(edge, onto: screens)))
+        XCTAssertEqual(WindowManager.fit(away, onto: []), away)
+    }
+
+    func testSavedWindowsSurviveQuitting() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        let b = try scratch.folder("b")
+        let services = try testServices(scratch)
+        let manager = WindowManager(services: services, showsWindows: false)
+        manager.newWindow(at: a).waitForRows(of: a)
+        manager.newWindow(at: b).waitForRows(of: b)
+        manager.prepareForQuit()
+        for controller in manager.controllers { controller.close() }
+        XCTAssertTrue(manager.controllers.isEmpty)
+        let again = try testServices(scratch)
+        XCTAssertEqual(again.windows.value.map(\.folder.lastPathComponent), ["a", "b"])
+    }
+
+    func testClosingWindowsByHandForgetsThem() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        let b = try scratch.folder("b")
+        let services = try testServices(scratch)
+        let manager = WindowManager(services: services, showsWindows: false)
+        manager.newWindow(at: a)
+        let second = manager.newWindow(at: b)
+        second.close()
+        services.windows.flush()
+        XCTAssertEqual(services.windows.value.map(\.folder.lastPathComponent), ["a"])
+    }
+
+    func testClosingReleasesEverything() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        try scratch.file("a/one.txt")
+        let services = try testServices(scratch)
+        let manager = WindowManager(services: services, showsWindows: false)
+        weak var weakController: BrowserWindowController?
+        weak var weakModel: FolderModel?
+        weak var weakList: FileListController?
+        weak var weakWindow: NSWindow?
+        autoreleasepool {
+            let controller = manager.newWindow(at: a)
+            controller.waitForRows(of: a)
+            controller.go(to: scratch.url)
+            controller.waitForRows(of: scratch.url)
+            controller.enterPath(nil)
+            weakController = controller
+            weakModel = controller.model
+            weakList = controller.list
+            weakWindow = controller.window
+            controller.close()
+        }
+        XCTAssertTrue(manager.controllers.isEmpty)
+        waitUntil { weakController == nil && weakModel == nil && weakList == nil && weakWindow == nil }
+    }
+
+    func testLeaveVolumeSendsWindowsHome() throws {
+        let scratch = try Scratch()
+        let volume = try scratch.folder("volume")
+        let inside = try scratch.folder("volume/deep")
+        let other = try scratch.folder("other")
+        let services = try testServices(scratch)
+        let manager = WindowManager(services: services, showsWindows: false)
+        let onVolume = manager.newWindow(at: inside)
+        let elsewhere = manager.newWindow(at: other)
+        onVolume.waitForRows(of: inside)
+        elsewhere.waitForRows(of: other)
+        let done = expectation(description: "left the volume")
+        Task { @MainActor in
+            await manager.leaveVolume(volume)
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 8)
+        XCTAssertTrue(onVolume.model.folder.isSamePlace(as: services.home))
+        XCTAssertFalse(volume.contains(onVolume.model.requestedFolder))
+        XCTAssertTrue(elsewhere.model.folder.isSamePlace(as: other))
+    }
+
+    func testVolumeContainment() {
+        let volume = URL(fileURLWithPath: "/Volumes/Backup", isDirectory: true)
+        XCTAssertTrue(volume.contains(URL(fileURLWithPath: "/Volumes/Backup")))
+        XCTAssertTrue(volume.contains(URL(fileURLWithPath: "/Volumes/Backup/x/y")))
+        XCTAssertFalse(volume.contains(URL(fileURLWithPath: "/Volumes/Backup 2/x")))
+        XCTAssertFalse(volume.contains(URL(fileURLWithPath: "/Volumes")))
+    }
+}

@@ -28,7 +28,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     /// Vertical scroll position in points, 0 at the top.
     var scrollY: Double {
-        get { Double(clipView.bounds.origin.y + scrollView.contentInsets.top) }
+        get { Double(clipView.bounds.origin.y + clipView.contentInsets.top) }
         set { scroll(toContentY: CGFloat(newValue)) }
     }
 
@@ -112,7 +112,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             column.headerCell = header
             return column
         }
-        table.addTableColumn(column(.name, Strings.columnName, width: 360, minWidth: 160))
+        table.addTableColumn(column(.name, Strings.columnName, width: 360, minWidth: 120))
         table.addTableColumn(column(.modified, Strings.columnModified, width: 130, minWidth: 90))
         table.addTableColumn(column(.size, Strings.columnSize, width: 90, minWidth: 60, right: true))
         table.addTableColumn(column(.kind, Strings.columnKind, width: 130, minWidth: 70))
@@ -168,10 +168,24 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         let barHeight = StatusBar.height
         statusBar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: barHeight)
         scrollView.frame = NSRect(x: 0, y: barHeight, width: bounds.width, height: max(bounds.height - barHeight, 0))
+        fitColumns(to: scrollView.contentSize.width)
         let labelHeight: CGFloat = 20
         let top = ListMetrics.headerHeight + 60
         messageLabel.frame = NSRect(
             x: 20, y: max(bounds.height - top - labelHeight, barHeight), width: max(bounds.width - 40, 0), height: labelHeight)
+    }
+
+    /// A narrow window must not push the right columns out of sight: they give way first, the
+    /// name last, each down to its minimum.
+    private func fitColumns(to width: CGFloat) {
+        let columns = table.tableColumns
+        var overflow = columns.reduce(0) { $0 + $1.width } - width
+        guard overflow > 0.5 else { return }
+        for column in columns.reversed() where overflow > 0 {
+            let cut = min(max(column.width - column.minWidth, 0), overflow)
+            column.width -= cut
+            overflow -= cut
+        }
     }
 
     // MARK: - Model
@@ -237,6 +251,13 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             forRowIndexes: IndexSet(integersIn: visible.location..<(visible.location + visible.length)),
             columnIndexes: [0])
         syncing = false
+    }
+
+    /// Selects these names (those that are shown) and scrolls to the first of them.
+    func showSelection(_ names: Set<String>) {
+        model.selection = names.intersection(items.map(\.name))
+        applyModelSelection()
+        refreshChrome()
     }
 
     /// Shows `model.selection` in the table, scrolling to it when that changes the selection.
@@ -326,7 +347,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     private func scroll(toContentY y: CGFloat) {
-        var origin = NSPoint(x: clipView.bounds.origin.x, y: y - scrollView.contentInsets.top)
+        var origin = NSPoint(x: clipView.bounds.origin.x, y: y - clipView.contentInsets.top)
         origin = clipView.constrainBoundsRect(NSRect(origin: origin, size: clipView.bounds.size)).origin
         clipView.scroll(to: origin)
         scrollView.reflectScrolledClipView(clipView)

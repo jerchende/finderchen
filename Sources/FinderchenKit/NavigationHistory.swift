@@ -41,14 +41,26 @@ public struct NavigationHistory {
         current = folder
     }
 
-    public mutating func back(leaving: Entry) -> Entry? {
+    /// Folders of the back and forward steps, nearest first.
+    public var backFolders: [URL] { backStack.reversed().map(\.folder) }
+    public var forwardFolders: [URL] { forwardStack.reversed().map(\.folder) }
+
+    /// The current folder was replaced by another one (it vanished): no step is added.
+    public mutating func replaceCurrent(with folder: URL) {
+        current = folder
+    }
+
+    /// `discarding` nearest steps are dropped first (entries that no longer exist).
+    public mutating func back(leaving: Entry, discarding: Int = 0) -> Entry? {
+        backStack.removeLast(min(max(discarding, 0), backStack.count))
         guard let target = backStack.popLast() else { return nil }
         Self.push(leaving, onto: &forwardStack)
         current = target.folder
         return target
     }
 
-    public mutating func forward(leaving: Entry) -> Entry? {
+    public mutating func forward(leaving: Entry, discarding: Int = 0) -> Entry? {
+        forwardStack.removeLast(min(max(discarding, 0), forwardStack.count))
         guard let target = forwardStack.popLast() else { return nil }
         Self.push(leaving, onto: &backStack)
         current = target.folder

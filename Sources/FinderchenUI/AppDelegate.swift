@@ -1,23 +1,46 @@
 import AppKit
 
+@MainActor
 public final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var window: NSWindow?
+    private var services: Services?
+    private var manager: WindowManager?
+
+    /// The app target creates the delegate outside the main actor.
+    public nonisolated override init() {
+        super.init()
+    }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = MainMenu.build()
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
-            backing: .buffered, defer: false)
-        window.title = Strings.windowTitle
-        window.isReleasedWhenClosed = false
-        window.center()
-        window.makeKeyAndOrderFront(nil)
-        self.window = window
+        let services = Services.make()
+        let manager = WindowManager(services: services)
+        self.services = services
+        self.manager = manager
+        manager.restore()
         NSApp.activate()
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
+    }
+
+    /// A click on the Dock icon with every window closed opens a new one.
+    public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { openHomeWindow() }
+        return true
+    }
+
+    public func applicationWillTerminate(_ notification: Notification) {
+        manager?.prepareForQuit()
+    }
+
+    /// ⌘N without a browser window in front.
+    @objc func newBrowserWindow(_ sender: Any?) {
+        openHomeWindow()
+    }
+
+    private func openHomeWindow() {
+        guard let services, let manager else { return }
+        manager.newWindow(at: services.home)
     }
 }
