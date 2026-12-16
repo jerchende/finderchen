@@ -3,8 +3,32 @@ import Foundation
 /// A byte key for names of printable ASCII and Latin-1 letters (accents count as their base letter). When two keys differ, their byte order equals the
 /// order of `localizedStandardCompare`; equal keys say nothing (case, leading zeros) and the
 /// caller must fall back to the system comparison. Verified against it in the tests.
+/// The keys assume the English/German letter order. The system order follows the user's language
+/// (Swedish, Turkish, Spanish, Czech, Danish ...), so the keys are only used when `enabled` is true:
+/// a one-time check of canary pairs against the system comparison per process.
 /// The system comparison is slow (about 0.5 µs) and does not scale across threads.
 enum NameKey {
+    /// Pairs whose order differs in languages that sort some letters separately.
+    private static let canaries: [(String, String)] = [
+        ("\u{E4}b", "zz"), ("\u{D6}l", "Oz"), ("\u{F1}a", "oa"), ("Ia", "ib"), ("ch", "hz"),
+        ("\u{E5}a", "zz"), ("\u{FC}a", "zz"), ("\u{E7}a", "da"), ("\u{E9}a", "fa"),
+        ("va", "wa"), ("wa", "xa"), ("ya", "za"), ("aa", "ab"), ("aa", "zz"), ("csa", "cz"),
+        ("la", "lz"), ("ll", "lz"), ("na", "nz"), ("a\u{308}b", "zz"), ("n\u{303}a", "oa"),
+    ]
+
+    /// True when the key order equals `compare` on all canary pairs and the keys decide them.
+    static func keysAgree(with compare: (String, String) -> ComparisonResult) -> Bool {
+        for (a, b) in canaries {
+            guard let x = make(a), let y = make(b), let byKey = NameKey.compare(x, y),
+                byKey == compare(a, b), compare(b, a) != byKey
+            else { return false }
+        }
+        return true
+    }
+
+    /// Evaluated once per process.
+    static let enabled: Bool = keysAgree { $0.localizedStandardCompare($1) }
+
     /// Punctuation in the order the system collation puts it, before digits and letters.
     private static let punctuation = Array(" _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$".utf8)
     private static let digitMark: UInt8 = 0x60

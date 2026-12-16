@@ -28,9 +28,9 @@ public struct SortOrder: Codable, Equatable, Sendable {
 
 /// Position of every item in the natural name order (items that are equal by name share a
 /// rank). Cheap byte keys decide most comparisons; the system comparison settles the rest.
-func nameRanks(_ items: [FileItem]) -> [Int32] {
+func nameRanks(_ items: [FileItem], useKeys: Bool = NameKey.enabled) -> [Int32] {
     let count = items.count
-    let keys = items.map { NameKey.make($0.displayName) }
+    let keys = items.map { useKeys ? NameKey.make($0.displayName) : nil }
 
     // Total order on indexes: localized, then the plain name. Equal names stay equal.
     func compare(_ a: Int32, _ b: Int32) -> ComparisonResult {
@@ -60,8 +60,12 @@ func nameRanks(_ items: [FileItem]) -> [Int32] {
 
 /// Thread-safe, deterministic. Folders (including symlinked folders) always come first.
 public func sorted(_ items: [FileItem], by order: SortOrder) -> [FileItem] {
+    sorted(items, by: order, useKeys: NameKey.enabled)
+}
+
+func sorted(_ items: [FileItem], by order: SortOrder, useKeys: Bool) -> [FileItem] {
     let ascending = order.ascending
-    let ranks = nameRanks(items)
+    let ranks = nameRanks(items, useKeys: useKeys)
     let kindNames: [String] = order.key == .kind ? items.map { FileKinds.name(for: $0) } : []
     let kindFolded: [String] = kindNames.map { $0.lowercased() }
 

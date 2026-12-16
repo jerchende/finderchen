@@ -208,4 +208,31 @@ final class NameKeyTests: XCTestCase {
         }
         XCTAssertGreaterThan(decided, 100_000)
     }
+
+    func testKeysAreEnabledOnlyWhereTheLanguageAgrees() {
+        // The tests run in a German or English locale.
+        XCTAssertTrue(NameKey.keysAgree { $0.localizedStandardCompare($1) })
+        // Behaves like Swedish: words starting with a dotted letter sort after z.
+        XCTAssertFalse(NameKey.keysAgree { a, b in
+            func rank(_ s: String) -> String {
+                s.hasPrefix("\u{E4}") ? "zzz" + s : s
+            }
+            return rank(a).localizedStandardCompare(rank(b))
+        })
+    }
+
+    func testDisabledKeysGiveSystemOrder() {
+        let names = ["\u{E4}b", "zz", "\u{D6}l", "Oz", "a10", "a2", "B", "b", "x.txt", "x1.txt"]
+        let items = names.enumerated().map { index, name in
+            FileItem(
+                name: name, displayName: name, kind: .file, isSymlink: false, isHidden: false,
+                size: 1, modified: Date(timeIntervalSince1970: 0), fileID: UInt64(index))
+        }
+        let result = sorted(items, by: .byName, useKeys: false)
+        let expected = names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        XCTAssertEqual(result.map(\.name), expected)
+        XCTAssertEqual(
+            sorted(items, by: SortOrder(key: .name, ascending: false), useKeys: false).map(\.name),
+            Array(expected.reversed()))
+    }
 }
