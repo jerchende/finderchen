@@ -36,11 +36,11 @@ public final class FolderModel {
     }
 
     public var showHidden: Bool = false {
-        didSet { if showHidden != oldValue { recompute() } }
+        didSet { if !isTransitioning && showHidden != oldValue { recompute() } }
     }
 
     public var sort: SortOrder {
-        didSet { if !isOpening && sort != oldValue { recompute() } }
+        didSet { if !isOpening && !isTransitioning && sort != oldValue { recompute() } }
     }
 
     /// File names. Changes made by the view are not reported.
@@ -99,6 +99,9 @@ public final class FolderModel {
     private var recomputeToken = 0
     private var dataVersion = 0
     private var isOpening = false
+    /// From `open` until the new rows, the loading state or an error take over, the old rows
+    /// stay untouched; filter, sort and hidden setting only apply to the new rows.
+    private var isTransitioning = false
 
     public convenience init(reader: @escaping Reader = { try DirectoryReader.read($0) }) {
         self.init(reader: reader, loadingDelay: 1, makeWatcher: { folder, onChange in
@@ -126,7 +129,6 @@ public final class FolderModel {
     /// The old rows stay until the new ones arrive (or loading takes longer than the delay).
     /// `sort` applies to the new rows only.
     public func open(_ target: URL, sort newSort: SortOrder? = nil) {
-        let before = snapshot()
         requestedFolder = target
         isOpening = true
         if let newSort { sort = newSort }
@@ -134,11 +136,10 @@ public final class FolderModel {
         isOpening = false
         recomputeToken += 1
         selection = []
-        refilter()
+        isTransitioning = true
         reloadQueued = false
         startWatching(target)
         startLoad(of: target)
-        report(since: before)
     }
 
     public func reload() {
@@ -239,13 +240,17 @@ public final class FolderModel {
         dataVersion += 1
         state = .loading
         selection = []
+        isTransitioning = false
         refilter()
+        if !filter.isEmpty { selectFirstMatch() }
         report(since: before)
     }
 
     private func commit(folder newFolder: URL, raw newRaw: [FileItem], prepared newPrepared: Prepared, state newState: State) {
         let before = snapshot()
         let replaced = !Self.samePlace(newFolder, folder)
+        let takesOver = replaced || isTransitioning
+        isTransitioning = false
         folder = newFolder
         raw = newRaw
         prepared = newPrepared
@@ -253,13 +258,14 @@ public final class FolderModel {
         state = newState
         if replaced { selection = [] }
         refilter()
-        if replaced && !filter.isEmpty { selectFirstMatch() }
+        if takesOver && !filter.isEmpty { selectFirstMatch() }
         report(since: before)
     }
 
     // MARK: - Filter, sort and hidden setting
 
     private func filterChanged() {
+        if isTransitioning { return }
         let before = snapshot()
         refilter()
         if !filter.isEmpty { selectFirstMatch() }

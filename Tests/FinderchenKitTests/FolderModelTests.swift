@@ -441,14 +441,65 @@ final class FolderModelTests: XCTestCase {
         XCTAssertEqual(model.selection, ["banana"])
     }
 
+    func testOpenLeavesTheOldRowsUntouchedUntilTheNewOnesArrive() {
+        let gate = DispatchSemaphore(value: 0)
+        let (model, probe) = makeModel { url in
+            if url.lastPathComponent == "b" { gate.wait() }
+            return [item("apple"), item("banana")]
+        }
+        model.open(a)
+        wait(probe) { model.totalCount == 2 }
+        model.filter = "app"
+        XCTAssertEqual(model.selection, ["apple"])
+        let changesBefore = probe.changes
+
+        model.open(b)
+        XCTAssertEqual(model.filter, "")
+        XCTAssertEqual(model.selection, [])
+        XCTAssertEqual(names(model), ["apple"])
+        XCTAssertEqual(model.folder, a)
+        XCTAssertEqual(probe.changes, changesBefore, "open reports nothing")
+
+        // Typed while opening: stored, applies to the new rows only.
+        model.filter = "ban"
+        model.showHidden = true
+        XCTAssertEqual(names(model), ["apple"])
+        XCTAssertEqual(model.selection, [])
+        XCTAssertEqual(probe.changes, changesBefore)
+
+        gate.signal()
+        wait(probe) { model.folder == self.b }
+        XCTAssertEqual(names(model), ["banana"])
+        XCTAssertEqual(model.selection, ["banana"])
+        XCTAssertEqual(model.totalCount, 2)
+        XCTAssertEqual(probe.changes, changesBefore + [.replaced])
+    }
+
+    func testOpeningTheShownFolderKeepsRowsUntilTheFreshOnesAreThere() {
+        let content = Content([item("one")])
+        let reader = ScriptedReader(content: content, reads: 2, test: self)
+        reader.gates[0].signal()
+        let (model, probe) = makeModel { try reader.read($0) }
+        model.open(a)
+        wait(probe) { self.names(model) == ["one"] }
+        let changesBefore = probe.changes
+
+        content.value = [item("one"), item("two")]
+        model.open(a)
+        wait(for: [reader.started(1)], timeout: 3)
+        XCTAssertEqual(names(model), ["one"])
+        XCTAssertEqual(probe.changes, changesBefore)
+        reader.gates[1].signal()
+        wait(probe) { self.names(model) == ["one", "two"] }
+        XCTAssertEqual(probe.changes.last, .updated)
+    }
+
     func testOpenClearsFilterAndSelection() {
         let content = Content([item("apple"), item("banana")])
         let (model, probe) = makeModel { _ in content.value }
         model.open(a)
         wait(probe) { model.totalCount == 2 }
         model.filter = "app"
-        XCTAssertEqual(model.selection, ["apple"])
-
         model.open(b)
         XCTAssertEqual(model.filter, "")
         XCTAssertEqual(model.selection, [])
