@@ -36,7 +36,10 @@ extension BrowserWindowController {
         list.showSelection([item.name])
         let session = RenameSession(list: list, item: item, operations: services.operations)
         session.report = renameReporter()
-        session.renamed = { [weak self] name in self?.showWhereRenamedItemWent(name) }
+        session.renamed = { [weak self, weak session] name in
+            if let old = session?.committed { self?.recentRenames[old.fileID] = (old.name, name) }
+            self?.showWhereRenamedItemWent(name)
+        }
         session.neighbor = { [weak self] item, next in self?.neighbor(of: item, next) }
         session.onEnd = { [weak self, weak session] in self?.renameEnded(session) }
         session.onDone = { [weak self, weak session] in
@@ -44,6 +47,7 @@ extension BrowserWindowController {
             self.allRenames.removeAll { $0 === session }
         }
         allRenames.append(session)
+        renameTracker?(session)
         renameSession = session
     }
 
@@ -82,6 +86,7 @@ extension BrowserWindowController {
         return { [weak self] text in
             if let self, !self.isClosed {
                 self.list.statusBar.showMessage(text)
+                self.keptMessage = text
             } else {
                 elsewhere?(text)
             }
@@ -102,35 +107,51 @@ extension BrowserWindowController {
     /// renamed waits for the answer and then acts on the item under its new name. If the rename fails, the action
     /// does not run and the failure is shown. An action on other rows runs at once.
     func afterRenames(of items: [FileItem], _ action: @escaping ([FileItem]) -> Void) {
+        func covers(_ session: RenameSession, _ item: FileItem) -> Bool {
+            if item.fileID == 0 || session.item.fileID == 0 { return item.name == session.item.name }
+            return item.fileID == session.item.fileID
+        }
         let sessions = allRenames.filter { session in
-            session.phase != .ended && items.contains { item in
-                item.fileID == session.item.fileID && (item.fileID != 0 || item.name == session.item.name)
-            }
+            session.phase != .ended && items.contains { covers(session, $0) }
         }
-        var names: [UInt64: String] = [:]
-        var waiting = sessions.count
+        let names = RenamedNames()
+        var waiting = 0
         for session in sessions {
-            session.whenAnswered { [weak self] name in
-                if let name { names[session.item.fileID] = name }
-                waiting -= 1
-                guard waiting == 0 else { return }
-                _ = self
-                action(items.map { item in
-                    guard let name = names[item.fileID], item.fileID != 0 else { return item }
-                    var renamed = item
-                    renamed.name = name
-                    renamed.displayName = name
-                    return renamed
-                })
+            if let name = session.settledName {
+                // The answer is in: the item has its new name.
+                names.byID[ObjectIdentifier(session)] = name
+            } else {
+                waiting += 1
             }
         }
-        renameSession?.commitAndDetach()
-        if sessions.isEmpty { action(items) }
-    }
-
-    /// A folder was renamed or moved: the field of a window that follows goes with it.
-    func renameFollows(from old: URL, to new: URL) {
-        for session in allRenames where session.phase != .ended { session.folderMoved(from: old, to: new) }
+        let remaining = Counter(waiting)
+        func fire() {
+            guard !remaining.fired else { return }
+            remaining.fired = true
+            action(items.map { item in
+                if let session = sessions.first(where: { covers($0, item) }),
+                    let name = names.byID[ObjectIdentifier(session)] {
+                    return item.renamed(to: name)
+                }
+                // Renamed a moment ago: the row the caller holds may still carry the old name.
+                if item.fileID != 0, let recent = recentRenames[item.fileID], recent.old == item.name {
+                    return item.renamed(to: recent.new)
+                }
+                return item
+            })
+        }
+        for session in sessions where session.settledName == nil {
+            let id = ObjectIdentifier(session)
+            // The blocks are emptied at every end and hold nothing but these two boxes.
+            session.whenAnswered { name in
+                if let name { names.byID[id] = name }
+                remaining.count -= 1
+                if remaining.count == 0 { fire() }
+            }
+        }
+        // A field that only waits for the list to settle goes on to the next row.
+        if renameSession?.phase != .settling { renameSession?.commitAndDetach() }
+        if remaining.count == 0 { fire() }
     }
 
     /// The list reported a change of the model.
@@ -155,5 +176,25 @@ extension BrowserWindowController {
             model.requestedFolder.isSamePlace(as: model.folder), let item = currentRow(of: items[0])
         else { return }
         beginRename(of: item, chain: nil)
+    }
+}
+
+/// State shared by the blocks of one `afterRenames` call.
+private final class RenamedNames {
+    var byID: [ObjectIdentifier: String] = [:]
+}
+
+private final class Counter {
+    var count: Int
+    var fired = false
+    init(_ count: Int) { self.count = count }
+}
+
+private extension FileItem {
+    func renamed(to name: String) -> FileItem {
+        var copy = self
+        copy.name = name
+        copy.displayName = name
+        return copy
     }
 }

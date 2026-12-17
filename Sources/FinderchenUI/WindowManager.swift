@@ -32,6 +32,17 @@ final class WindowManager {
 
     // MARK: - Operations
 
+    /// Every rename that is not final yet, also those whose window is gone.
+    private var unfinishedRenames: [RenameSession] = []
+
+    private func track(_ session: RenameSession) {
+        unfinishedRenames.append(session)
+        session.onFinal = { [weak self, weak session] in
+            guard let session else { return }
+            self?.unfinishedRenames.removeAll { $0 === session }
+        }
+    }
+
     /// Texts that no window could show, for tests; the app shows them in an alert.
     private(set) var lostMessages: [String] = []
 
@@ -61,6 +72,8 @@ final class WindowManager {
     /// A folder was renamed or moved in finderchen: its remembered order, its favourite and the windows on it
     /// follow. A store is written only when something in it changed.
     private func moved(from old: URL, to new: URL) {
+        // Commits on their way find their folder, whatever happened to their windows.
+        for session in unfinishedRenames { session.folderMoved(from: old, to: new) }
         var sorts = services.sorts.value
         sorts.move(from: old, to: new)
         if sorts != services.sorts.value { services.sorts.value = sorts }
@@ -81,6 +94,7 @@ final class WindowManager {
     ) -> BrowserWindowController {
         let controller = BrowserWindowController(folder: folder, select: select, services: services, sidebar: sidebar)
         if let sidebarWidth { controller.sidebarWidth = sidebarWidth }
+        controller.renameTracker = { [weak self] session in self?.track(session) }
         controller.onStateChange = { [weak self] _ in self?.saveState() }
         controller.onOpenInNewWindow = { [weak self] url in self?.newWindow(at: url) }
         controller.onSortChange = { [weak self] source, folder in

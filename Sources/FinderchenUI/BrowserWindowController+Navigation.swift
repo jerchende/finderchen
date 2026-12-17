@@ -22,8 +22,6 @@ extension BrowserWindowController {
     /// new place and keeps its selection and position, instead of jumping to the folder above. The history entry
     /// of the place follows, the older ones are left as they are.
     func follow(from old: URL, to new: URL) {
-        // Also a field whose window is somewhere else: its commit goes to the new place.
-        renameFollows(from: old, to: new)
         guard old.contains(model.requestedFolder) else { return }
         let target = Self.relocated(model.requestedFolder, from: old, to: new)
         let settled = model.requestedFolder.isSamePlace(as: model.folder)
@@ -47,8 +45,15 @@ extension BrowserWindowController {
             isStepping = false
         }
         closePathField()
-        // The old message goes before the commit, which may report: that stays.
-        list.statusBar.clearMessage()
+        // The old message goes before the commit, which may report: that stays. What a rename reported while the
+        // focus left the field, just before this, stays through this one change of folder.
+        if let kept = keptMessage, list.statusBar.messageText == kept {
+            keptMessage = nil
+        } else {
+            keptMessage = nil
+            list.statusBar.clearMessage()
+        }
+        recentRenames = [:]
         // A change of folder commits what is typed; the rename runs to its end in the old folder. A window that
         // only follows its renamed folder keeps the field.
         if !keepingField { renameSession?.commitAndDetach() }

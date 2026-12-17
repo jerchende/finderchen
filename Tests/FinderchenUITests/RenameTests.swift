@@ -919,6 +919,138 @@ extension RenameTests {
     }
 }
 
+/// Fix round 2.
+extension RenameTests {
+    /// Holds the first job only; the others run.
+    private final class HoldFirst: @unchecked Sendable {
+        private let semaphore = DispatchSemaphore(value: 0)
+        private let lock = NSLock()
+        private var taken = false
+        func wait() {
+            lock.lock()
+            let mine = !taken
+            taken = true
+            lock.unlock()
+            if mine { semaphore.wait() }
+        }
+        func release() { semaphore.signal() }
+    }
+
+    func testACommitBehindARenameOfItsFolderFindsItAfterItsWindowIsClosed() throws {
+        let scratch = try Scratch()
+        let sub = try scratch.folder("a/sub")
+        try scratch.file("a/sub/f.txt", size: 3)
+        let services = try testServices(scratch)
+        let manager = WindowManager(services: services, showsWindows: false)
+        let window = manager.newWindow(at: sub)
+        window.waitForRows(of: sub)
+        let hold = HoldFirst()
+        services.operations.hooks.beforeRun = { _ in hold.wait() }
+        addTeardownBlock { hold.release() }
+        let renamed = scratch.url.appendingPathComponent("a/renamed", isDirectory: true)
+        let folderRename = Task { @MainActor in await services.operations.rename(sub, to: "renamed") }
+        let session = try startRename("f.txt", in: window)
+        type("g.txt", in: session)
+        enter(session)
+        XCTAssertEqual(session.phase, .waiting)
+        window.window?.close()
+        hold.release()
+        waitUntil { FileManager.default.fileExists(atPath: renamed.appendingPathComponent("g.txt").path) }
+        _ = folderRename
+        XCTAssertEqual(manager.lostMessages, [])
+    }
+
+    func testACommitFindsItsFolderRenamedTwiceWhileItWaits() throws {
+        let scratch = try Scratch()
+        let sub = try scratch.folder("a/sub")
+        try scratch.file("a/sub/f.txt", size: 3)
+        let services = try testServices(scratch)
+        let manager = WindowManager(services: services, showsWindows: false)
+        let window = manager.newWindow(at: sub)
+        window.waitForRows(of: sub)
+        let hold = HoldFirst()
+        services.operations.hooks.beforeRun = { _ in hold.wait() }
+        addTeardownBlock { hold.release() }
+        let one = scratch.url.appendingPathComponent("a/one", isDirectory: true)
+        let two = scratch.url.appendingPathComponent("a/two", isDirectory: true)
+        let first = Task { @MainActor in await services.operations.rename(sub, to: "one") }
+        let session = try startRename("f.txt", in: window)
+        type("g.txt", in: session)
+        enter(session)
+        let second = Task { @MainActor in await services.operations.rename(one, to: "two") }
+        hold.release()
+        waitUntil { FileManager.default.fileExists(atPath: two.appendingPathComponent("g.txt").path) }
+        _ = (first, second)
+        XCTAssertEqual(manager.lostMessages, [])
+        XCTAssertNil(window.list.statusBar.messageText)
+    }
+
+    private func leavingWithAnInvalidName(_ leave: (Setup) throws -> Void) throws {
+        let s = try setup(files: ["a.txt"], folders: ["sub"])
+        let session = try startRename("a.txt", in: s.window)
+        type("a:b", in: session)
+        s.window.window?.makeFirstResponder(s.window.list.table)
+        try leave(s)
+        waitUntil { s.window.model.folder.lastPathComponent == "sub" }
+        XCTAssertEqual(s.window.list.statusBar.messageText, Strings.message(for: .colon, typed: "a:b"))
+    }
+
+    func testAMessageOfACommitSurvivesGoingToAnotherFolder() throws {
+        try leavingWithAnInvalidName { s in s.window.go(to: s.url("sub")) }
+    }
+
+    func testAMessageOfACommitSurvivesADoubleClickOnAFolder() throws {
+        try leavingWithAnInvalidName { s in
+            s.window.open([try XCTUnwrap(s.window.list.items.first { $0.name == "sub" })], newWindow: false)
+        }
+    }
+
+    func testAMessageOfACommitSurvivesOpeningAFolderFromTheContextMenu() throws {
+        try leavingWithAnInvalidName { s in
+            s.window.list.showSelection(["sub"])
+            let menu = s.window.list.contextMenu(forRow: 0)
+            menu.fire(at: try XCTUnwrap(menu.items.firstIndex { $0.title == "Öffnen" }))
+        }
+    }
+
+    func testAnActionWhileTabSettlesRunsAtOnceOnTheNewNameAndNothingIsLeftBehind() throws {
+        let log = OpenerLog()
+        let scratch = try Scratch()
+        let folder = try scratch.folder("a")
+        try scratch.file("a/a1.txt", size: 3)
+        try scratch.file("a/a2.txt", size: 3)
+        let services = try testServices(scratch, opened: log)
+        let manager = WindowManager(services: services, showsWindows: false)
+        let window = manager.newWindow(at: folder)
+        window.waitForRows(of: folder)
+        let panel = FakePanel()
+        window.preview.panel = panel
+        window.bringToFront = {}
+        let stale = try XCTUnwrap(window.list.items.first { $0.name == "a1.txt" })
+        weak var weakSession: RenameSession?
+        var openedWhileSettling: [URL] = []
+        var previewed: [String] = []
+        try autoreleasepool {
+            let session = try startRename("a1.txt", in: window)
+            weakSession = session
+            session.didSettle = {
+                window.open([stale], newWindow: false)
+                openedWhileSettling = log.urls
+                window.contextActions().preview(folder, [stale])
+                previewed = window.preview.previewItemURLs.map(\.lastPathComponent)
+            }
+            type("x.txt", in: session)
+            tab(session)
+            waitUntil { window.renameSession?.item.name == "a2.txt" }
+            escape(try XCTUnwrap(window.renameSession))
+        }
+        XCTAssertEqual(openedWhileSettling, [folder.appendingPathComponent("x.txt")])
+        XCTAssertEqual(previewed, ["x.txt"])
+        waitUntil { weakSession == nil }
+        XCTAssertNil(weakSession)
+    }
+}
+
 extension NSMenu {
     static func flattened(_ menu: NSMenu) -> [NSMenuItem] {
         menu.items.flatMap { [$0] + ($0.submenu.map(flattened) ?? []) }

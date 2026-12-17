@@ -36,6 +36,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     var renameSession: RenameSession?
     /// Every rename that is not finished, also those whose field is gone.
     var allRenames: [RenameSession] = []
+    /// What was renamed since the last change of folder: old name and new name by file identity.
+    var recentRenames: [UInt64: (old: String, new: String)] = [:]
+    /// The window manager keeps every session until its answer is final.
+    var renameTracker: ((RenameSession) -> Void)?
+    /// What a session reported while leaving; the next change of folder leaves it on the status bar.
+    var keptMessage: String?
     /// The rows Tab goes through, as they were when the first field opened.
     var renameChain: [RenameStop]?
 

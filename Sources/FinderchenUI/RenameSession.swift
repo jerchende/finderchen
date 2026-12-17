@@ -43,6 +43,12 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
     var onEnd: (() -> Void)?
     /// Nothing is left to do: the field is gone and the answer is in.
     var onDone: (() -> Void)?
+    /// Same, for the window manager, which keeps every unfinished session whatever happens to its window.
+    var onFinal: (() -> Void)?
+    /// The new name while the answer is in and the field waits for the list to settle.
+    var settledName: String? { phase == .settling ? settled?.name : nil }
+    /// Test seam: runs when the answer is in and the field waits for the list to settle.
+    var didSettle: (() -> Void)?
     /// The window follows the renamed folder of the field: the next change of rows is that, not a change of folder.
     var followsFolder = false
     /// The item as it was when the commit started; the chain finds its stop by it.
@@ -181,7 +187,11 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
                 MainActor.assumeIsolated {
                     self.verifying = false
                     guard self.phase == .editing else { return }
-                    if present {
+                    if let back = self.locate() {
+                        // The row came back while the folder was looked at: the field stays.
+                        self.item = back.item
+                        self.place()
+                    } else if present {
                         // Like a click elsewhere: what was typed is renamed.
                         self.commitAndDetach()
                     } else {
@@ -275,19 +285,20 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
             setEditable(false)
         }
         if detaching { detach(restoringFocus: restoringFocus) }
-        send(item, to: name, from: folder, following: following, retried: false)
+        send(item, to: name, from: folder, following: following)
         return true
     }
 
-    private func send(_ item: FileItem, to name: String, from startFolder: URL, following: FileItem?, retried: Bool) {
+    private func send(_ item: FileItem, to name: String, from startFolder: URL, following: FileItem?) {
         let source = startFolder.appendingPathComponent(item.name, isDirectory: item.kind != .file)
         let operations = operations
         // The task keeps the session alive until the answer, also when the field is gone.
         Task { @MainActor in
             let result = await operations.rename(source, to: name)
-            if case let .failure(failure) = result, failure.reason == .gone, !retried, !self.folder.isSamePlace(as: startFolder) {
-                // The folder was renamed while the commit was on its way: the same, in the new place.
-                self.send(item, to: name, from: self.folder, following: following, retried: true)
+            if case let .failure(failure) = result, failure.reason == .gone, !self.folder.isSamePlace(as: startFolder) {
+                // The folder was renamed while the commit was on its way: the same, in the new place. Again as
+                // often as the folder changed since the last try; that ends by itself.
+                self.send(item, to: name, from: self.folder, following: following)
                 return
             }
             self.answered(result, name: name, renamedItem: item, following: following)
@@ -308,6 +319,7 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
             if let following {
                 settled = (name, renamedItem.fileID, following)
                 phase = .settling
+                didSettle?()
                 DispatchQueue.main.asyncAfter(deadline: .now() + settleLimit) { [weak self] in
                     MainActor.assumeIsolated {
                         if self?.phase == .settling { self?.completeAdvance() }
@@ -344,11 +356,16 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
         finish(.renamed(to: settled.name))
     }
 
+    /// The answer is final: nothing is stored that could still be called.
     private func ended() {
         phase = .ended
+        answerBlocks.removeAll()
         let done = onDone
+        let final = onFinal
         onDone = nil
+        onFinal = nil
         done?()
+        final?()
     }
 
     // MARK: - Field
@@ -412,19 +429,13 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
 
     private func finish(_ ending: Ending, restoringFocus: Bool = true) {
         self.ending = ending
-        if case .cancelled = ending { answerBlocks.removeAll() }
-        if case .gone = ending { answerBlocks.removeAll() }
         phase = .ended
-        guard attached else {
-            ended()
-            return
+        if attached {
+            attached = false
+            removeField(restoringFocus: restoringFocus)
+            onEnd?()
         }
-        attached = false
-        removeField(restoringFocus: restoringFocus)
-        onEnd?()
-        let done = onDone
-        onDone = nil
-        done?()
+        ended()
     }
 
     // MARK: - NSTextFieldDelegate
