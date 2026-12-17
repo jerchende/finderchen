@@ -252,14 +252,15 @@ extension BrowserWindowController {
         let receptions = services.receptions
         // However the hand-off ended (placed, refused, an eject mark, a failure, a question answered while
         // quitting): what has arrived and was not given up by the user stays, in a visible folder of the target.
-        let finish = { [self] (given: OperationDialogs.GivenUp, extra: String?) in
-            let target = folder.target
+        // `end` is the message of the end (with `note`); what is said here is added to it.
+        let finish = { [self] (given: OperationDialogs.GivenUp, outcome: OperationOutcome?, end: String?) in
+            let placed = Set(outcome?.placedSources.map(\.path) ?? [])
+            let letGo = given.all ? Set(used.map(\.path)) : given.paths(of: outcome?.skippedByConflict ?? [])
+            // What was placed has left our folder; only the rest is to be kept, or named when our folder is gone.
+            let candidates = used.filter { !placed.contains($0.path) }
             reception.work.async {
-                let kept = folder.keep(used.map(\.lastPathComponent), letGo: { name in
-                    given.lets(folder.url.appendingPathComponent(name)) { taken in
-                        var info = stat()
-                        return lstat(target.path + "/" + taken, &info) == 0
-                    }
+                let kept = folder.keep(candidates.map(\.lastPathComponent), letGo: { name in
+                    letGo.contains(folder.url.appendingPathComponent(name).path)
                 }, as: Strings.receivedFolder)
                 // Does nothing once kept, or once our folder could not be given a name (it stays then).
                 let left = folder.remove()
@@ -268,27 +269,39 @@ extension BrowserWindowController {
                         if let entry = reception.entry { receptions.ended(entry) }
                         reception.entry = nil
                         var parts: [String] = []
+                        var gone = left
                         switch kept {
-                        case let .kept(place, names): parts.append(Strings.keptReceived(names, in: place.lastPathComponent))
-                        case let .failed(names) where !names.isEmpty: parts.append(Strings.notDelivered(names.map(FileNames.shown)))
-                        default: break
+                        case let .kept(place, names, removed):
+                            parts.append(Strings.keptReceived(names, in: place.lastPathComponent))
+                            gone += removed
+                        case let .failed(names, removed):
+                            if !names.isEmpty { parts.append(Strings.notDelivered(names.map(FileNames.shown))) }
+                            gone += removed
+                        case .nothingLeft:
+                            break
                         }
+                        // Let go by the user's "Überspringen": said, never as if it stayed where it was.
+                        let skipped = candidates.filter { !given.all && letGo.contains($0.path) }
+                        if !skipped.isEmpty { parts.append(Strings.skippedReceived(skipped.map(\.lastPathComponent))) }
                         // Written after the end without a word: named before it went.
-                        let unseen = left.filter { !named.contains($0) && !reception.namedLate.contains($0) }
+                        let unseen = gone.filter { !named.contains($0) && !reception.namedLate.contains($0) }
                             .map(FileNames.shown)
                         if !unseen.isEmpty { parts.append(Strings.notDelivered(unseen.sorted())) }
-                        // A message here replaces the one of the end, so that one's note comes along.
-                        if !parts.isEmpty { parts.insert(contentsOf: [extra].compactMap { $0 }, at: 0) }
-                        if !parts.isEmpty { self.showEnd(status: parts.joined(separator: " ")) }
+                        // The message of the end stays; this is added to it.
+                        if !parts.isEmpty { self.showEnd(status: ([end].compactMap { $0 } + parts).joined(separator: " ")) }
                     }
                 }
             }
         }
-        guard !used.isEmpty, transfer(used, kind: .receive, into: folder.target, note: note, ended: { finish($0, note) })
+        guard !used.isEmpty,
+            transfer(used, kind: .receive, into: folder.target, note: note, ended: { outcome, given in
+                let status = JobEnd(.transfer(.receive), requested: used, outcome: outcome).status
+                finish(given, outcome, [status, note].compactMap { $0 }.joined(separator: " ").nilIfEmpty)
+            })
         else {
             // The hand-off was refused: what arrived is kept like any other that did not get placed.
             if let note { showEnd(status: note) }
-            finish(OperationDialogs.GivenUp(), note)
+            finish(OperationDialogs.GivenUp(), nil, note)
             return
         }
     }
@@ -297,4 +310,8 @@ extension BrowserWindowController {
     func showEnd(status: String) {
         if isClosed { showElsewhere?(status) } else { list.statusBar.showMessage(status) }
     }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

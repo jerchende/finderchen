@@ -425,6 +425,15 @@ extension Strings {
         return parts.joined(separator: " ")
     }
 
+    /// Received files the user skipped because their name is taken; they went with our folder.
+    static func skippedReceived(_ names: [String]) -> String {
+        if names.count == 1 { return "\(given(FileNames.shown(names[0]))) wurde übersprungen." }
+        let shown = names.prefix(3).map { given(FileNames.shown($0)) }
+        let rest = names.count - shown.count
+        let list = rest > 0 ? shown.joined(separator: ", ") + " und \(rest) weitere" : joined(shown)
+        return "Übersprungen: \(list)."
+    }
+
     /// The visible folder in the target that keeps files that have arrived but could not be placed.
     static let receivedFolder = "Empfangene Dateien"
 

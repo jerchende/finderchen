@@ -192,6 +192,103 @@ final class ReceivedFilesTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: s.url("ziel/x.txt"), encoding: .utf8).count, 1, "the old one stays")
     }
 
+    /// Answers the open question about `name` (a taken name or a failure) the way the user would.
+    private func answer(_ s: Setup, about name: String, _ choice: DialogChoice, forAll: Bool = false) {
+        waitUntil { s.dialogs.open.count == 1 }
+        XCTAssertTrue(s.dialogs.open.first?.content.title.contains(name) == true, "\(String(describing: s.dialogs.open.first?.content.title))")
+        s.dialogs.open.first?.press(choice, forAll: forAll)
+        waitUntil { s.dialogs.open.allSatisfy { !$0.content.title.contains(name) } || s.dialogs.open.isEmpty }
+    }
+
+    /// The probe of the review: "Beide behalten" for x.txt, whose move then fails, and "Überspringen" for all for
+    /// a.txt (b.txt follows it): x.txt is kept, a.txt and b.txt go, and the message says so.
+    func testSkipForAllLetsGoOnlyWhatItSkippedNotAFileKeptBothThatFailed() throws {
+        let s = try setup()
+        try Data("alt".utf8).write(to: s.url("ziel/a.txt"))
+        try Data("alt".utf8).write(to: s.url("ziel/b.txt"))
+        lockBeforeTheHandOff(s, "x.txt")
+        XCTAssertTrue(s.window.receive([FakePromise([.file("x.txt"), .file("a.txt"), .file("b.txt")])], into: s.url("ziel")))
+        answer(s, about: "x.txt", .keepBoth)
+        answer(s, about: "a.txt", .skip, forAll: true)
+        answer(s, about: "x.txt", .skip)  // the failure of the move: gives up nothing
+        done(s)
+        XCTAssertEqual(s.names("ziel"), ["Empfangene Dateien", "a.txt", "b.txt", "x.txt"])
+        XCTAssertEqual(s.names("ziel/Empfangene Dateien"), ["x.txt"])
+        XCTAssertEqual(try String(contentsOf: s.url("ziel/a.txt"), encoding: .utf8), "alt")
+        XCTAssertEqual(try String(contentsOf: s.url("ziel/b.txt"), encoding: .utf8), "alt")
+        waitUntil { s.message?.contains("„x.txt“ liegt in „Empfangene Dateien“.") == true }
+        XCTAssertTrue(s.message?.contains("Übersprungen: „a.txt“ und „b.txt“.") == true, "\(String(describing: s.message))")
+        XCTAssertFalse(s.message?.contains("geblieben") == true, "\(String(describing: s.message))")
+    }
+
+    /// A merged folder whose inner item failed is not given up, also when "Überspringen" for all was given for a
+    /// file before.
+    func testAMergedFolderWithAnInnerFailureIsKept() throws {
+        let s = try setup()
+        try Data("alt".utf8).write(to: s.url("ziel/a.txt"))
+        try s.scratch.file("ziel/d/alt.txt", size: 1)
+        lockBeforeTheHandOff(s, "d/y.txt")
+        let promise = FakePromise([.file("a.txt"), .folder("d", files: ["y.txt"])])
+        XCTAssertTrue(s.window.receive([promise], into: s.url("ziel")))
+        answer(s, about: "a.txt", .skip, forAll: true)
+        answer(s, about: "d", .merge)
+        answer(s, about: "y.txt", .skip)  // the failure inside: gives up nothing
+        done(s)
+        XCTAssertEqual(s.names("ziel"), ["Empfangene Dateien", "a.txt", "d", "x.txt"])
+        XCTAssertEqual(s.names("ziel/Empfangene Dateien"), ["d"])
+        XCTAssertEqual(s.names("ziel/Empfangene Dateien/d"), ["y.txt"])
+        XCTAssertEqual(s.names("ziel/d"), ["alt.txt"])
+    }
+
+    /// What lands in our folder unreported during the hand-off goes when the rest is kept, and is named.
+    func testAnUnreportedFileRemovedWhileKeepingIsNamed() throws {
+        let s = try setup()
+        let target = s.url("ziel")
+        // Before the hand-off looks: the eject mark ends it before it runs.
+        s.center.hooks.beforePrepare = { _ in
+            guard let ours = (try? FileManager.default.contentsOfDirectory(atPath: target.path))?.first(where: PartialNames.matches)
+            else { return }
+            try? Data("geist".utf8).write(to: target.appendingPathComponent("\(ours)/geist.txt"))
+        }
+        let gate = Gate()
+        defer { gate.open() }
+        XCTAssertTrue(s.window.receive([FakePromise([.file("shot.png")], gate: gate)], into: target))
+        s.center.markEjecting(target, device: nil, name: "USB")
+        gate.open()
+        done(s)
+        s.center.unmarkEjecting(target)
+        XCTAssertEqual(s.names("ziel/Empfangene Dateien"), ["shot.png"])
+        waitUntil { s.message?.contains("„geist.txt“ ist nicht angekommen.") == true }
+    }
+
+    /// The message of the end stays, and the sentence about "Empfangene Dateien" is added to it.
+    func testTheEndMessageStaysAndTheKeptFileIsAdded() throws {
+        let s = try setup()
+        lockBeforeTheHandOff(s, "b.jpg")
+        XCTAssertTrue(s.window.receive([FakePromise([.file("a.jpg"), .file("b.jpg")])], into: s.url("ziel")))
+        answer(s, about: "b.jpg", .skip)
+        done(s)
+        XCTAssertEqual(s.names("ziel"), ["Empfangene Dateien", "a.jpg", "x.txt"])
+        waitUntil { s.message == "„a.jpg“ abgelegt. „b.jpg“ liegt in „Empfangene Dateien“." }
+    }
+
+    /// Our folder is gone when the hand-off ends: only what was not placed is named.
+    func testWhenOurFolderIsGoneOnlyWhatWasNotPlacedIsNamed() throws {
+        let s = try setup()
+        lockBeforeTheHandOff(s, "b.jpg")
+        XCTAssertTrue(s.window.receive([FakePromise([.file("a.jpg"), .file("b.jpg")])], into: s.url("ziel")))
+        waitUntil { s.dialogs.open.count == 1 }
+        let ours = try XCTUnwrap(s.ours)
+        try FileManager.default.moveItem(at: ours, to: s.url("weg"))
+        answer(s, about: "b.jpg", .skip)
+        waitUntil { s.services.receptions.count == 0 && s.services.isSettled }
+        XCTAssertEqual(s.names("ziel"), ["a.jpg", "x.txt"])
+        XCTAssertEqual(s.names("weg"), ["b.jpg"])
+        waitUntil { s.message?.contains("„b.jpg“ ist nicht angekommen.") == true }
+        XCTAssertFalse(s.message?.contains("„a.jpg“ ist nicht") == true, "\(String(describing: s.message))")
+        XCTAssertFalse(s.message?.contains("Nicht angekommen") == true, "\(String(describing: s.message))")
+    }
+
     // MARK: - Every end
 
     private enum Fate: String { case placed, kept, gone }

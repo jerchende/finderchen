@@ -88,7 +88,10 @@ extension Transfer {
     /// After the final rename: root flags, then the undo step from what lies there now (ExFAT changes inode
     /// numbers while writing). A move across volumes waits for the sync before its originals go.
     func finish(_ ready: Ready, at final: ItemPath, item: PlannedItem, isTop: Bool, group: Int) throws {
-        if isTop { outcome.placed.append(final.url) }
+        if isTop {
+            outcome.placed.append(final.url)
+            outcome.placedSources.append(item.source.url)
+        }
         defer { countItem() }
         guard case .copy(let staged, _) = ready else {
             rememberOwn(final, identity: Identity(path: final.path))

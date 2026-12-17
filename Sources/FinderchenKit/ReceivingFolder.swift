@@ -78,12 +78,13 @@ public final class ReceivingFolder: @unchecked Sendable {
     public enum Keeping: Equatable, Sendable {
         /// Nothing that is to be kept lies in our folder: it can go.
         case nothingLeft
-        /// Our folder lies visibly in the target now, as `folder`, holding `names`.
-        case kept(folder: URL, names: [String])
+        /// Our folder lies visibly in the target now, as `folder`, holding `names`. `removed` is what lay in it
+        /// besides and went, so that it can be named.
+        case kept(folder: URL, names: [String], removed: [String])
         /// It could not be given a name; it stays where it is, untouched by `remove`, for the clean-up at the next
         /// start. `names` are the files that were to be kept; when our folder could not be found, all of
-        /// `candidates` that the user did not let go.
-        case failed(names: [String])
+        /// `candidates` that are not let go. `removed` as above.
+        case failed(names: [String], removed: [String])
     }
 
     /// Runs right before each try of a name; tests take the name in that moment.
@@ -101,42 +102,46 @@ public final class ReceivingFolder: @unchecked Sendable {
         guard !removed else { return .nothingLeft }
         let wanted = Set(candidates.filter { !letGo($0) })
         guard let identity, Identity(path: url.path) == identity, let present = OwnTree.names(in: url.path) else {
-            return fail(wanted.sorted())
+            return fail(wanted.sorted(), removed: [])
         }
         let kept = present.filter(wanted.contains).sorted()
         guard !kept.isEmpty else { return .nothingLeft }
+        var removedNames: [String] = []
         for other in present where !wanted.contains(other) {
             let path = url.path + "/" + other
-            if let found = Identity(path: path) { OwnTree.remove(path, created: found) }
+            if let found = Identity(path: path) {
+                OwnTree.remove(path, created: found)
+                removedNames.append(other)
+            }
         }
         for number in 1...1000 {
             let candidate = number == 1 ? name : "\(name) \(number)"
             let destination = target.path + "/" + candidate
             beforeRename?(candidate)
-            guard Identity(path: url.path) == identity else { return fail(kept) }
+            guard Identity(path: url.path) == identity else { return fail(kept, removed: removedNames) }
             do {
                 try FileMover.move(path: url.path, to: destination)
             } catch let failure as FileFailure where failure.reason == .taken {
                 continue
             } catch {
-                return fail(kept)
+                return fail(kept, removed: removedNames)
             }
             // Something put in its place in the very moment went there: back to where it was.
             guard Identity(path: destination) == identity else {
                 try? FileMover.move(path: destination, to: url.path)
-                return fail(kept)
+                return fail(kept, removed: removedNames)
             }
             removed = true
             partials.release(self.name)
-            return .kept(folder: URL(fileURLWithPath: destination, isDirectory: true), names: kept)
+            return .kept(folder: URL(fileURLWithPath: destination, isDirectory: true), names: kept, removed: removedNames)
         }
-        return fail(kept)
+        return fail(kept, removed: removedNames)
     }
 
     /// Our folder stays as it is; the partial name stays in use, so that only the next start cleans it. Under `lock`.
-    private func fail(_ names: [String]) -> Keeping {
+    private func fail(_ names: [String], removed removedNames: [String]) -> Keeping {
         removed = true
-        return .failed(names: names)
+        return .failed(names: names, removed: removedNames)
     }
 
     /// Removes our folder with everything still in it, without following links, while it is still the folder that

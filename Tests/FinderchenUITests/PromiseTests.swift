@@ -23,6 +23,8 @@ final class FakePromise: PromisedFile, @unchecked Sendable {
         case unreported(String)
         /// Waits until the gate opens.
         case pause(Gate)
+        /// Writes a folder holding `files` and reports the folder.
+        case folder(String, files: [String])
     }
 
     let deliveries: [Delivery]
@@ -42,6 +44,7 @@ final class FakePromise: PromisedFile, @unchecked Sendable {
             switch delivery {
             case let .file(name, _), let .failure(name, _, _), let .link(name, _), let .throughLink(name, _): name
             case let .report(url): url.lastPathComponent
+            case let .folder(name, _): name
             case .unreported, .pause: nil
             }
         }
@@ -88,6 +91,11 @@ final class FakePromise: PromisedFile, @unchecked Sendable {
                     try? Data("neu".utf8).write(to: folder.appendingPathComponent(name))
                 case let .pause(gate):
                     gate.wait()
+                case let .folder(name, files):
+                    let url = folder.appendingPathComponent(name, isDirectory: true)
+                    try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+                    for file in files { try? Data("neu".utf8).write(to: url.appendingPathComponent(file)) }
+                    reader(url, nil)
                 }
             }
         }

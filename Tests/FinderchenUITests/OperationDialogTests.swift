@@ -198,6 +198,55 @@ final class OperationDialogTests: XCTestCase {
         XCTAssertTrue(presenter.shown.allSatisfy(\.isClosed))
     }
 
+    /// Only the user's "Überspringen" gives up: the item asked about, and with "for all" what the transfer
+    /// skipped by it later, in that pair only.
+    func testOnlyTheUsersSkipGivesUpAndForAllHoldsForItsPair() {
+        let presenter = RecordingPresenter()
+        let queue = DialogQueue(presenter: presenter)
+        let target = window()
+        let dialogs = OperationDialogs(window: { target }, kind: .transfer(.receive), queue: queue)
+        let answers = Answers()
+        DispatchQueue.global().async {
+            let conflict = dialogs.resolve(OperationDialogTests.conflictOffMain())
+            answers.add("\(String(describing: conflict?.choice))")
+        }
+        waitUntil { presenter.open.count == 1 }
+        presenter.open[0].press(.skip, forAll: true)
+        waitUntil { answers.all.count == 1 }
+        let skips = [
+            ConflictSkip(source: URL(fileURLWithPath: "/demo/a.txt"), pair: .files, byEarlierAnswer: false),
+            ConflictSkip(source: URL(fileURLWithPath: "/demo/b.txt"), pair: .files, byEarlierAnswer: true),
+            ConflictSkip(source: URL(fileURLWithPath: "/demo/d"), pair: .folders, byEarlierAnswer: true),
+            ConflictSkip(source: URL(fileURLWithPath: "/demo/c.txt"), pair: .files, byEarlierAnswer: false),
+        ]
+        XCTAssertEqual(dialogs.givenUp.paths(of: skips), ["/demo/a.txt", "/demo/b.txt"])
+        XCTAssertFalse(dialogs.givenUp.all)
+    }
+
+    /// The app's answers while it quits give up nothing, "for all" included.
+    func testAnswersWhileQuittingGiveUpNothing() {
+        let presenter = RecordingPresenter()
+        let queue = DialogQueue(presenter: presenter)
+        let target = window()
+        let dialogs = OperationDialogs(window: { target }, kind: .transfer(.receive), queue: queue)
+        let answers = Answers()
+        DispatchQueue.global().async {
+            let conflict = dialogs.resolve(OperationDialogTests.conflictOffMain())
+            answers.add("\(String(describing: conflict?.choice)) \(String(describing: conflict?.forAll))")
+            answers.add("\(dialogs.handle(FileFailure(url: URL(fileURLWithPath: "/demo/a.txt"), reason: .locked)))")
+        }
+        waitUntil { presenter.open.count == 1 }
+        queue.answerAll()
+        waitUntil { answers.all.count == 2 }
+        XCTAssertEqual(answers.all, ["Optional(FinderchenKit.ConflictChoice.keepBoth) Optional(true)", "skip"])
+        let skips = [
+            ConflictSkip(source: URL(fileURLWithPath: "/demo/a.txt"), pair: .files, byEarlierAnswer: false),
+            ConflictSkip(source: URL(fileURLWithPath: "/demo/b.txt"), pair: .files, byEarlierAnswer: true),
+        ]
+        XCTAssertEqual(dialogs.givenUp, OperationDialogs.GivenUp())
+        XCTAssertEqual(dialogs.givenUp.paths(of: skips), [])
+    }
+
     private nonisolated static func conflictOffMain() -> Conflict {
         let date = Date(timeIntervalSince1970: 1_700_000_000)
         let facts = FileFacts(url: URL(fileURLWithPath: "/demo/a.txt"), kind: .file, size: 1, modified: date)

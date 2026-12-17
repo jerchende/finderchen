@@ -10,7 +10,10 @@ extension Transfer {
         case .skip:
             return countItem()
         case .stay:
-            if isTop { outcome.placed.append(planned.source.url) }
+            if isTop {
+                outcome.placed.append(planned.source.url)
+                outcome.placedSources.append(planned.source.url)
+            }
             return countItem()
         default:
             break

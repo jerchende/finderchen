@@ -94,6 +94,7 @@ public final class Transfer: @unchecked Sendable {
             try? removeOriginals(asking: false)
         }
         outcome.undo = undoGroups.flatMap { $0 }
+        outcome.skippedByConflict = answers.skips
         return outcome
     }
 

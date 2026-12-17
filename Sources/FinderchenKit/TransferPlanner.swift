@@ -38,17 +38,28 @@ struct PlannedItem {
 final class ConflictAnswers {
     private let decider: TransferDecider
     private var forAll: [Conflict.Pair: ConflictChoice] = [:]
+    /// Every conflict answered with skip, in order.
+    private(set) var skips: [ConflictSkip] = []
 
     init(decider: TransferDecider) {
         self.decider = decider
     }
 
-    /// `nil` when the user cancelled.
+    /// `nil` when the user cancelled. A skip is noted, with whether a "for all" answer gave it.
     func answer(_ conflict: Conflict) -> ConflictChoice? {
-        if let stored = forAll[conflict.pair] { return Self.fitted(stored, conflict.pair) }
+        if let stored = forAll[conflict.pair] {
+            return noted(Self.fitted(stored, conflict.pair), conflict, byEarlierAnswer: true)
+        }
         guard let (choice, all) = decider.resolve(conflict) else { return nil }
         if all, choice != .merge || conflict.pair == .folders { forAll[conflict.pair] = choice }
-        return Self.fitted(choice, conflict.pair)
+        return noted(Self.fitted(choice, conflict.pair), conflict, byEarlierAnswer: false)
+    }
+
+    private func noted(_ choice: ConflictChoice, _ conflict: Conflict, byEarlierAnswer: Bool) -> ConflictChoice {
+        if choice == .skip {
+            skips.append(ConflictSkip(source: conflict.source.url, pair: conflict.pair, byEarlierAnswer: byEarlierAnswer))
+        }
+        return choice
     }
 
     /// An answer that does not fit the pair keeps both.

@@ -14,7 +14,8 @@ struct JobEnd {
             parts.append(outcome.isCancelled ? "\(Strings.cancelledSoFar) \(done)" : done)
         }
         if !outcome.vanished.isEmpty { parts.append(Strings.vanished(outcome.vanished)) }
-        if !outcome.skipped.isEmpty { parts.append(Strings.skipped(outcome.skipped)) }
+        // What a reception skipped did not stay where it was: the window says what became of it.
+        if !outcome.skipped.isEmpty, kind != .transfer(.receive) { parts.append(Strings.skipped(outcome.skipped)) }
         if !outcome.keptOriginals.isEmpty { parts.append(Strings.keptOriginals(outcome.keptOriginals)) }
         status = parts.isEmpty ? nil : parts.joined(separator: " ")
         if let failure = outcome.failure, !outcome.isCancelled {

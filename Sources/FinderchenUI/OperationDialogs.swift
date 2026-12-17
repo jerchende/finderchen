@@ -622,18 +622,21 @@ final class OperationDialogs: TransferDecider, @unchecked Sendable {
     private var given = GivenUp()
 
     /// What the user, and only the user, gave up of the job's items: by ✕ or "Abbrechen" all of them, by
-    /// "Überspringen" in the question about a taken name that item (with "for all" every later one whose name is
-    /// taken). Answers the app gives (while quitting, for a cancelled job) give up nothing.
+    /// "Überspringen" in the question about a taken name that item (with "for all" every later one the transfer
+    /// skipped by that answer). Answers the app gives (while quitting, for a cancelled job) give up nothing.
     struct GivenUp: Equatable, Sendable {
         var all = false
-        /// Paths of the items skipped.
+        /// Paths of the items the user answered "Überspringen" for.
         var paths: Set<String> = []
-        var takenNames = false
+        /// The pairs for which the user's "Überspringen" holds for all.
+        var pairsForAll: Set<Conflict.Pair> = []
 
-        /// Whether the item at `url` may go; `isTaken` tells whether its name is taken in the target (off the main
-        /// thread).
-        func lets(_ url: URL, isTaken: (String) -> Bool) -> Bool {
-            all || paths.contains(url.path) || (takenNames && isTaken(url.lastPathComponent))
+        /// The paths of what `skips` (the job's skips after questions about a taken name) let go on the user's
+        /// word: asked and answered by the user, or skipped by a "for all" the user gave. Nothing that failed.
+        func paths(of skips: [ConflictSkip]) -> Set<String> {
+            Set(skips.filter { skip in
+                skip.byEarlierAnswer ? pairsForAll.contains(skip.pair) : paths.contains(skip.source.path)
+            }.map(\.source.path))
         }
     }
 
@@ -651,16 +654,18 @@ final class OperationDialogs: TransferDecider, @unchecked Sendable {
     }
 
     @MainActor
-    private func userAnswered(_ answer: DialogAnswer, about source: String?) {
+    private func userAnswered(_ answer: DialogAnswer, about conflict: Conflict?) {
         lock.lock()
         defer { lock.unlock() }
         switch answer.choice {
         case .cancel:
             given.all = true
         case .skip:
-            guard let source else { return }
-            given.paths.insert(source)
-            if answer.forAll { given.takenNames = true }
+            // Only the question about a taken name; "Überspringen" after a failure gives up nothing.
+            guard let conflict else { return }
+            given.paths.insert(conflict.source.url.path)
+            // The first "for all" of a pair is the one the transfer keeps; it asks no more for that pair.
+            if answer.forAll { given.pairsForAll.insert(conflict.pair) }
         default:
             break
         }
@@ -690,7 +695,7 @@ final class OperationDialogs: TransferDecider, @unchecked Sendable {
     }
 
     func resolve(_ conflict: Conflict) -> (choice: ConflictChoice, forAll: Bool)? {
-        let answer = ask(about: conflict.source.url.path) { .conflict(conflict) }
+        let answer = ask(about: conflict) { .conflict(conflict) }
         switch answer.choice {
         case .keepBoth: return (.keepBoth, answer.forAll)
         case .replace: return (.replace, answer.forAll)
@@ -714,14 +719,14 @@ final class OperationDialogs: TransferDecider, @unchecked Sendable {
     }
 
     /// On the job's thread: blocks until the one answer.
-    private func ask(about source: String? = nil, _ content: @escaping @MainActor () -> DialogContent) -> DialogAnswer {
+    private func ask(about conflict: Conflict? = nil, _ content: @escaping @MainActor () -> DialogContent) -> DialogAnswer {
         if isCancelled { return .cancel }
         let slot = AnswerSlot()
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 self.queue.show(
                     content(), window: self.window, owner: self,
-                    byUser: { self.userAnswered($0, about: source) }
+                    byUser: { self.userAnswered($0, about: conflict) }
                 ) { slot.answer($0) }
             }
         }

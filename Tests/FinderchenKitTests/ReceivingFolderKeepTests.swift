@@ -32,7 +32,7 @@ final class ReceivingFolderKeepTests: XCTestCase {
         try write("shot.png", in: folder)
         chmod(folder.target.path, 0o555)
         defer { chmod(folder.target.path, 0o755) }
-        XCTAssertEqual(folder.keep(["shot.png"], as: keptName), .failed(names: ["shot.png"]))
+        XCTAssertEqual(folder.keep(["shot.png"], as: keptName), .failed(names: ["shot.png"], removed: []))
         XCTAssertEqual(folder.remove(), [])
         XCTAssertEqual(names(folder.url), ["shot.png"])
     }
@@ -44,7 +44,7 @@ final class ReceivingFolderKeepTests: XCTestCase {
         try write("fremd.txt", in: folder)
         let result = folder.keep(["shot.png", "b.jpg"], as: keptName)
         let kept = folder.target.appendingPathComponent(keptName, isDirectory: true)
-        XCTAssertEqual(result, .kept(folder: kept, names: ["b.jpg", "shot.png"]))
+        XCTAssertEqual(result, .kept(folder: kept, names: ["b.jpg", "shot.png"], removed: ["fremd.txt"]))
         XCTAssertEqual(names(folder.target), [keptName])
         XCTAssertEqual(names(kept), ["b.jpg", "shot.png"])
         XCTAssertEqual(folder.remove(), [], "remove does nothing once kept")
@@ -60,7 +60,7 @@ final class ReceivingFolderKeepTests: XCTestCase {
         try Data("alt".utf8).write(to: folder.target.appendingPathComponent("\(keptName) 2"))
         try write("shot.png", in: folder)
         let result = folder.keep(["shot.png", "link"], as: keptName)
-        XCTAssertEqual(result, .kept(folder: folder.target.appendingPathComponent("\(keptName) 3", isDirectory: true), names: ["shot.png"]))
+        XCTAssertEqual(result, .kept(folder: folder.target.appendingPathComponent("\(keptName) 3", isDirectory: true), names: ["shot.png"], removed: []))
         XCTAssertEqual(names(folder.target.appendingPathComponent(keptName)), [])
         XCTAssertEqual(try String(contentsOf: folder.target.appendingPathComponent("\(keptName) 2"), encoding: .utf8), "alt")
     }
@@ -75,7 +75,7 @@ final class ReceivingFolderKeepTests: XCTestCase {
             }
         }
         let result = folder.keep(["shot.png", "link"], as: keptName)
-        XCTAssertEqual(result, .kept(folder: target.appendingPathComponent("\(keptName) 2", isDirectory: true), names: ["shot.png"]))
+        XCTAssertEqual(result, .kept(folder: target.appendingPathComponent("\(keptName) 2", isDirectory: true), names: ["shot.png"], removed: []))
         XCTAssertEqual(try String(contentsOf: target.appendingPathComponent(keptName), encoding: .utf8), "schnell")
     }
 
@@ -86,7 +86,7 @@ final class ReceivingFolderKeepTests: XCTestCase {
         try FileManager.default.moveItem(at: folder.url, to: away)
         try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: false)
         try Data("fremd".utf8).write(to: folder.url.appendingPathComponent("shot.png"))
-        XCTAssertEqual(folder.keep(["shot.png"], as: keptName), .failed(names: ["shot.png"]))
+        XCTAssertEqual(folder.keep(["shot.png"], as: keptName), .failed(names: ["shot.png"], removed: []))
         XCTAssertEqual(folder.remove(), [], "nothing is removed after a failure")
         XCTAssertFalse(names(folder.target).contains(keptName))
         XCTAssertEqual(names(folder.url), ["shot.png"], "the other folder is untouched")
@@ -111,7 +111,7 @@ final class ReceivingFolderKeepTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: folder.url.appendingPathComponent("link"), withDestinationURL: outside)
         try write("shot.png", in: folder)
         let result = folder.keep(["shot.png"], as: keptName)
-        XCTAssertEqual(result, .kept(folder: folder.target.appendingPathComponent(keptName, isDirectory: true), names: ["shot.png"]))
+        XCTAssertEqual(result, .kept(folder: folder.target.appendingPathComponent(keptName, isDirectory: true), names: ["shot.png"], removed: ["link"]))
         XCTAssertEqual(names(folder.target.appendingPathComponent(keptName)), ["shot.png"])
         XCTAssertEqual(names(outside), ["wichtig.txt"])
     }
@@ -121,7 +121,7 @@ final class ReceivingFolderKeepTests: XCTestCase {
         let outside = try temp.folder("draussen")
         try FileManager.default.createSymbolicLink(at: folder.url.appendingPathComponent("link"), withDestinationURL: outside)
         let result = folder.keep(["shot.png", "link"], as: keptName)
-        XCTAssertEqual(result, .kept(folder: folder.target.appendingPathComponent(keptName, isDirectory: true), names: ["link"]))
+        XCTAssertEqual(result, .kept(folder: folder.target.appendingPathComponent(keptName, isDirectory: true), names: ["link"], removed: []))
         var info = stat()
         XCTAssertEqual(lstat(folder.target.appendingPathComponent("\(keptName)/link").path, &info), 0)
         XCTAssertEqual(info.st_mode & S_IFMT, S_IFLNK)

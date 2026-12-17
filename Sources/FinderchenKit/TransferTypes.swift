@@ -118,15 +118,37 @@ public struct TransferProgress: Equatable, Sendable {
     }
 }
 
+/// One item skipped by an answer to a question about a taken name.
+public struct ConflictSkip: Equatable, Sendable {
+    /// The source as the transfer was given it, or the item inside a merged folder.
+    public var source: URL
+    public var pair: Conflict.Pair
+    /// Skipped by a "for all" answer given before, without a question of its own.
+    public var byEarlierAnswer: Bool
+
+    public init(source: URL, pair: Conflict.Pair, byEarlierAnswer: Bool) {
+        self.source = source
+        self.pair = pair
+        self.byEarlierAnswer = byEarlierAnswer
+    }
+}
+
 public struct OperationOutcome: Sendable {
     /// In the order things happened; undo runs them backwards.
     public var undo: [UndoStep] = []
     /// Top-level items as they lie in the target folder now.
     public var placed: [URL] = []
+    /// The sources of the top-level items placed whole; a merged folder is never among them. A receiving window
+    /// tells by them what left its folder.
+    public var placedSources: [URL] = []
     /// Items that really left their place, also across volumes. Children of a merged folder appear one by one.
     public var moved: [(from: URL, to: URL)] = []
     /// Skipped after a conflict or a failure.
     public var skipped: [URL] = []
+    /// Of `skipped`, the items skipped by an answer to a question about a taken name, in the order of the
+    /// answers; never those skipped after a failure. A receiving window lets go only of these, and only when the
+    /// user gave the answer.
+    public var skippedByConflict: [ConflictSkip] = []
     /// Trash only: items that were gone already when their turn came; no question was asked about them.
     public var vanished: [URL] = []
     /// Trash only: what went into the Trash, also without a stamp for undo.
