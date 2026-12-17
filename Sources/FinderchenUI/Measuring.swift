@@ -73,13 +73,15 @@ public final class MeasuredBrowser {
         controller = BrowserWindowController(folder: folder, select: [], services: services)
     }
 
-    /// Puts the window on the main screen. It has to be on screen to be drawn.
+    /// Puts the window on the main screen. It has to be on screen to be drawn, and it floats so
+    /// that a click into another app does not cover it.
     public func show() {
         let area = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         window.setFrame(
             NSRect(x: area.minX + 40, y: area.maxY - BrowserWindowController.defaultSize.height - 40,
                    width: BrowserWindowController.defaultSize.width, height: BrowserWindowController.defaultSize.height),
             display: false)
+        window.level = .floating
         window.orderFrontRegardless()
     }
 
@@ -124,9 +126,13 @@ public final class MeasuredBrowser {
     }
 
     /// Settles anything still going on (icons, watchers) before the next measurement.
+    /// Handles events too: macOS reports through them whether the window is visible.
     public func settle(_ seconds: TimeInterval = 0.05) {
+        let app = NSApplication.shared
         let end = Date().addingTimeInterval(seconds)
-        while Date() < end { RunLoop.current.run(mode: .default, before: end) }
+        while Date() < end {
+            if let event = app.nextEvent(matching: .any, until: end, inMode: .default, dequeue: true) { app.sendEvent(event) }
+        }
     }
 
     /// One typed character; milliseconds until the filtered rows are drawn.
