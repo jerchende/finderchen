@@ -507,7 +507,7 @@ final class WindowPreviewTests: XCTestCase {
         window.togglePreview(nil)
         let menu = window.list.contextMenu(forRow: 1)
         XCTAssertEqual(window.list.selectedItems.map(\.name), ["two.txt"])
-        menu.fire(at: menu.numberOfItems - 2)
+        menu.fire(at: menu.items.firstIndex { $0.title == "Vorschau" }!)
         XCTAssertTrue(panel.isOpen)
         XCTAssertEqual(window.preview.previewItemURLs.map(\.lastPathComponent), ["two.txt"])
         window.list.table.selectRowIndexes([0], byExtendingSelection: false)
@@ -524,7 +524,7 @@ final class WindowPreviewTests: XCTestCase {
         var order: [String] = []
         window.bringToFront = { order.append("front"); XCTAssertFalse(panel.isVisible) }
         let menu = window.list.contextMenu(forRow: 0)
-        menu.fire(at: menu.numberOfItems - 2)
+        menu.fire(at: menu.items.firstIndex { $0.title == "Vorschau" }!)
         XCTAssertEqual(order, ["front"], "the window comes to the front before the panel opens")
         XCTAssertTrue(panel.isOpen)
         XCTAssertEqual(window.preview.previewItemURLs.map(\.lastPathComponent), ["one.txt"])

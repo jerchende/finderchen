@@ -8,7 +8,11 @@ extension BrowserWindowController {
     /// More than `openLimit` items ask first. `folder` is the folder the items belong to, when
     /// that is not the one shown any more (a menu that was built earlier).
     func open(_ items: [FileItem], newWindow: Bool, in folder: URL? = nil) {
-        guard settleRename(for: items) else { return }
+        // Something that is being renamed opens once the rename is answered, under the name it then has.
+        afterRenames(of: items) { [weak self] items in self?.openNow(items, newWindow: newWindow, in: folder) }
+    }
+
+    private func openNow(_ items: [FileItem], newWindow: Bool, in folder: URL?) {
         let base = folder ?? model.folder
         guard items.count > Self.openLimit else {
             perform(items, newWindow: newWindow, in: base)
@@ -42,13 +46,13 @@ extension BrowserWindowController {
             guard let item = items.first else { return }
             self?.go(to: folder.appendingPathComponent(item.name, isDirectory: true))
         }
-        // `actions.rename` is not set: two tests of stage 1 pin the exact entries of this menu. Turning on
-        // "Umbenennen" there is `actions.rename = { [weak self] folder, items in self?.renameFromMenu(items, in: folder) }`.
+        actions.rename = { [weak self] folder, items in self?.renameFromMenu(items, in: folder) }
         actions.preview = { [weak self] folder, items in
-            guard self?.settleRename(for: items) != false else { return }
-            // The window has to be key and main, or the system hands the panel to another window.
-            if let self { (self.bringToFront ?? { self.window?.makeKeyAndOrderFront(nil) })() }
-            self?.preview.show(items, in: folder)
+            self?.afterRenames(of: items) { items in
+                // The window has to be key and main, or the system hands the panel to another window.
+                if let self { (self.bringToFront ?? { self.window?.makeKeyAndOrderFront(nil) })() }
+                self?.preview.show(items, in: folder)
+            }
         }
         actions.copyPath = { [weak self] folder, items in self?.copy(ContextMenu.pathText(for: items, in: folder)) }
         return actions
@@ -143,8 +147,8 @@ extension BrowserWindowController {
     }
 
     @objc func togglePreview(_ sender: Any?) {
-        guard settleRename(for: list.selectedItems) else { return }
-        preview.toggle()
+        let selected = list.selectedItems
+        afterRenames(of: selected) { [weak self] _ in self?.preview.toggle() }
     }
 
     @objc func toggleHiddenFiles(_ sender: Any?) {
@@ -171,10 +175,21 @@ extension BrowserWindowController {
     }
 
     @objc func enterPath(_ sender: Any?) {
+        guard renameSession?.phase ?? .editing == .editing else { return }
         pathBar.beginEditing(text: model.requestedFolder.standardizedFileURL.path)
     }
 
+    /// Keys that move or edit in a text keep to the text while a text has the focus (the field of a rename, the path
+    /// field, the filter): the arrows with Command or Option. One check for the whole menu; the keys of the
+    /// other commands (⌘[, ⌘], ⌘R, ⇧⌘., ⌘N, ⌘W, ⌘Q) do not collide with anything in a text.
+    private func belongsToText(_ item: NSMenuItem) -> Bool {
+        guard window?.firstResponder is NSText, let key = item.keyEquivalent.unicodeScalars.first else { return false }
+        let arrows = [NSUpArrowFunctionKey, NSDownArrowFunctionKey, NSLeftArrowFunctionKey, NSRightArrowFunctionKey]
+        return arrows.contains { Int(key.value) == $0 }
+    }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if belongsToText(item) { return false }
         switch item.action {
         case #selector(BrowserActions.goBack(_:)): return history.canGoBack
         case #selector(BrowserActions.goForward(_:)): return history.canGoForward
@@ -182,6 +197,7 @@ extension BrowserWindowController {
         case #selector(BrowserActions.goToEnclosingFolder(_:)): return !pathBar.isEditing && model.folder.standardizedFileURL.path != "/"
         case #selector(BrowserActions.openSelection(_:)): return !pathBar.isEditing && !list.selectedItems.isEmpty
         case #selector(BrowserActions.renameSelection(_:)): return canRename
+        case #selector(BrowserActions.enterPath(_:)): return renameSession?.phase ?? .editing == .editing
         case #selector(BrowserActions.togglePreview(_:)): return preview.isOpen || !list.selectedItems.isEmpty
         case #selector(BrowserActions.ejectVolume(_:)):
             // Only the volumes the sidebar already knows are looked at: no file access here.

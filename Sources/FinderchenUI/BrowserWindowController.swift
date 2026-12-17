@@ -34,6 +34,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     var showElsewhere: ((String) -> Void)?
     /// The field in which a row is renamed, if one is open.
     var renameSession: RenameSession?
+    /// Every rename that is not finished, also those whose field is gone.
+    var allRenames: [RenameSession] = []
     /// The rows Tab goes through, as they were when the first field opened.
     var renameChain: [RenameStop]?
 

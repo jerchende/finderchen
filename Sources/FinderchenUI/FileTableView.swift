@@ -17,6 +17,20 @@ final class FileTableView: NSTableView, NSTextInputClient {
     /// The context menu for a row, -1 for empty space.
     var menuProvider: ((Int) -> NSMenu?)?
 
+    /// A view over the rows (the field that renames) that has to stay on top while the table makes row views.
+    weak var topmost: NSView?
+
+    override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        guard let topmost, subview !== topmost, topmost.superview === self, subviews.last !== topmost else { return }
+        sortSubviews({ first, second, context in
+            let top = Unmanaged<NSView>.fromOpaque(context!).takeUnretainedValue()
+            if first === top { return .orderedDescending }
+            if second === top { return .orderedAscending }
+            return .orderedSame
+        }, context: Unmanaged.passUnretained(topmost).toOpaque())
+    }
+
     private var marked: NSAttributedString?
     private var textArrived = false
 

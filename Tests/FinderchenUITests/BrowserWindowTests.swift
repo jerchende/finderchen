@@ -339,7 +339,7 @@ final class BrowserWindowTests: XCTestCase {
         let log = OpenerLog()
         let window = controller(at: a, try testServices(scratch, opened: log))
         let menu = window.list.contextMenu(forRow: 0)
-        XCTAssertEqual(menu.items.map(\.title), ["Öffnen", "Paketinhalt zeigen", "", "Vorschau", "Pfad kopieren"])
+        XCTAssertEqual(menu.items.map(\.title), ["Öffnen", "Paketinhalt zeigen", "", "Vorschau", "Umbenennen", "Pfad kopieren"])
         menu.fire(at: 1)
         let package = a.appendingPathComponent("Thing.app", isDirectory: true)
         window.waitForRows(of: package)

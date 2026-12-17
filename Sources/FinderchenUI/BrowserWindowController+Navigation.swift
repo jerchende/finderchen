@@ -22,12 +22,14 @@ extension BrowserWindowController {
     /// new place and keeps its selection and position, instead of jumping to the folder above. The history entry
     /// of the place follows, the older ones are left as they are.
     func follow(from old: URL, to new: URL) {
+        // Also a field whose window is somewhere else: its commit goes to the new place.
+        renameFollows(from: old, to: new)
         guard old.contains(model.requestedFolder) else { return }
         let target = Self.relocated(model.requestedFolder, from: old, to: new)
         let settled = model.requestedFolder.isSamePlace(as: model.folder)
         // A visit that is still opening is one visit, whichever place it ends up at.
         let kind: Pending.Kind = pending.flatMap { $0.arrived ? nil : $0.kind } ?? .step
-        begin(target, kind: kind, select: settled ? model.selection : [], scrollY: settled ? list.scrollY : nil)
+        begin(target, kind: kind, select: settled ? model.selection : [], scrollY: settled ? list.scrollY : nil, keepingField: true)
     }
 
     /// `url` below `old` (or `old` itself), taken to the same place below `new`.
@@ -37,7 +39,7 @@ extension BrowserWindowController {
         return rest.reduce(new.standardizedFileURL) { $0.appendingPathComponent($1, isDirectory: true) }
     }
 
-    func begin(_ folder: URL, kind: Pending.Kind, select: Set<String>, scrollY: Double?) {
+    func begin(_ folder: URL, kind: Pending.Kind, select: Set<String>, scrollY: Double?, keepingField: Bool = false) {
         if kind != .step {
             // A new destination of the user replaces Back and Forward presses that wait.
             stepQueue.removeAll()
@@ -45,9 +47,11 @@ extension BrowserWindowController {
             isStepping = false
         }
         closePathField()
-        // A change of folder commits what is typed; the rename runs to its end in the old folder.
-        renameSession?.commitAndDetach()
+        // The old message goes before the commit, which may report: that stays.
         list.statusBar.clearMessage()
+        // A change of folder commits what is typed; the rename runs to its end in the old folder. A window that
+        // only follows its renamed folder keeps the field.
+        if !keepingField { renameSession?.commitAndDetach() }
         var next = Pending(kind: kind, folder: folder, select: select, scrollY: scrollY, leaving: leavingEntry())
         next.awaitsFirstChange = kind == .initial && folder.isSamePlace(as: model.folder)
         pending = next

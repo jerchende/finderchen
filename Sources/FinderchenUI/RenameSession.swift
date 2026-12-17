@@ -41,6 +41,15 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
 
     /// The field is gone (ended, or let go of by a click elsewhere, a folder change or closing the window).
     var onEnd: (() -> Void)?
+    /// Nothing is left to do: the field is gone and the answer is in.
+    var onDone: (() -> Void)?
+    /// The window follows the renamed folder of the field: the next change of rows is that, not a change of folder.
+    var followsFolder = false
+    /// The item as it was when the commit started; the chain finds its stop by it.
+    private(set) var committed: FileItem?
+    private var answerBlocks: [(String?) -> Void] = []
+    private var knownNames: Set<String> = []
+    private var verifying = false
     /// A text for the status bar: a failure, or a name problem.
     var report: (String) -> Void = { _ in }
     /// After a rename that happened, with the new name.
@@ -50,8 +59,9 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
 
     private weak var list: FileListController?
     private let operations: OperationCenter
-    /// The folder of the item. Fixed: the window may be somewhere else by the time a commit is answered.
-    private let folder: URL
+    /// The folder of the item. Not the window's: it may be somewhere else by the time a commit is answered. It
+    /// moves with the folder when that is renamed in finderchen.
+    private(set) var folder: URL
     private var attached = true
     private var columnObserver: NSObjectProtocol?
     private var selectionBeforeWait = NSRange(location: 0, length: 0)
@@ -64,6 +74,7 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
         self.item = item
         self.operations = operations
         folder = list.model.folder
+        knownNames = Set(list.items.map(\.name))
         super.init()
         let text = FileNames.shown(item.name)
         field.stringValue = text
@@ -79,6 +90,7 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
         field.cell?.lineBreakMode = .byClipping
         field.setAccessibilityLabel(Strings.renameField(item.name))
         list.table.addSubview(field)
+        list.table.topmost = field
         place()
         columnObserver = NotificationCenter.default.addObserver(
             forName: NSTableView.columnDidResizeNotification, object: list.table, queue: .main
@@ -106,25 +118,43 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
 
     /// For a click elsewhere, a change of folder, opening something and closing the window: commits, and lets go of
     /// the field at once. The operation runs to its end; its failure is reported. True when a rename was started.
+    /// `restoringFocus` is false when the focus is on its way to another control: it must end there.
     @discardableResult
-    func commitAndDetach() -> Bool {
-        run(then: .stay, detaching: true)
+    func commitAndDetach(restoringFocus: Bool = true) -> Bool {
+        run(then: .stay, detaching: true, restoringFocus: restoringFocus)
     }
 
     func cancel() {
         guard phase == .editing else { return }
+        answerBlocks.removeAll()
         finish(.cancelled)
+    }
+
+    /// Runs `block` when the rename of this session has been answered: with the new name, or with nil for a commit
+    /// that changed nothing. It never runs for a failure, which is shown instead.
+    func whenAnswered(_ block: @escaping (String?) -> Void) {
+        answerBlocks.append(block)
+    }
+
+    /// The folder was renamed or moved in finderchen.
+    func folderMoved(from old: URL, to new: URL) {
+        guard old.contains(folder) else { return }
+        let base = old.standardizedFileURL.pathComponents.count
+        let rest = folder.standardizedFileURL.pathComponents.dropFirst(base)
+        folder = rest.reduce(new.standardizedFileURL) { $0.appendingPathComponent($1, isDirectory: true) }
+        followsFolder = true
     }
 
     /// The list shows other rows: the field follows its item, or closes when that is gone.
     func listChanged() {
+        guard phase != .ended, let list, list.model.state == .loaded else { return }
+        defer { if phase != .ended { knownNames = Set(list.items.map(\.name)) } }
         switch phase {
         case .ended:
             return
         case .editing:
             guard let found = locate() else {
-                report(Strings.message(for: FileFailure(url: url(of: item), reason: .gone)))
-                finish(.gone)
+                verifyPresence()
                 return
             }
             item = found.item
@@ -135,17 +165,50 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
                 place()
             }
         case .settling:
-            guard let settled, let list else { return }
-            if list.items.contains(where: { $0.name == settled.name && $0.fileID == settled.fileID }) { completeAdvance() }
+            if !list.model.hasSelectionWish { completeAdvance() }
         }
+    }
+
+    /// The item is not among the rows: hidden by the filter or the hidden setting, or really gone. The folder tells.
+    private func verifyPresence() {
+        guard !verifying else { return }
+        verifying = true
+        let path = url(of: item).path
+        let identity = item.fileID
+        DispatchQueue.global(qos: .userInitiated).async {
+            let present = Self.isStillThere(path, identity: identity)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self.verifying = false
+                    guard self.phase == .editing else { return }
+                    if present {
+                        // Like a click elsewhere: what was typed is renamed.
+                        self.commitAndDetach()
+                    } else {
+                        self.reportGone()
+                        self.finish(.gone)
+                    }
+                }
+            }
+        }
+    }
+
+    private nonisolated static func isStillThere(_ path: String, identity: UInt64) -> Bool {
+        var info = stat()
+        return lstat(path, &info) == 0 && (identity == 0 || UInt64(info.st_ino) == identity)
+    }
+
+    private func reportGone() {
+        report(Strings.message(for: FileFailure(url: url(of: item), reason: .gone)))
+        answerBlocks.removeAll()
     }
 
     // MARK: - Commit
 
     @discardableResult
-    private func run(then requested: Next, detaching: Bool) -> Bool {
+    private func run(then requested: Next, detaching: Bool, restoringFocus: Bool = true) -> Bool {
         guard phase == .editing else {
-            if detaching { detach() }
+            if detaching { detach(restoringFocus: restoringFocus) }
             return false
         }
         let text = field.stringValue
@@ -153,46 +216,93 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
         do {
             name = try FileNames.typed(text)
         } catch {
+            answerBlocks.removeAll()
             report(Strings.message(for: (error as? NameProblem) ?? .empty, typed: text))
-            if detaching { finish(.cancelled) }
+            if detaching { finish(.cancelled, restoringFocus: restoringFocus) }
             return false
         }
         guard let found = locate() else {
-            report(Strings.message(for: FileFailure(url: url(of: item), reason: .gone)))
-            finish(.gone)
+            // Not among the rows: hidden or gone. The folder decides, off the main thread.
+            phase = .waiting
+            selectionBeforeWait = field.currentEditor()?.selectedRange ?? NSRange(location: 0, length: 0)
+            setEditable(false)
+            let path = url(of: item).path
+            let identity = item.fileID
+            if detaching { detach(restoringFocus: restoringFocus) }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let present = Self.isStillThere(path, identity: identity)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        if present {
+                            self.proceed(name: name, requested: requested, detaching: detaching)
+                        } else {
+                            self.reportGone()
+                            if self.attached { self.finish(.gone) } else { self.ended() }
+                        }
+                    }
+                }
+            }
             return false
         }
         item = found.item
+        return proceed(name: name, requested: requested, detaching: detaching, restoringFocus: restoringFocus)
+    }
+
+    /// The item is known to be there. Unchanged: done. Else the rename is sent.
+    @discardableResult
+    private func proceed(name: String, requested: Next, detaching: Bool, restoringFocus: Bool = true) -> Bool {
         var following = requested == .stay ? nil : neighbor?(item, requested)
         if detaching { following = nil }
+        committed = item
         if Array(name.utf8) == Array(item.name.utf8) {
             advance = following
-            finish(.unchanged)
+            let blocks = answerBlocks
+            answerBlocks.removeAll()
+            if attached {
+                finish(.unchanged, restoringFocus: restoringFocus)
+            } else {
+                ended()
+            }
+            for block in blocks { block(nil) }
             return false
         }
-        let source = url(of: item)
         // The wish to select the new name goes before the rename, so that the load it causes is started after.
-        if following == nil, !detaching { list?.model.select(whenShown: [name]) }
-        phase = .waiting
-        selectionBeforeWait = field.currentEditor()?.selectedRange ?? NSRange(location: 0, length: 0)
-        setEditable(false)
-        let item = item
+        // A Tab waits for the load that holds the name, shown or not.
+        if !detaching { list?.model.select(whenShown: [name]) }
+        if phase == .editing {
+            phase = .waiting
+            selectionBeforeWait = field.currentEditor()?.selectedRange ?? NSRange(location: 0, length: 0)
+            setEditable(false)
+        }
+        if detaching { detach(restoringFocus: restoringFocus) }
+        send(item, to: name, from: folder, following: following, retried: false)
+        return true
+    }
+
+    private func send(_ item: FileItem, to name: String, from startFolder: URL, following: FileItem?, retried: Bool) {
+        let source = startFolder.appendingPathComponent(item.name, isDirectory: item.kind != .file)
         let operations = operations
-        if detaching { detach() }
         // The task keeps the session alive until the answer, also when the field is gone.
         Task { @MainActor in
             let result = await operations.rename(source, to: name)
+            if case let .failure(failure) = result, failure.reason == .gone, !retried, !self.folder.isSamePlace(as: startFolder) {
+                // The folder was renamed while the commit was on its way: the same, in the new place.
+                self.send(item, to: name, from: self.folder, following: following, retried: true)
+                return
+            }
             self.answered(result, name: name, renamedItem: item, following: following)
         }
-        return true
     }
 
     private func answered(_ result: Result<URL, FileFailure>, name: String, renamedItem: FileItem, following: FileItem?) {
         switch result {
         case .success:
             renamed?(name)
+            let blocks = answerBlocks
+            answerBlocks.removeAll()
+            defer { for block in blocks { block(name) } }
             guard attached else {
-                phase = .ended
+                ended()
                 return
             }
             if let following {
@@ -208,9 +318,10 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
                 finish(.renamed(to: name))
             }
         case let .failure(failure):
+            answerBlocks.removeAll()
             report(Strings.message(for: failure))
             guard attached else {
-                phase = .ended
+                ended()
                 return
             }
             list?.model.select(whenShown: [])
@@ -233,6 +344,13 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
         finish(.renamed(to: settled.name))
     }
 
+    private func ended() {
+        phase = .ended
+        let done = onDone
+        onDone = nil
+        done?()
+    }
+
     // MARK: - Field
 
     /// Where the item is in the list now: the row with its name and identity, else the one with its identity
@@ -244,7 +362,10 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
         if let row = items.firstIndex(where: { $0.name == item.name && (!known || $0.fileID == item.fileID) }) {
             return (row, items[row])
         }
-        guard known, let row = items.firstIndex(where: { $0.fileID == item.fileID }) else { return nil }
+        // Renamed from outside: the same identity under a name the list did not have before. A name it had is
+        // another link of the same file, not the item.
+        guard known, let row = items.firstIndex(where: { $0.fileID == item.fileID && !knownNames.contains($0.name) })
+        else { return nil }
         return (row, items[row])
     }
 
@@ -268,32 +389,42 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
 
     /// Lets go of the field: it leaves the table, the focus goes back to the table if it was in the field. What
     /// is committed goes on without it.
-    private func detach() {
+    private func detach(restoringFocus: Bool) {
         guard attached else { return }
         attached = false
-        removeField()
+        removeField(restoringFocus: restoringFocus)
         onEnd?()
     }
 
-    private func removeField() {
+    private func removeField(restoringFocus: Bool) {
         if let columnObserver {
             NotificationCenter.default.removeObserver(columnObserver)
             self.columnObserver = nil
         }
         setEditable(true)
-        if let window = field.window, let editor = field.currentEditor(), window.firstResponder === editor, let table = list?.table {
+        if restoringFocus, let window = field.window, let editor = field.currentEditor(), window.firstResponder === editor,
+            let table = list?.table {
             window.makeFirstResponder(table)
         }
+        list?.table.topmost = nil
         field.removeFromSuperview()
     }
 
-    private func finish(_ ending: Ending) {
+    private func finish(_ ending: Ending, restoringFocus: Bool = true) {
         self.ending = ending
+        if case .cancelled = ending { answerBlocks.removeAll() }
+        if case .gone = ending { answerBlocks.removeAll() }
         phase = .ended
-        guard attached else { return }
+        guard attached else {
+            ended()
+            return
+        }
         attached = false
-        removeField()
+        removeField(restoringFocus: restoringFocus)
         onEnd?()
+        let done = onDone
+        onDone = nil
+        done?()
     }
 
     // MARK: - NSTextFieldDelegate
@@ -324,6 +455,7 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
     /// The focus went elsewhere, for example by a click: that commits.
     func controlTextDidEndEditing(_ notification: Notification) {
         guard phase == .editing, attached else { return }
-        commitAndDetach()
+        // The focus is on its way to another control and must end there.
+        commitAndDetach(restoringFocus: false)
     }
 }

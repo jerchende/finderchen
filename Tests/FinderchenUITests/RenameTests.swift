@@ -45,7 +45,7 @@ final class RenameTests: XCTestCase {
     }
 
     private func editor(_ session: RenameSession) -> NSTextView {
-        session.field.currentEditor() as! NSTextView
+        (session.field.currentEditor() as? NSTextView) ?? NSTextView()
     }
 
     /// Types like the user: replaces what is selected.
@@ -386,8 +386,10 @@ final class RenameTests: XCTestCase {
         let s = try setup(files: ["a.txt"], windows: 2)
         let session = try startRename("a.txt", in: s.window)
         type("typed.txt", in: session)
+        let editor = editor(session)
+        XCTAssertTrue(s.window.window?.firstResponder === editor)
         s.window.window?.resignKey()
-        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        XCTAssertTrue(s.window.window?.firstResponder === editor, "the focus stays in the field")
         XCTAssertTrue(s.window.renameSession === session)
         XCTAssertEqual(session.field.stringValue, "typed.txt")
         XCTAssertEqual(session.phase, .editing)
@@ -403,7 +405,7 @@ final class RenameTests: XCTestCase {
         XCTAssertNil(s.window.renameSession)
         waitUntil { s.exists("moved-on.txt") }
         s.window.waitForRows(of: sub)
-        XCTAssertTrue(s.window.window?.firstResponder === s.window.list.table || s.window.window?.firstResponder === s.window.window)
+        XCTAssertTrue(s.window.window?.firstResponder === s.window.list.table)
     }
 
     func testClosingTheWindowCommitsAndShowsAFailureInAnotherWindow() throws {
@@ -630,6 +632,289 @@ extension RenameTests {
         enter(session)
         waitUntil { session.phase == .editing && inside.list.statusBar.messageText != nil }
         XCTAssertEqual(inside.list.statusBar.messageText, "Dir fehlen die Rechte, um „f.txt“ zu ändern.")
+        escape(session)
+    }
+}
+
+/// Fix round 1.
+extension RenameTests {
+    private func isMenuEnabled(_ action: Selector, in window: BrowserWindowController) -> Bool {
+        window.validateMenuItem(NSMenuItem(title: "x", action: action, keyEquivalent: ""))
+    }
+
+    func testTheFieldSurvivesItsFolderBeingRenamed() throws {
+        let scratch = try Scratch()
+        let sub = try scratch.folder("a/sub")
+        try scratch.file("a/sub/f.txt", size: 3)
+        try scratch.file("a/sub/other.txt", size: 3)
+        let services = try testServices(scratch)
+        let manager = WindowManager(services: services, showsWindows: false)
+        let window = manager.newWindow(at: sub)
+        window.waitForRows(of: sub)
+        let session = try startRename("f.txt", in: window)
+        type("typed text", in: session)
+        editor(session).setSelectedRange(NSRange(location: 2, length: 3))
+        let renamed = scratch.url.appendingPathComponent("a/renamed", isDirectory: true)
+        try FileManager.default.moveItem(at: sub, to: renamed)
+        services.operations.onMoved?(sub, renamed)
+        window.waitForRows(of: renamed)
+        XCTAssertTrue(window.renameSession === session)
+        XCTAssertEqual(session.field.stringValue, "typed text")
+        XCTAssertEqual(editor(session).selectedRange, NSRange(location: 2, length: 3))
+        XCTAssertTrue(window.window?.firstResponder === editor(session))
+        XCTAssertNil(window.list.statusBar.messageText)
+        type("g.txt", in: session)
+        enter(session)
+        waitUntil { FileManager.default.fileExists(atPath: renamed.appendingPathComponent("g.txt").path) }
+    }
+
+    func testACommitOnItsWayWhenTheFolderIsMovedIsSentAgainToTheNewPlace() throws {
+        let scratch = try Scratch()
+        let sub = try scratch.folder("a/sub")
+        try scratch.file("a/sub/f.txt", size: 3)
+        let services = try testServices(scratch)
+        let manager = WindowManager(services: services, showsWindows: false)
+        let window = manager.newWindow(at: sub)
+        window.waitForRows(of: sub)
+        let hold = Hold()
+        services.operations.hooks.beforeRun = { _ in hold.semaphore.wait() }
+        addTeardownBlock { hold.release() }
+        let session = try startRename("f.txt", in: window)
+        type("g.txt", in: session)
+        enter(session)
+        XCTAssertEqual(session.phase, .waiting)
+        let renamed = scratch.url.appendingPathComponent("a/renamed", isDirectory: true)
+        try FileManager.default.moveItem(at: sub, to: renamed)
+        services.operations.onMoved?(sub, renamed)
+        services.operations.hooks.beforeRun = nil
+        hold.release()
+        waitUntil { FileManager.default.fileExists(atPath: renamed.appendingPathComponent("g.txt").path) }
+        waitUntil { window.renameSession == nil }
+        XCTAssertNil(window.list.statusBar.messageText)
+    }
+
+    func testCommandArrowsAndOtherTextKeysBelongToTheFieldWhileItHasTheFocus() throws {
+        let s = try setup(files: ["a.txt"], folders: ["sub"])
+        s.window.list.showSelection(["a.txt"])
+        // Every item of the real main menu that goes to this window, with its key.
+        let items = NSMenu.flattened(MainMenu.build()).filter {
+            guard let action = $0.action else { return false }
+            return s.window.responds(to: action) && !$0.keyEquivalent.isEmpty
+        }
+        let arrows = [NSUpArrowFunctionKey, NSDownArrowFunctionKey, NSLeftArrowFunctionKey, NSRightArrowFunctionKey]
+        let isArrow: (NSMenuItem) -> Bool = { item in
+            item.keyEquivalent.unicodeScalars.first.map { scalar in arrows.contains { Int(scalar.value) == $0 } } ?? false
+        }
+        XCTAssertTrue(items.contains(where: isArrow), "the menu has the arrow commands")
+        let before = items.filter(isArrow).map { s.window.validateMenuItem($0) }
+        XCTAssertTrue(before.contains(true), "outside a text they work")
+        let session = try startRename("a.txt", in: s.window)
+        for item in items.filter(isArrow) {
+            XCTAssertFalse(s.window.validateMenuItem(item), item.title)
+        }
+        // These keep working with the field open.
+        for key in ["[", "]", "r", "n"] {
+            for item in items where item.keyEquivalent == key && item.action != #selector(BrowserActions.renameSelection(_:)) {
+                if item.action == #selector(BrowserActions.goBack(_:)) || item.action == #selector(BrowserActions.goForward(_:)) { continue }
+                XCTAssertTrue(s.window.validateMenuItem(item), item.title)
+            }
+        }
+        XCTAssertTrue(isMenuEnabled(#selector(BrowserActions.toggleHiddenFiles(_:)), in: s.window))
+        escape(session)
+        for item in items.filter(isArrow) where item.action == #selector(BrowserActions.openSelection(_:)) {
+            XCTAssertTrue(s.window.validateMenuItem(item))
+        }
+    }
+
+    func testANameProblemReportedWhileLeavingTheFolderStaysInTheStatusBar() throws {
+        let s = try setup(files: ["a.txt"], folders: ["sub"])
+        let session = try startRename("a.txt", in: s.window)
+        type("a:b", in: session)
+        s.window.go(to: s.folder.appendingPathComponent("sub", isDirectory: true))
+        XCTAssertEqual(s.window.list.statusBar.messageText, Strings.message(for: .colon, typed: "a:b"))
+        XCTAssertTrue(s.exists("a.txt"))
+        XCTAssertEqual(session.phase, .ended)
+    }
+
+    func testOpeningTheItemBeingRenamedWaitsForTheAnswerAndOpensTheNewName() throws {
+        let log = OpenerLog()
+        let scratch = try Scratch()
+        let folder = try scratch.folder("a")
+        try scratch.file("a/a.txt", size: 3)
+        let manager = WindowManager(services: try testServices(scratch, opened: log), showsWindows: false)
+        let window = manager.newWindow(at: folder)
+        window.waitForRows(of: folder)
+        let session = try startRename("a.txt", in: window)
+        type("new.txt", in: session)
+        window.open([window.model.rows[0]], newWindow: false)
+        XCTAssertTrue(log.urls.isEmpty, "not before the rename is answered")
+        waitUntil { log.urls == [folder.appendingPathComponent("new.txt")] }
+    }
+
+    func testAFailedRenameDoesNotOpenAndShowsTheFailure() throws {
+        let log = OpenerLog()
+        let scratch = try Scratch()
+        let folder = try scratch.folder("a")
+        try scratch.file("a/a.txt", size: 3)
+        try scratch.file("a/b.txt", size: 3)
+        let manager = WindowManager(services: try testServices(scratch, opened: log), showsWindows: false)
+        let window = manager.newWindow(at: folder)
+        window.waitForRows(of: folder)
+        let session = try startRename("a.txt", in: window)
+        type("b.txt", in: session)
+        window.open([window.model.rows[0]], newWindow: false)
+        waitUntil { window.list.statusBar.messageText == "„b.txt“ gibt es hier schon." }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertTrue(log.urls.isEmpty)
+    }
+
+    func testOpeningWhileTheAnswerIsAwaitedWaitsAndOpeningOtherRowsDoesNot() throws {
+        let log = OpenerLog()
+        let scratch = try Scratch()
+        let folder = try scratch.folder("a")
+        try scratch.file("a/a.txt", size: 3)
+        try scratch.file("a/b.txt", size: 3)
+        let services = try testServices(scratch, opened: log)
+        let manager = WindowManager(services: services, showsWindows: false)
+        let window = manager.newWindow(at: folder)
+        window.waitForRows(of: folder)
+        let hold = Hold()
+        services.operations.hooks.beforeRun = { _ in hold.semaphore.wait() }
+        addTeardownBlock { hold.release() }
+        let session = try startRename("a.txt", in: window)
+        type("c.txt", in: session)
+        enter(session)
+        XCTAssertEqual(session.phase, .waiting)
+        window.open([window.model.rows[1]], newWindow: false)
+        XCTAssertEqual(log.urls, [folder.appendingPathComponent("b.txt")], "another row at once")
+        window.open([window.model.rows[0]], newWindow: false)
+        XCTAssertEqual(log.urls.count, 1)
+        hold.release()
+        waitUntil { log.urls.count == 2 }
+        XCTAssertEqual(log.urls[1], folder.appendingPathComponent("c.txt"))
+    }
+
+    func testARowThatIsOnlyHiddenIsNotGone() throws {
+        let scratch = try Scratch()
+        let folder = try scratch.folder("a")
+        try scratch.file("a/.x", size: 3)
+        let services = try testServices(scratch)
+        services.view.value.showHidden = true
+        let manager = WindowManager(services: services, showsWindows: false)
+        let window = manager.newWindow(at: folder)
+        window.waitForRows(of: folder)
+        let session = try startRename(".x", in: window)
+        type("y.txt", in: session)
+        window.toggleHiddenFiles(nil)
+        waitUntil { FileManager.default.fileExists(atPath: folder.appendingPathComponent("y.txt").path) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent(".x").path))
+        XCTAssertNotEqual(window.list.statusBar.messageText, "„.x“ gibt es nicht mehr.")
+    }
+
+    func testTheFieldNeverJumpsToAHardLinkOfItsItem() throws {
+        let s = try setup(files: ["a.txt"])
+        try FileManager.default.linkItem(at: s.url("a.txt"), to: s.url("h.txt"))
+        s.window.model.reload()
+        waitUntil { s.window.model.rows.count == 2 }
+        let session = try startRename("a.txt", in: s.window)
+        try FileManager.default.removeItem(at: s.url("a.txt"))
+        s.window.model.reload()
+        waitUntil { s.window.renameSession == nil }
+        XCTAssertEqual(s.window.list.statusBar.messageText, "„a.txt“ gibt es nicht mehr.")
+        XCTAssertTrue(s.exists("h.txt"))
+        XCTAssertEqual(session.phase, .ended)
+    }
+
+    func testEnterPathDoesNothingWhileTheAnswerIsAwaited() throws {
+        let s = try setup(files: ["a.txt"])
+        let hold = Hold()
+        s.services.operations.hooks.beforeRun = { _ in hold.semaphore.wait() }
+        addTeardownBlock { hold.release() }
+        let session = try startRename("a.txt", in: s.window)
+        type("b.txt", in: session)
+        enter(session)
+        XCTAssertEqual(session.phase, .waiting)
+        XCTAssertFalse(isMenuEnabled(#selector(BrowserActions.enterPath(_:)), in: s.window))
+        hold.release()
+        waitUntil { s.window.renameSession == nil }
+        XCTAssertTrue(isMenuEnabled(#selector(BrowserActions.enterPath(_:)), in: s.window))
+    }
+
+    func testTabWithANameTheFilterHidesGoesOnAtOnce() throws {
+        let s = try setup(files: ["a1.txt", "a2.txt"])
+        s.window.model.filter = "a"
+        let session = try startRename("a1.txt", in: s.window)
+        type("x.txt", in: session)
+        let start = Date()
+        tab(session)
+        waitUntil { s.window.renameSession?.item.name == "a2.txt" }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1.5, "no wait for the limit")
+        escape(try XCTUnwrap(s.window.renameSession))
+    }
+
+    func testTheContextMenuOfTheWindowHasRenameForOneItemAfterPreview() throws {
+        let s = try setup(files: ["a.txt", "b.txt"])
+        s.window.list.showSelection(["a.txt"])
+        let one = s.window.list.contextMenu(forRow: 0)
+        let titles = one.items.map(\.title)
+        XCTAssertEqual(titles, ["Öffnen", "", "Vorschau", "Umbenennen", "Pfad kopieren"])
+        one.fire(at: try XCTUnwrap(titles.firstIndex(of: "Umbenennen")))
+        XCTAssertEqual(s.window.renameSession?.item.name, "a.txt")
+        escape(try XCTUnwrap(s.window.renameSession))
+        s.window.list.showSelection(["a.txt", "b.txt"])
+        XCTAssertFalse(s.window.list.contextMenu(forRow: 0).items.map(\.title).contains("Umbenennen"))
+    }
+
+    func testAClickIntoThePathBarEndsWithThePathBarAsFirstResponder() throws {
+        let s = try setup(files: ["a.txt"])
+        let session = try startRename("a.txt", in: s.window)
+        type("b.txt", in: session)
+        s.window.pathBar.beginEditing(text: "/tmp")
+        let responder = s.window.window?.firstResponder
+        XCTAssertTrue(responder is NSText, "\(String(describing: responder))")
+        XCTAssertFalse(responder === s.window.list.table)
+        XCTAssertTrue(s.window.pathBar.isEditing)
+        waitUntil { s.exists("b.txt") }
+        s.window.pathBar.cancelEditing()
+    }
+
+    func testAClickIntoTheSidebarEndsWithTheSidebarAsFirstResponder() throws {
+        let s = try setup(files: ["a.txt"])
+        let session = try startRename("a.txt", in: s.window)
+        type("b.txt", in: session)
+        let table = s.window.sidebar.table
+        XCTAssertEqual(s.window.window?.makeFirstResponder(table), true)
+        XCTAssertTrue(s.window.window?.firstResponder === table)
+        waitUntil { s.exists("b.txt") }
+    }
+
+    func testTheFieldStaysTheTopmostViewWhenRowsComeAndGo() throws {
+        let names = (0..<150).map { String(format: "file %03d.txt", $0) }
+        let s = try setup(files: names)
+        let list = s.window.list
+        list.showSelection(["file 010.txt"])
+        let session = try startRename("file 010.txt", in: s.window)
+        func isOnTop() -> Bool {
+            guard let frame = session.field.superview.map({ _ in session.field.convert(session.field.bounds, to: nil) }),
+                let theme = s.window.window?.contentView?.superview
+            else { return false }
+            let hit = theme.hitTest(theme.convert(NSPoint(x: frame.midX, y: frame.midY), from: nil))
+            return hit === session.field || hit?.isDescendant(of: session.field) == true
+        }
+        XCTAssertTrue(isOnTop())
+        // Scrolled out and back in: the table makes row views again.
+        list.scrollY = 3000
+        list.view.layoutSubtreeIfNeeded()
+        list.scrollY = 0
+        list.view.layoutSubtreeIfNeeded()
+        XCTAssertTrue(isOnTop())
+        // Rows are added.
+        for number in 0..<5 { try Data(count: 1).write(to: s.url(String(format: "aaa %d.txt", number))) }
+        s.window.model.reload()
+        waitUntil { s.window.model.rows.count == 155 }
+        list.view.layoutSubtreeIfNeeded()
+        XCTAssertTrue(isOnTop())
+        XCTAssertTrue(session.field.superview?.subviews.last === session.field)
         escape(session)
     }
 }

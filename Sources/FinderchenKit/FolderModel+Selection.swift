@@ -10,6 +10,9 @@ extension FolderModel {
         pendingSelection = names.isEmpty ? nil : (names, loadToken)
     }
 
+    /// Whether a wish of `select(whenShown:)` is still waiting for the load that holds its names.
+    public var hasSelectionWish: Bool { pendingSelection != nil }
+
     /// After a load of the current folder has committed its rows.
     func applyPendingSelection(raw: [FileItem]) {
         guard let (names, after) = pendingSelection else { return }
