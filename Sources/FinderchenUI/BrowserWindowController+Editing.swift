@@ -53,6 +53,7 @@ extension BrowserWindowController {
 
     private func renameEnded(_ session: RenameSession?) {
         guard let session else { return }
+        session.leftAtChange = changingFolder ? -1 : folderChanges
         if renameSession === session { renameSession = nil }
         if case let .renamed(name) = session.ending,
             let index = renameChain?.firstIndex(where: { $0.matches(session.committed ?? session.item) }) {
@@ -86,8 +87,11 @@ extension BrowserWindowController {
         return { [weak self, weak session] text in
             if let self, !self.isClosed {
                 self.list.statusBar.showMessage(text)
-                // Only what a commit by leaving says is kept through the change of folder that goes with it.
-                self.keptMessage = session?.leaving == true ? text : nil
+                // Only what a commit by leaving says is kept through the change of folder that goes with it: not when
+                // that change has happened already or is what let go of the field.
+                let left = session?.leftAtChange
+                let keep = session?.leaving == true && !self.changingFolder && (left == nil || left == self.folderChanges)
+                self.keptMessage = keep ? text : nil
             } else {
                 elsewhere?(text)
             }

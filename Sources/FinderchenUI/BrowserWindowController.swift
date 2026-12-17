@@ -42,6 +42,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     var renameTracker: ((RenameSession) -> Void)?
     /// What a session reported while leaving; the next change of folder leaves it on the status bar.
     var keptMessage: String?
+    /// Counts the changes of folder, so a kept message knows whether its change has come.
+    var folderChanges = 0
+    /// True while a change of folder lets go of the field.
+    var changingFolder = false
     /// The rows Tab goes through, as they were when the first field opened.
     var renameChain: [RenameStop]?
 

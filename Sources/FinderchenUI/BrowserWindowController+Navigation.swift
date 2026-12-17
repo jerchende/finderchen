@@ -54,9 +54,12 @@ extension BrowserWindowController {
             list.statusBar.clearMessage()
         }
         recentRenames = [:]
+        folderChanges += 1
         // A change of folder commits what is typed; the rename runs to its end in the old folder. A window that
         // only follows its renamed folder keeps the field.
+        changingFolder = true
         if !keepingField { renameSession?.commitAndDetach() }
+        changingFolder = false
         var next = Pending(kind: kind, folder: folder, select: select, scrollY: scrollY, leaving: leavingEntry())
         next.awaitsFirstChange = kind == .initial && folder.isSamePlace(as: model.folder)
         pending = next

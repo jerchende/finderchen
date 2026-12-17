@@ -1002,6 +1002,32 @@ extension RenameTests {
         XCTAssertEqual(s.window.list.statusBar.messageText, Strings.message(for: .colon, typed: "a:b"))
     }
 
+    func testAFailureAnsweredAfterLeavingIsNotKeptThroughTheNextChangeOfFolder() throws {
+        let s = try setup(files: ["a.txt", "b.txt"], folders: ["sub"])
+        let session = try startRename("a.txt", in: s.window)
+        type("b.txt", in: session)
+        s.window.go(to: s.folder.appendingPathComponent("sub", isDirectory: true))
+        s.window.waitForRows(of: s.folder.appendingPathComponent("sub", isDirectory: true))
+        waitUntil { s.window.list.statusBar.messageText != nil }
+        XCTAssertEqual(s.window.list.statusBar.messageText, "„b.txt“ gibt es hier schon.")
+        s.window.goBack(nil)
+        s.window.waitForRows(of: s.folder)
+        XCTAssertNil(s.window.list.statusBar.messageText)
+    }
+
+    func testAFieldClosedBecauseItsRowWasHiddenIsNoLeaving() throws {
+        let s = try setup(files: ["a.txt", "b.txt"], folders: ["sub"])
+        let session = try startRename("a.txt", in: s.window)
+        type("b.txt", in: session)
+        // Hidden from outside: the row goes while the file stays.
+        XCTAssertEqual(chflags(s.url("a.txt").path, UInt32(UF_HIDDEN)), 0)
+        s.window.model.reload()
+        waitUntil { s.window.list.statusBar.messageText == "„b.txt“ gibt es hier schon." }
+        s.window.go(to: s.folder.appendingPathComponent("sub", isDirectory: true))
+        s.window.waitForRows(of: s.folder.appendingPathComponent("sub", isDirectory: true))
+        XCTAssertNil(s.window.list.statusBar.messageText)
+    }
+
     func testAMessageOfAFieldThatIsStillOpenIsGoneAfterTheNextFolder() throws {
         let s = try setup(files: ["a.txt", "b.txt"], folders: ["sub"])
         let session = try startRename("a.txt", in: s.window)
