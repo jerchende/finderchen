@@ -84,6 +84,21 @@ final class FileMoverTests: XCTestCase {
         XCTAssertEqual(Array(names[0].unicodeScalars), Array(decomposed.unicodeScalars))
     }
 
+    /// On APFS a name keeps its bytes; HFS+ and ExFAT store every name decomposed whatever they are given.
+    func testPathFormKeepsTheBytesOfTheName() throws {
+        let temp = try TempFolder()
+        let folder = temp.url
+        let composed = folder.path + "/\u{00DC}ber.txt"
+        XCTAssertTrue(FileManager.default.createFile(atPath: folder.path + "/source.txt", contents: Data("x".utf8)))
+        XCTAssertTrue(FileManager.default.createFile(atPath: folder.path + "/other.txt", contents: Data("y".utf8)))
+
+        try FileMover.move(path: folder.path + "/source.txt", to: composed)
+
+        let names = (FileChecks.names(atPath: folder.path) ?? []).map { Array($0.utf8) }
+        XCTAssertTrue(names.contains(Array("\u{00DC}ber.txt".utf8)), "\(names)")
+        assertFailure(.taken) { try FileMover.move(path: folder.path + "/other.txt", to: composed) }
+    }
+
     func testMissingSourceIsGone() throws {
         let temp = try TempFolder()
         assertFailure(.gone) {

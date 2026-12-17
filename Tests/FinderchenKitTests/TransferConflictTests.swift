@@ -235,15 +235,19 @@ final class TransferConflictTests: XCTestCase {
         let f = try TransferFixture()
         try f.write("new", "src/A.txt")
         try f.write("old", "dst/A.txt")
-        // A locked file cannot be renamed: the Trash takes the old one, then the new one fails to move in.
-        XCTAssertEqual(lchflags(f.url("src/A.txt").path, UInt32(UF_IMMUTABLE)), 0)
-        let before = treeSnapshot(f.root)
+        let before = treeSnapshot(f.url("dst"))
         let decider = ScriptedDecider([(.replace, false)], onFailure: { _ in .skip })
+        let transfer = f.transfer(.move, ["src/A.txt"], to: "dst", decider: decider)
+        // Locked after the checks: the Trash takes the old one, then the new one cannot be renamed.
+        transfer.beforeTakingOldName = { _ in lchflags(f.url("src/A.txt").path, UInt32(UF_IMMUTABLE)) }
+        try transfer.prepare()
 
-        let outcome = try f.run(.move, ["src/A.txt"], to: "dst", decider: decider)
+        let outcome = transfer.run()
 
         XCTAssertEqual(decider.failures.map(\.reason), [.locked])
-        XCTAssertEqual(treeSnapshot(f.root), before, "the old file is back where it was")
+        XCTAssertEqual(treeSnapshot(f.url("dst")), before, "the old file is back where it was")
+        XCTAssertEqual(names(f, "Trash"), [])
+        XCTAssertEqual(f.text("src/A.txt"), "new")
         XCTAssertEqual(outcome.undo, [])
     }
 

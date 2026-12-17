@@ -176,6 +176,38 @@ final class TransferTests: XCTestCase {
         XCTAssertEqual(f.text("dst/A.txt"), "a")
     }
 
+    func testLockedSourceOfAMoveIsAskedFirst() throws {
+        let f = try TransferFixture()
+        try f.write("new", "src/A.txt")
+        try f.write("old", "dst/A.txt")
+        XCTAssertEqual(lchflags(f.url("src/A.txt").path, UInt32(UF_IMMUTABLE)), 0)
+        let before = treeSnapshot(f.root)
+        let decider = ScriptedDecider(onFailure: { _ in .skip })
+
+        let outcome = try f.run(.move, ["src/A.txt"], to: "dst", decider: decider)
+
+        XCTAssertEqual(decider.failures, [FileFailure(url: f.url("src/A.txt"), reason: .locked)])
+        XCTAssertEqual(decider.conflicts.count, 0, "nothing asked about an item that cannot go")
+        XCTAssertEqual(treeSnapshot(f.root), before)
+        XCTAssertEqual(outcome.skipped, [f.url("src/A.txt")])
+
+        // Copying it is fine, lock included.
+        try f.run(.copy, ["src/A.txt"], to: "src")
+        XCTAssertEqual(f.text("src/A Kopie.txt"), "new")
+    }
+
+    func testHardLinksAreTwoItems() throws {
+        let f = try TransferFixture()
+        try f.write("shared", "src/x.txt")
+        XCTAssertEqual(link(f.url("src/x.txt").path, f.url("src/y.txt").path), 0)
+        try f.temp.folder("dst")
+
+        let outcome = try f.run(.copy, ["src/x.txt", "src/y.txt"], to: "dst")
+
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: f.url("dst").path)), ["x.txt", "y.txt"])
+        XCTAssertEqual(outcome.skipped, [])
+    }
+
     // MARK: - Cancel
 
     func testCancelKeepsFinishedItemsAndLeavesNoPartial() throws {

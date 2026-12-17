@@ -1,45 +1,88 @@
 import Darwin
 import Foundation
 
+/// An item by path, for the system calls, and by URL, for results and messages. A URL turns names into their
+/// decomposed Unicode form, so paths below a known place are built from names exactly as they are stored.
+struct ItemPath {
+    let path: String
+    let url: URL
+
+    init(_ url: URL) {
+        path = url.path
+        self.url = url
+    }
+
+    private init(path: String, url: URL) {
+        self.path = path
+        self.url = url
+    }
+
+    func child(_ name: String) -> ItemPath {
+        ItemPath(path: path + "/" + name, url: url.appendingPathComponent(name, isDirectory: false))
+    }
+}
+
+/// One entry of a folder listing: the stored name and what `lstat` said about it.
+struct ListedItem {
+    let name: String
+    let info: stat
+}
+
 /// Small questions to the file system that transfers ask before and while they change anything.
 enum FileChecks {
     /// `lstat`: never follows a link.
-    static func info(_ url: URL) -> stat? {
+    static func info(_ path: String) -> stat? {
         var result = stat()
-        return lstat(url.path, &result) == 0 ? result : nil
+        return lstat(path, &result) == 0 ? result : nil
     }
+
+    static func info(_ url: URL) -> stat? { info(url.path) }
 
     static func isFolder(_ info: stat) -> Bool { info.st_mode & S_IFMT == S_IFDIR }
 
+    static func isLocked(_ info: stat) -> Bool { info.st_flags & (UInt32(UF_IMMUTABLE) | UInt32(SF_IMMUTABLE)) != 0 }
+
     /// The folder and every folder above it, as the kernel walks `..` (physically, after links), up to the root.
-    static func chain(ofFolder url: URL) -> [Identity] {
+    static func chain(ofFolder path: String) -> [Identity] {
         var result: [Identity] = []
-        var path = url.path
+        var current = path
         for _ in 0..<1024 {
             var info = stat()
-            guard stat(path, &info) == 0 else { break }
+            guard stat(current, &info) == 0 else { break }
             let identity = Identity(info)
             if result.last == identity { break }  // ".." of the root is the root
             result.append(identity)
-            path += "/.."
+            current += "/.."
         }
         return result
     }
 
-    /// The item and everything above it.
-    static func chain(ofItem url: URL) -> [Identity] {
-        (Identity(path: url.path).map { [$0] } ?? []) + chain(ofFolder: url.deletingLastPathComponent())
+    /// The name of the item itself as the file system stores it, in its own Unicode form. Never follows a link.
+    static func storedName(_ path: String) -> String? {
+        var list = attrlist()
+        list.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        list.commonattr = attrgroup_t(ATTR_CMN_NAME)
+        var buffer = [UInt8](repeating: 0, count: 4 + MemoryLayout<attrreference_t>.size + 1024 * 4)
+        let count = buffer.count
+        guard getattrlist(path, &list, &buffer, count, UInt32(FSOPT_NOFOLLOW)) == 0 else { return nil }
+        return buffer.withUnsafeBytes { raw -> String? in
+            let reference = raw.loadUnaligned(fromByteOffset: 4, as: attrreference_t.self)
+            let start = 4 + Int(reference.attr_dataoffset)
+            let length = Int(reference.attr_length) - 1  // without the closing zero
+            guard length > 0, start + length <= raw.count else { return nil }
+            return String(decoding: raw[start..<start + length], as: UTF8.self)
+        }
     }
 
-    static func kind(of url: URL, info: stat) -> FileItem.Kind {
-        isFolder(info) ? DirectoryReader.folderKind(named: url.lastPathComponent) : .file
+    static func kind(named name: String, info: stat) -> FileItem.Kind {
+        isFolder(info) ? DirectoryReader.folderKind(named: name) : .file
     }
 
     static func facts(_ url: URL, info: stat) -> FileFacts {
         let isRegular = info.st_mode & S_IFMT == S_IFREG
         let seconds = TimeInterval(info.st_mtimespec.tv_sec) + TimeInterval(info.st_mtimespec.tv_nsec) / 1_000_000_000
         return FileFacts(
-            url: url, kind: kind(of: url, info: info), size: isRegular ? Int64(info.st_size) : nil,
+            url: url, kind: kind(named: url.lastPathComponent, info: info), size: isRegular ? Int64(info.st_size) : nil,
             modified: Date(timeIntervalSince1970: seconds))
     }
 
@@ -52,26 +95,52 @@ enum FileChecks {
         }
     }
 
-    /// Names in a folder exactly as stored, sorted by their bytes.
-    static func names(in folder: URL) throws -> [String] {
-        guard let names = names(atPath: folder.path) else { throw FileFailure(url: folder, errno: errno) }
-        return names
-    }
-
-    /// `nil` with `errno` set when the folder cannot be read. Paths keep the Unicode form of stored names.
+    /// `nil` with `errno` set when the folder cannot be read. Sorted by the bytes of the names.
     static func names(atPath path: String) -> [String]? {
         OwnTree.names(in: path)?.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
     }
 
+    /// Lists a real folder (never through a link) that must still be the item with `expected`, through one
+    /// descriptor, so its entries cannot come from anywhere else. Sorted by the bytes of the names.
+    static func list(_ folder: ItemPath, expected: Identity) throws -> [ListedItem] {
+        let descriptor = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard descriptor >= 0 else {
+            let code = errno
+            throw [ENOTDIR, ELOOP].contains(code) ? FileFailure(url: folder.url, reason: .changed)
+                : FileFailure(url: folder.url, errno: code)
+        }
+        var own = stat()
+        guard fstat(descriptor, &own) == 0, Identity(own) == expected, let directory = fdopendir(descriptor) else {
+            close(descriptor)
+            throw FileFailure(url: folder.url, reason: .changed)
+        }
+        defer { closedir(directory) }
+        var items: [ListedItem] = []
+        errno = 0
+        while let entry = readdir(directory) {
+            let name = withUnsafePointer(to: &entry.pointee.d_name) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(entry.pointee.d_namlen) + 1) { String(cString: $0) }
+            }
+            if name != "." && name != ".." {
+                var info = stat()
+                // Gone in the meantime: not listed.
+                if fstatat(descriptor, name, &info, AT_SYMLINK_NOFOLLOW) == 0 { items.append(ListedItem(name: name, info: info)) }
+            }
+            errno = 0
+        }
+        if errno != 0 { throw FileFailure(url: folder.url, errno: errno) }
+        return items.sorted { $0.name.utf8.lexicographicallyPrecedes($1.name.utf8) }
+    }
+
     /// Data of the regular files in a tree, as `TreeCopier` reports it. Unreadable parts count nothing.
-    static func regularBytes(_ url: URL) -> Int64 {
+    static func regularBytes(_ path: String) -> Int64 {
         var total: Int64 = 0
-        var pending = [url]
+        var pending = [path]
         while let next = pending.popLast() {
             guard let info = info(next) else { continue }
             switch info.st_mode & S_IFMT {
             case S_IFREG: total += Int64(info.st_size)
-            case S_IFDIR: pending += ((try? names(in: next)) ?? []).map { next.appendingPathComponent($0, isDirectory: false) }
+            case S_IFDIR: pending += (OwnTree.names(in: next) ?? []).map { next + "/" + $0 }
             default: break
             }
         }
@@ -79,23 +148,23 @@ enum FileChecks {
     }
 
     /// Throws unless new items can be created in `folder` (`url` is the item named in the failure).
-    static func requireWritable(_ folder: URL, naming url: URL) throws {
+    static func requireWritable(_ folder: String, naming url: URL) throws {
         var info = stat()
-        guard stat(folder.path, &info) == 0 else { throw FileFailure(url: url, errno: errno) }
+        guard stat(folder, &info) == 0 else { throw FileFailure(url: url, errno: errno) }
         guard isFolder(info) else { throw FileFailure(url: url, errno: ENOTDIR) }
         var volume = statfs()
-        if statfs(folder.path, &volume) == 0, volume.f_flags & UInt32(MNT_RDONLY) != 0 {
+        if statfs(folder, &volume) == 0, volume.f_flags & UInt32(MNT_RDONLY) != 0 {
             throw FileFailure(url: url, reason: .readOnlyVolume)
         }
-        if info.st_flags & (UInt32(UF_IMMUTABLE) | UInt32(SF_IMMUTABLE)) != 0 { throw FileFailure(url: url, reason: .locked) }
-        guard access(folder.path, W_OK) == 0 else { throw FileFailure(url: url, errno: errno) }
+        if isLocked(info) { throw FileFailure(url: url, reason: .locked) }
+        guard access(folder, W_OK) == 0 else { throw FileFailure(url: url, errno: errno) }
     }
 
     /// Removes a tree finderchen made, or one the user agreed to delete, while it is still `identity`.
     /// Answers whether nothing lies at the path any more.
     @discardableResult
-    static func removeOwn(_ url: URL, identity: Identity) -> Bool {
-        OwnTree.remove(url.path, created: identity)
-        return info(url) == nil
+    static func removeOwn(_ path: String, identity: Identity) -> Bool {
+        OwnTree.remove(path, created: identity)
+        return info(path) == nil
     }
 }

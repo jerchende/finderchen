@@ -2,9 +2,10 @@ import Darwin
 import Foundation
 
 /// Copies, moves or receives items into one folder. `prepare` checks and asks everything known at the start
-/// and changes nothing; `run` does the work. Both block, so they belong on a background queue; `run` follows
-/// `prepare`, never at the same time. A conflict that appears on the way is asked when it is met, and nothing
-/// is ever overwritten: an item that is replaced goes to the Trash (or, with the user's consent, is deleted).
+/// and changes nothing; `run` does the work. Both block, so they belong on a background queue; each runs once,
+/// `run` after `prepare`, never at the same time. Before an item is touched, its source must still be the item
+/// that was planned and its target the item the user answered for; otherwise the user is asked again. Nothing
+/// is ever overwritten, and an item this transfer placed itself is never replaced or merged into.
 public final class Transfer: @unchecked Sendable {
     let request: TransferRequest
     let environment: OperationEnvironment
@@ -14,14 +15,33 @@ public final class Transfer: @unchecked Sendable {
     let answers: ConflictAnswers
 
     private var plan: TransferPlanner.Plan?
+    private var hasRun = false
     var outcome = OperationOutcome()
+    /// Undo steps per placed unit, in the order things happened; a unit's steps can be dropped later.
+    var undoGroups: [[UndoStep]] = []
     private var progress = TransferProgress(items: 0, totalItems: 0, bytes: 0, totalBytes: 0)
     /// The failure the user answered with cancel, for `outcome.failure`.
     var cancellingFailure: FileFailure?
     /// Top-level items still to come, for `Conflict.hasMore` of conflicts met on the way.
     private var remainingTop = 0
-    /// Tests only: runs after an item moved across volumes was placed, before its originals are removed.
+    /// What this transfer placed, by identity and by path (ExFAT changes inode numbers).
+    private var ownIdentities: Set<Identity> = []
+    private var ownPaths: Set<String> = []
+    /// Moves across volumes whose originals wait for the next sync.
+    var pendingRemovals: [PendingRemoval] = []
+    var lastSync = Date()
+
+    /// Tests only: runs after an item moved across volumes was placed, before its originals wait for removal.
     var beforeRemovingOriginals: ((URL) -> Void)?
+    /// Tests only: runs after the old item left its name and before the new one takes it.
+    var beforeTakingOldName: ((URL) -> Void)?
+    /// Tests only: runs after a copy is complete under its partial name.
+    var afterStaging: ((URL) -> Void)?
+    /// Syncs the volume of a path; `sync_volume_np` except in tests. Answers 0 or an error code.
+    var syncVolume: (String) -> Int32 = { path in
+        let code = sync_volume_np(path, SYNC_VOLUME_FULLSYNC | SYNC_VOLUME_WAIT)
+        return code == -1 ? errno : code
+    }
 
     public init(
         _ request: TransferRequest, environment: OperationEnvironment, control: OperationControl,
@@ -35,9 +55,10 @@ public final class Transfer: @unchecked Sendable {
         answers = ConflictAnswers(decider: decider)
     }
 
-    /// Throws a `FileFailure` when a source cannot be transferred at all, `Cancelled` when the user cancels a
-    /// conflict. Either way nothing has changed.
+    /// Throws a `FileFailure` when a source cannot be transferred at all, `Cancelled` when the user cancels.
+    /// Either way nothing has changed.
     public func prepare() throws {
+        precondition(plan == nil && !hasRun, "prepare runs once, before run")
         let planner = TransferPlanner(
             request: request, environment: environment, control: control, decider: decider, answers: answers)
         let plan = try planner.plan()
@@ -49,24 +70,34 @@ public final class Transfer: @unchecked Sendable {
 
     /// Transfers what `prepare` planned. Finished items stay when the transfer is cancelled or fails.
     public func run() -> OperationOutcome {
-        guard let plan else { return outcome }
+        guard let plan, !hasRun else { preconditionFailure("run follows a successful prepare, once") }
+        hasRun = true
         outcome.skipped = plan.skipped
         remainingTop = plan.items.count
+        lastSync = Date()
         do {
             for item in plan.items {
                 remainingTop -= 1
                 try transfer(item, isTop: true)
             }
+            try removeOriginals(asking: true)
         } catch {
-            outcome.isCancelled = true
-            outcome.failure = cancellingFailure ?? (error as? FileFailure)
+            if error is Cancelled {
+                outcome.isCancelled = true
+                outcome.failure = cancellingFailure
+            } else {
+                outcome.failure = error as? FileFailure ?? FileFailure(url: request.folder, reason: .other(0))
+            }
+            // What was finished keeps its place; its originals go after the sync as well.
+            try? removeOriginals(asking: false)
         }
+        outcome.undo = undoGroups.flatMap { $0 }
         return outcome
     }
 
     var isMove: Bool { request.kind != .copy }
 
-    // MARK: - Progress
+    // MARK: - Progress and records
 
     func addBytes(_ amount: Int64) {
         guard amount != 0 else { return }
@@ -80,6 +111,25 @@ public final class Transfer: @unchecked Sendable {
         progress.totalItems = max(progress.totalItems, progress.items)
         report(progress)
     }
+
+    func openUndoGroup() -> Int {
+        undoGroups.append([])
+        return undoGroups.count - 1
+    }
+
+    func rememberOwn(_ item: ItemPath, identity: Identity?) {
+        if let identity { ownIdentities.insert(identity) }
+        ownPaths.insert(Self.pathKey(item.path))
+    }
+
+    /// Whether the item at `item` is one this transfer placed.
+    func isOwn(_ item: ItemPath, info: stat) -> Bool {
+        ownIdentities.contains(Identity(info)) || ownPaths.contains(Self.pathKey(item.path))
+    }
+
+    /// Paths compared as a case- and form-insensitive volume does; on a sensitive one this errs toward
+    /// keeping both.
+    private static func pathKey(_ path: String) -> String { path.decomposedStringWithCanonicalMapping.lowercased() }
 
     // MARK: - Answers
 
@@ -105,11 +155,10 @@ public final class Transfer: @unchecked Sendable {
         return choice
     }
 
-    /// For a conflict met on the way: what to do with an item whose name is taken now.
-    func askLater(source: URL, target: URL, targetInfo: stat) throws -> ConflictChoice {
-        guard let sourceInfo = FileChecks.info(source) else { throw FileFailure(url: source, errno: errno) }
+    /// For a conflict met on the way. `source` is the new item as it is now (a finished copy, or the original).
+    func askLater(source: URL, sourceInfo: stat, target: ItemPath, targetInfo: stat) throws -> ConflictChoice {
         let sourceFacts = FileChecks.facts(source, info: sourceInfo)
-        let targetFacts = FileChecks.facts(target, info: targetInfo)
+        let targetFacts = FileChecks.facts(target.url, info: targetInfo)
         let conflict = Conflict(
             source: sourceFacts, target: targetFacts, pair: FileChecks.pair(sourceFacts, targetFacts),
             hasMore: remainingTop > 0)
@@ -120,69 +169,5 @@ public final class Transfer: @unchecked Sendable {
     /// Whether replacing the item would take away a source of this transfer.
     func containsSource(_ identity: Identity) -> Bool {
         plan?.sourceChains.contains { $0.contains(identity) } ?? false
-    }
-
-    // MARK: - Items
-
-    /// One planned item: decides against the target as it is now, then places, merges or skips it.
-    private func transfer(_ item: PlannedItem, isTop: Bool) throws {
-        try control.checkpoint()
-        switch item.decision {
-        case .skip:
-            return countItem()
-        case .stay:
-            if isTop { outcome.placed.append(item.source) }
-            return countItem()
-        case .copyBeside:
-            return try place(item, choice: nil, isTop: isTop)
-        case .place, .answered:
-            break
-        }
-        let target = item.target
-        let found = try answering { () -> (ConflictChoice, Identity, [String: PlannedItem])? in
-            guard let info = FileChecks.info(target) else { return nil }
-            let identity = Identity(info)
-            // The answer from `prepare` holds only for the very item the user saw.
-            if case .answered(let choice, target: identity, children: let children) = item.decision {
-                return (choice, identity, children)
-            }
-            return (try askLater(source: item.source, target: target, targetInfo: info), identity, [:])
-        }
-        guard let found else {
-            outcome.skipped.append(item.source)
-            return countItem()
-        }
-        guard let current = found else { return try place(item, choice: nil, isTop: isTop) }
-        let (choice, identity, children) = current
-        switch choice {
-        case .skip:
-            outcome.skipped.append(item.source)
-            countItem()
-        case .merge:
-            try merge(item, children: children, isTop: isTop)
-        case .keepBoth, .replace:
-            try place(item, choice: (choice, identity), isTop: isTop)
-        }
-    }
-
-    /// Puts the children of a folder into the folder of the same name, one by one, each with its own conflicts.
-    /// A move removes the emptied source folder afterwards.
-    private func merge(_ item: PlannedItem, children: [String: PlannedItem], isTop: Bool) throws {
-        let target = item.target
-        guard let names = try answering({ try FileChecks.names(in: item.source) }) else {
-            outcome.skipped.append(item.source)
-            return countItem()
-        }
-        for name in names {
-            let source = item.source.appendingPathComponent(name, isDirectory: false)
-            let child = children[source.lastPathComponent]
-                ?? PlannedItem(source: source, folder: target, name: source.lastPathComponent, decision: .place)
-            try transfer(child, isTop: false)
-        }
-        // Fails while anything is left in it: skipped children, or new ones.
-        if isMove, rmdir(item.source.path) == 0, request.kind == .move {
-            outcome.undo.append(.recreateFolder(item.source))
-        }
-        if isTop { outcome.placed.append(target) }
     }
 }

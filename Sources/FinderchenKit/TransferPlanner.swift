@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-/// What `prepare` decided for one item. `run` looks at the target again before it acts on the decision.
+/// What `prepare` decided for one item. `run` looks at the source and the target again before it acts.
 struct PlannedItem {
     enum Decision {
         /// The name was free.
@@ -15,12 +15,16 @@ struct PlannedItem {
         case answered(ConflictChoice, target: Identity, children: [String: PlannedItem])
     }
 
-    let source: URL
-    let folder: URL
+    let source: ItemPath
+    /// The source's name as stored; the item keeps it in the target folder.
     let name: String
+    let folder: ItemPath
+    /// The source as it was planned: an item found there later is not the one the user chose.
+    var identity: Identity
+    var isFolder: Bool
     var decision: Decision
 
-    var target: URL { folder.appendingPathComponent(name, isDirectory: false) }
+    var target: ItemPath { folder.child(name) }
 }
 
 /// The user's answers to conflicts. "For all" holds for the rest of one transfer, per pair.
@@ -67,22 +71,23 @@ struct TransferPlanner {
     private var isMove: Bool { request.kind != .copy }
 
     func plan() throws -> Plan {
-        let folder = request.folder
-        try FileChecks.requireWritable(folder, naming: folder)
-        let folderChain = FileChecks.chain(ofFolder: folder)
+        let folder = ItemPath(request.folder)
+        try FileChecks.requireWritable(folder.path, naming: folder.url)
+        let folderChain = FileChecks.chain(ofFolder: folder.path)
         var skipped: [URL] = []
         let sources = try look(at: request.sources, skipped: &skipped)
 
         for source in sources {
             if FileChecks.isFolder(source.info), folderChain.contains(Identity(source.info)) {
-                throw FileFailure(url: source.url, reason: .intoItself)
+                throw FileFailure(url: source.item.url, reason: .intoItself)
             }
-            if isMove { try FileChecks.requireWritable(source.url.deletingLastPathComponent(), naming: source.url) }
+            if isMove { try FileChecks.requireWritable(source.folderPath, naming: source.item.url) }
         }
         let chains = sources.map { [Identity($0.info)] + $0.parents }
-        let level = sources.map { source -> Candidate in
-            let isBeside = source.parents.first != nil && source.parents.first == folderChain.first
-            return Candidate(url: source.url, info: source.info, isBeside: isBeside)
+        let level = sources.map { source in
+            Candidate(
+                source: source.item, name: source.name, info: source.info,
+                isBeside: source.parents.first != nil && source.parents.first == folderChain.first)
         }
         let items = try decide(level, into: folder, moreAfter: false, chains: chains, skipped: &skipped)
         var plan = Plan(items: items, skipped: skipped, sourceChains: chains, totalItems: 0, totalBytes: 0)
@@ -93,36 +98,49 @@ struct TransferPlanner {
     // MARK: - Sources
 
     private struct Source {
-        let url: URL
+        let item: ItemPath
+        let folderPath: String
+        let name: String
         let info: stat
         let parents: [Identity]
     }
 
-    /// Looks at every source; a vanished one goes through the decider. Doubles and items whose folder is
-    /// in the list as well are dropped.
+    /// Looks at every source; a vanished one, and for a move a locked one, goes through the decider. Doubles
+    /// (same folder, same stored name) and items whose folder is in the list as well are dropped.
     private func look(at urls: [URL], skipped: inout [URL]) throws -> [Source] {
         var found: [Source] = []
         for url in urls {
-            guard let info = try lookAt(url) else {
+            let item = ItemPath(url)
+            guard let (info, name) = try lookAt(item) else {
                 skipped.append(url)
                 continue
             }
-            found.append(Source(url: url, info: info, parents: FileChecks.chain(ofFolder: url.deletingLastPathComponent())))
+            let folderPath = url.deletingLastPathComponent().path
+            found.append(
+                Source(
+                    item: item, folderPath: folderPath, name: name, info: info,
+                    parents: FileChecks.chain(ofFolder: folderPath)))
         }
         let identities = found.map { Identity($0.info) }
         return found.enumerated().filter { index, source in
-            let own = identities[index]
-            if identities[..<index].contains(own) { return false }
-            return !identities.contains { $0 != own && source.parents.contains($0) }
+            let isDouble = found[..<index].contains { $0.name == source.name && $0.parents.first == source.parents.first }
+            return !isDouble && !identities.contains { $0 != identities[index] && source.parents.contains($0) }
         }.map(\.element)
     }
 
-    /// `nil` when the user skipped it.
-    private func lookAt(_ url: URL) throws -> stat? {
+    /// The item and its stored name; `nil` when the user skipped it.
+    private func lookAt(_ item: ItemPath) throws -> (stat, String)? {
         while true {
             try control.checkpoint()
-            if let info = FileChecks.info(url) { return info }
-            switch decider.handle(FileFailure(url: url, errno: errno)) {
+            let failure: FileFailure
+            if let info = FileChecks.info(item.path), let name = FileChecks.storedName(item.path) {
+                // A locked item can be copied but never leave its place.
+                guard isMove, FileChecks.isLocked(info) else { return (info, name) }
+                failure = FileFailure(url: item.url, reason: .locked)
+            } else {
+                failure = FileFailure(url: item.url, errno: errno)
+            }
+            switch decider.handle(failure) {
             case .retry: continue
             case .skip: return nil
             case .cancel: throw Cancelled()
@@ -133,34 +151,33 @@ struct TransferPlanner {
     // MARK: - Conflicts
 
     private struct Candidate {
-        let url: URL
+        let source: ItemPath
+        let name: String
         let info: stat
         let isBeside: Bool
     }
 
     private func decide(
-        _ candidates: [Candidate], into folder: URL, moreAfter: Bool, chains: [[Identity]], skipped: inout [URL]
+        _ candidates: [Candidate], into folder: ItemPath, moreAfter: Bool, chains: [[Identity]], skipped: inout [URL]
     ) throws -> [PlannedItem] {
-        let targets = candidates.map { candidate in
-            candidate.isBeside ? nil
-                : FileChecks.info(folder.appendingPathComponent(candidate.url.lastPathComponent, isDirectory: false))
-        }
+        let targets = candidates.map { $0.isBeside ? nil : FileChecks.info(folder.child($0.name).path) }
         let lastConflict = targets.lastIndex { $0 != nil } ?? -1
         var items: [PlannedItem] = []
         for (index, candidate) in candidates.enumerated() {
             try control.checkpoint()
-            let name = candidate.url.lastPathComponent
-            var item = PlannedItem(source: candidate.url, folder: folder, name: name, decision: .place)
+            var item = PlannedItem(
+                source: candidate.source, name: candidate.name, folder: folder, identity: Identity(candidate.info),
+                isFolder: FileChecks.isFolder(candidate.info), decision: .place)
             defer { items.append(item) }
             if candidate.isBeside {
                 item.decision = isMove ? .stay : .copyBeside
                 continue
             }
             guard let targetInfo = targets[index] else { continue }
-            let target = folder.appendingPathComponent(name, isDirectory: false)
+            let target = item.target
             let more = index < lastConflict || moreAfter
-            let sourceFacts = FileChecks.facts(candidate.url, info: candidate.info)
-            let targetFacts = FileChecks.facts(target, info: targetInfo)
+            let sourceFacts = FileChecks.facts(candidate.source.url, info: candidate.info)
+            let targetFacts = FileChecks.facts(target.url, info: targetInfo)
             let conflict = Conflict(
                 source: sourceFacts, target: targetFacts, pair: FileChecks.pair(sourceFacts, targetFacts), hasMore: more)
             guard let choice = answers.answer(conflict) else { throw Cancelled() }
@@ -168,15 +185,19 @@ struct TransferPlanner {
             var children: [String: PlannedItem] = [:]
             switch choice {
             case .skip:
-                skipped.append(candidate.url)
+                skipped.append(candidate.source.url)
                 item.decision = .skip
                 continue
             case .replace:
-                if chains.contains(where: { $0.contains(identity) }) { throw FileFailure(url: target, reason: .containsSource) }
+                if chains.contains(where: { $0.contains(identity) }) { throw FileFailure(url: target.url, reason: .containsSource) }
             case .merge:
-                let inner = try FileChecks.names(in: candidate.url).compactMap { childName -> Candidate? in
-                    let url = candidate.url.appendingPathComponent(childName, isDirectory: false)
-                    return FileChecks.info(url).map { Candidate(url: url, info: $0, isBeside: false) }
+                guard let listed = try listChildren(of: candidate) else {
+                    skipped.append(candidate.source.url)
+                    item.decision = .skip
+                    continue
+                }
+                let inner = listed.map {
+                    Candidate(source: candidate.source.child($0.name), name: $0.name, info: $0.info, isBeside: false)
                 }
                 for child in try decide(inner, into: target, moreAfter: more, chains: chains, skipped: &skipped) {
                     children[child.name] = child
@@ -187,6 +208,25 @@ struct TransferPlanner {
             item.decision = .answered(choice, target: identity, children: children)
         }
         return items
+    }
+
+    /// `nil` when the user skipped the folder after a failure.
+    private func listChildren(of candidate: Candidate) throws -> [ListedItem]? {
+        var expected = Identity(candidate.info)
+        while true {
+            do {
+                return try FileChecks.list(candidate.source, expected: expected)
+            } catch let failure as FileFailure {
+                switch decider.handle(failure) {
+                case .retry:
+                    // Looks at the folder as it is now.
+                    if let info = FileChecks.info(candidate.source.path) { expected = Identity(info) }
+                    continue
+                case .skip: return nil
+                case .cancel: throw Cancelled()
+                }
+            }
+        }
     }
 
     // MARK: - Totals
@@ -204,8 +244,8 @@ struct TransferPlanner {
                 break
             }
             plan.totalItems += 1
-            if !isMove || !environment.isSameVolume(item.source, item.folder) {
-                plan.totalBytes += FileChecks.regularBytes(item.source)
+            if !isMove || !environment.isSameVolume(item.source.url, item.folder.url) {
+                plan.totalBytes += FileChecks.regularBytes(item.source.path)
             }
         }
     }

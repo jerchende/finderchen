@@ -2,25 +2,32 @@ import Darwin
 import Foundation
 
 /// Placing one item: a copy is completed under a partial name first, a move within a volume keeps the item at
-/// its source until its new name is certain. Only then does an old item leave its place.
+/// its source until its new name is certain. Only then does an old item leave its place. Names are built from
+/// the stored names, so they keep their bytes.
 extension Transfer {
+    enum Choice {
+        case plain, keepBoth
+        /// Instead of the old item with this identity.
+        case replace(Identity)
+    }
+
     /// The new item, ready to take its name.
     enum Ready {
-        case copy(URL, partial: String, result: CopyResult, identity: Identity, bytes: Int64)
-        case original(URL)
+        case copy(ItemPath, partial: String, result: CopyResult, identity: Identity, bytes: Int64)
+        case original(ItemPath)
 
-        var url: URL {
+        var item: ItemPath {
             switch self {
-            case .copy(let url, _, _, _, _): return url
-            case .original(let url): return url
+            case .copy(let item, _, _, _, _): return item
+            case .original(let item): return item
             }
         }
     }
 
     enum Placement {
-        case placed(URL)
+        case placed(ItemPath)
         /// The name is taken by an item the user has not answered for.
-        case taken(URL, stat)
+        case taken(ItemPath, stat)
         /// The old item is gone: the plain name is free.
         case free
         /// A generated name got taken in the meantime: make the next one.
@@ -28,62 +35,76 @@ extension Transfer {
         case skipped
     }
 
-    /// Places one item under its own name (`choice` nil), a numbered one (keep both), or instead of the old
-    /// item with the given identity (replace).
-    func place(_ item: PlannedItem, choice initial: (ConflictChoice, Identity)?, isTop: Bool) throws {
+    func place(_ item: PlannedItem, choice initial: Choice, isTop: Bool) throws {
         var choice = initial
         var ready: Ready?
         var forceCopy = false
+        let group = openUndoGroup()
         do {
             for _ in 0..<1000 {
                 try control.checkpoint()
                 if ready == nil {
                     guard let staged = try answering({ try stage(item, forceCopy: forceCopy) }), let staged else {
-                        return skip(item, ready: nil)
+                        return skip(item.source.url)
                     }
                     ready = staged
+                    if case .copy(let partial, _, _, _, _) = staged { afterStaging?(partial.url) }
                 }
                 guard let current = ready else { continue }
                 try control.checkpoint()  // a cancel before the final name leaves nothing behind
                 let placement: Placement
                 do {
-                    placement = try put(current, item, choice)
+                    placement = try put(current, item, choice, group: group)
                 } catch let failure as FileFailure {
                     if case .original = current, failure.reason == .other(EXDEV) {
                         forceCopy = true  // another volume after all: copy and remove instead
                         ready = nil
                         continue
                     }
-                    if case .skip = try ask(failure) { return skip(item, ready: current) }
+                    if case .skip = try ask(failure) { return discardAndSkip(item, ready: current) }
                     continue
                 }
                 switch placement {
                 case .placed(let final):
-                    return finish(current, at: final, item: item, isTop: isTop)
+                    ready = nil  // it has its name now: nothing to discard whatever happens next
+                    return try finish(current, at: final, item: item, isTop: isTop, group: group)
                 case .retryName:
                     continue
                 case .free:
-                    choice = nil
+                    choice = .plain
                 case .skipped:
-                    return skip(item, ready: current)
+                    return discardAndSkip(item, ready: current)
                 case .taken(let target, let info):
-                    let answer = try askLater(source: item.source, target: target, targetInfo: info)
-                    if answer == .skip { return skip(item, ready: current) }
+                    if isOwn(target, info: info) {
+                        choice = .keepBoth
+                        continue
+                    }
+                    // The new item as it is now: a finished copy is asked about, not thrown away.
+                    guard let now = FileChecks.info(current.item.path) else {
+                        if case .skip = try ask(FileFailure(url: item.source.url, errno: errno)) {
+                            return discardAndSkip(item, ready: current)
+                        }
+                        continue
+                    }
+                    let answer = try askLater(source: item.source.url, sourceInfo: now, target: target, targetInfo: info)
+                    switch answer {
+                    case .skip: return discardAndSkip(item, ready: current)
+                    case .replace: choice = .replace(Identity(info))
                     // The new item is complete already; a merge cannot use it, so both are kept.
-                    choice = (answer == .merge ? .keepBoth : answer, Identity(info))
+                    case .keepBoth, .merge: choice = .keepBoth
+                    }
                 }
             }
-            throw FileFailure(url: item.target, reason: .taken)
+            throw FileFailure(url: item.target.url, reason: .taken)
         } catch {
             if let ready { discard(ready) }
             throw error
         }
     }
 
-    private func skip(_ item: PlannedItem, ready: Ready?) {
-        if let ready { discard(ready) }
-        outcome.skipped.append(item.source)
-        countItem()
+    private func discardAndSkip(_ item: PlannedItem, ready: Ready) {
+        discard(ready)
+        skip(item.source.url)
     }
 
     // MARK: - Staging
@@ -91,10 +112,10 @@ extension Transfer {
     /// A copy (also a move across volumes) is made complete under a partial name; a move within a volume
     /// uses the item where it is. `nil` when the copy of the item itself was skipped.
     private func stage(_ item: PlannedItem, forceCopy: Bool) throws -> Ready? {
-        let copying = request.kind == .copy || forceCopy || !environment.isSameVolume(item.source, item.folder)
+        let copying = request.kind == .copy || forceCopy || !environment.isSameVolume(item.source.url, item.folder.url)
         guard copying else { return .original(item.source) }
         let name = environment.partials.make()
-        let partial = item.folder.appendingPathComponent(name, isDirectory: false)
+        let partial = item.folder.child(name)
         var bytes: Int64 = 0
         let copier = TreeCopier(
             control: control,
@@ -109,53 +130,53 @@ extension Transfer {
             })
         let result: CopyResult
         do {
-            result = try copier.copy(item.source, to: partial)
+            result = try copier.copy(URL(fileURLWithPath: item.source.path), to: partial.url)
         } catch {
             environment.partials.release(name)  // the copier leaves nothing behind when it throws
             throw error
         }
         guard !result.entries.isEmpty, let identity = Identity(path: partial.path) else {
             // The item itself was skipped. The name stays registered while anything lies under it.
-            if FileChecks.info(partial) == nil { environment.partials.release(name) }
-            outcome.skipped += result.skipped.filter { $0.path != item.source.path }
+            if FileChecks.info(partial.path) == nil { environment.partials.release(name) }
+            outcome.skipped += result.skipped.filter { $0.path != item.source.url.path }
             return nil
         }
         return .copy(partial, partial: name, result: result, identity: identity, bytes: bytes)
     }
 
     /// Removes a copy that will not be placed.
-    private func discard(_ ready: Ready) {
-        guard case .copy(let url, let name, _, let identity, let bytes) = ready else { return }
-        if FileChecks.removeOwn(url, identity: identity) { environment.partials.release(name) }
+    func discard(_ ready: Ready) {
+        guard case .copy(let partial, let name, _, let identity, let bytes) = ready else { return }
+        if FileChecks.removeOwn(partial.path, identity: identity) { environment.partials.release(name) }
         addBytes(-bytes)
     }
 
     // MARK: - Names
 
-    private func put(_ ready: Ready, _ item: PlannedItem, _ choice: (ConflictChoice, Identity)?) throws -> Placement {
-        let isFolder = FileChecks.info(ready.url).map { FileChecks.kind(of: item.source, info: $0) == .folder } ?? false
-        let isTaken = { (name: String) in FileChecks.info(item.folder.appendingPathComponent(name, isDirectory: false)) != nil }
-        switch choice?.0 {
-        case .replace?:
-            return try replace(item, expected: choice!.1, with: ready)
-        case .keepBoth?:
+    private func put(_ ready: Ready, _ item: PlannedItem, _ choice: Choice, group: Int) throws -> Placement {
+        let isFolder = FileChecks.info(ready.item.path).map { FileChecks.kind(named: item.name, info: $0) == .folder } ?? false
+        let isTaken = { (name: String) in FileChecks.info(item.folder.child(name).path) != nil }
+        switch choice {
+        case .replace(let expected):
+            return try replace(item, expected: expected, with: ready, group: group)
+        case .keepBoth:
             let name = FileNames.numberedName(of: item.name, isFolder: isFolder, isTaken: isTaken)
-            return try move(ready.url, to: item.folder.appendingPathComponent(name, isDirectory: false), renumber: true)
-        default:
+            return try move(ready.item, to: item.folder.child(name), renumber: true)
+        case .plain:
             if case .copyBeside = item.decision {
                 let name = FileNames.copyName(of: item.name, isFolder: isFolder, isTaken: isTaken)
-                return try move(ready.url, to: item.folder.appendingPathComponent(name, isDirectory: false), renumber: true)
+                return try move(ready.item, to: item.folder.child(name), renumber: true)
             }
-            return try move(ready.url, to: item.target, renumber: false)
+            return try move(ready.item, to: item.target, renumber: false)
         }
     }
 
-    private func move(_ from: URL, to target: URL, renumber: Bool) throws -> Placement {
+    private func move(_ from: ItemPath, to target: ItemPath, renumber: Bool) throws -> Placement {
         do {
-            try FileMover.move(from, to: target)
+            try FileMover.move(path: from.path, to: target.path)
             return .placed(target)
         } catch let failure as FileFailure where failure.reason == .taken {
-            guard !renumber, let info = FileChecks.info(target) else { return .retryName }
+            guard !renumber, let info = FileChecks.info(target.path) else { return .retryName }
             return .taken(target, info)
         }
     }
@@ -164,70 +185,57 @@ extension Transfer {
 
     /// The new item is complete; the old one goes to the Trash, then the new one takes its name. If that
     /// fails, the old one comes back before the failure is reported.
-    private func replace(_ item: PlannedItem, expected: Identity, with ready: Ready) throws -> Placement {
+    private func replace(_ item: PlannedItem, expected: Identity, with ready: Ready, group: Int) throws -> Placement {
         let old = item.target
-        guard let info = FileChecks.info(old) else { return .free }
-        // Only the very item the user agreed to replace.
-        guard Identity(info) == expected else { return .taken(old, info) }
-        if containsSource(expected) { throw FileFailure(url: old, reason: .containsSource) }
+        guard let info = FileChecks.info(old.path) else { return .free }
+        // Only the very item the user agreed to replace, and never one this transfer placed.
+        guard Identity(info) == expected, !isOwn(old, info: info) else { return .taken(old, info) }
+        if containsSource(expected) { throw FileFailure(url: old.url, reason: .containsSource) }
         let trashed: URL
         do {
-            trashed = try environment.trasher.trash(old)
+            trashed = try environment.trasher.trash(old.url)
         } catch let failure as FileFailure where failure.reason == .noTrash {
-            return try replaceForGood(old, in: item.folder, with: ready)
+            return try replaceForGood(item, with: ready)
         }
         let oldStamp = try? FileStamp.read(trashed)
+        beforeTakingOldName?(old.url)
         do {
-            try FileMover.move(ready.url, to: old)
+            try FileMover.move(path: ready.item.path, to: old.path)
         } catch {
             // Still in the Trash when it cannot come back: then undo can bring it.
-            if (try? FileMover.move(trashed, to: old)) == nil, let oldStamp {
-                outcome.undo.append(.moveBack(now: trashed, original: old, stamp: oldStamp))
+            if (try? FileMover.move(path: trashed.path, to: old.path)) == nil, let oldStamp {
+                undoGroups[group].append(.moveBack(now: trashed, original: old.url, stamp: oldStamp))
             }
             throw error
         }
-        if let oldStamp { outcome.undo.append(.moveBack(now: trashed, original: old, stamp: oldStamp)) }
+        if let oldStamp { undoGroups[group].append(.moveBack(now: trashed, original: old.url, stamp: oldStamp)) }
         return .placed(old)
     }
 
-    /// A volume without Trash: only with the user's consent. The old item waits under a partial name until
-    /// the new one has its place, and is deleted only then.
-    private func replaceForGood(_ old: URL, in folder: URL, with ready: Ready) throws -> Placement {
-        guard decider.confirmPermanentDeletion(of: [old]) else { return .skipped }
-        let holdName = environment.partials.make()
-        let hold = folder.appendingPathComponent(holdName, isDirectory: false)
+    /// A volume without Trash: only with the user's consent. The old item waits beside the target under a
+    /// visible numbered name until the new one has its place, and is deleted only then, so nothing that stops
+    /// halfway can hide it or let a cleanup take it.
+    private func replaceForGood(_ item: PlannedItem, with ready: Ready) throws -> Placement {
+        let old = item.target
+        guard decider.confirmPermanentDeletion(of: [old.url]) else { return .skipped }
+        let isFolder = FileChecks.info(old.path).map { FileChecks.kind(named: item.name, info: $0) == .folder } ?? false
+        let holdName = FileNames.numberedName(of: item.name, isFolder: isFolder) {
+            FileChecks.info(item.folder.child($0).path) != nil
+        }
+        let hold = item.folder.child(holdName)
+        try FileMover.move(path: old.path, to: hold.path)
+        let held = Identity(path: hold.path)
+        beforeTakingOldName?(old.url)
         do {
-            try FileMover.move(old, to: hold)
+            try FileMover.move(path: ready.item.path, to: old.path)
         } catch {
-            environment.partials.release(holdName)
+            guard (try? FileMover.move(path: hold.path, to: old.path)) != nil else {
+                // The failure names where the old item lies now.
+                throw FileFailure(url: hold.url, reason: (error as? FileFailure)?.reason ?? .other(0))
+            }
             throw error
         }
-        do {
-            try FileMover.move(ready.url, to: old)
-        } catch {
-            restore(hold, partial: holdName, to: old)
-            throw error
-        }
-        if let identity = Identity(path: hold.path), FileChecks.removeOwn(hold, identity: identity) {
-            environment.partials.release(holdName)
-        }
+        if let held { FileChecks.removeOwn(hold.path, identity: held) }
         return .placed(old)
-    }
-
-    /// Brings a held old item back to its name, or next to it, so that it never stays under a partial name
-    /// that a later cleanup would delete.
-    private func restore(_ hold: URL, partial: String, to old: URL) {
-        let folder = old.deletingLastPathComponent()
-        let isFolder = FileChecks.info(hold).map { FileChecks.kind(of: old, info: $0) == .folder } ?? false
-        if (try? FileMover.move(hold, to: old)) != nil { return environment.partials.release(partial) }
-        for _ in 0..<100 {
-            let name = FileNames.numberedName(of: old.lastPathComponent, isFolder: isFolder) {
-                FileChecks.info(folder.appendingPathComponent($0, isDirectory: false)) != nil
-            }
-            if (try? FileMover.move(hold, to: folder.appendingPathComponent(name, isDirectory: false))) != nil {
-                return environment.partials.release(partial)
-            }
-        }
-        // Still held: its name stays registered as in use, so no cleanup of this process removes it.
     }
 }

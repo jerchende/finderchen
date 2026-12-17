@@ -74,18 +74,14 @@ public struct OperationEnvironment: Sendable {
     public var partials: PartialNames
     /// Whether an item (first) and a folder (second) are on the same volume, so a move is a rename.
     public var isSameVolume: @Sendable (URL, URL) -> Bool
-    /// Whether copying the item (first) into the folder (second) clones.
-    public var canClone: @Sendable (URL, URL) -> Bool
 
     public init(
         trasher: any Trasher, partials: PartialNames,
-        isSameVolume: @escaping @Sendable (URL, URL) -> Bool = { sameDevice($0, $1) },
-        canClone: @escaping @Sendable (URL, URL) -> Bool = { clonable($0, $1) }
+        isSameVolume: @escaping @Sendable (URL, URL) -> Bool = { sameDevice($0, $1) }
     ) {
         self.trasher = trasher
         self.partials = partials
         self.isSameVolume = isSameVolume
-        self.canClone = canClone
     }
 
     /// Compares `st_dev` of the item itself (a link stays a link) and of the folder.
@@ -94,11 +90,6 @@ public struct OperationEnvironment: Sendable {
         var folderInfo = stat()
         guard lstat(item.path, &itemInfo) == 0, stat(folder.path, &folderInfo) == 0 else { return false }
         return itemInfo.st_dev == folderInfo.st_dev
-    }
-
-    public static func clonable(_ item: URL, _ folder: URL) -> Bool {
-        guard sameDevice(item, folder) else { return false }
-        return (try? folder.resourceValues(forKeys: [.volumeSupportsFileCloningKey]))?.volumeSupportsFileCloning == true
     }
 }
 

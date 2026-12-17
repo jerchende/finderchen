@@ -104,6 +104,7 @@ final class TransferVolumeTests: XCTestCase {
         XCTAssertEqual(f.text("dst/Tree/Sub/b.txt"), "b")
         XCTAssertEqual(outcome.keptOriginals, [f.url("src/Tree")])
         XCTAssertNil(outcome.failure)
+        XCTAssertEqual(outcome.undo, [], "with a part of the original left, there is nothing to undo")
     }
 
     func testOriginalThatCannotGoIsRefusedBeforeCopying() throws {
