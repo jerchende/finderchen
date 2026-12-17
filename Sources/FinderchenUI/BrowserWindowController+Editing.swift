@@ -424,8 +424,10 @@ extension BrowserWindowController {
         let queue = services.dialogs
         let center = services.operations
         let elsewhere = showElsewhere
+        queue.runStarted()
         // Immediate: the job exists in the turn of the key press, so a ⌘Z right after it finds it.
         Task.immediate { @MainActor [weak self] in
+            defer { queue.endShown() }
             guard let outcome = await queue.run(dialogs, { await start(center, dialogs) }) else {
                 // Nothing to take back: no message, the one on screen stays.
                 self?.beep()

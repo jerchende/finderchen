@@ -105,7 +105,7 @@ final class PasteCommandTests: XCTestCase {
         XCTAssertEqual(Set(window.list.selectedItems.map(\.name)), names)
     }
 
-    private func idle(_ s: Setup) { waitUntil { s.center.jobs.isEmpty } }
+    private func idle(_ s: Setup) { waitUntil { s.services.isSettled } }
 
     // MARK: - The menus
 
@@ -542,7 +542,7 @@ final class PasteCommandTests: XCTestCase {
         XCTAssertEqual(s.center.undoAction, .copy(1), "the job exists in the turn of the key press")
         XCTAssertTrue(s.b.validateMenuItem(undoItem))
         XCTAssertTrue(perform(undoItem, in: s.b))
-        waitUntil { s.center.jobs.isEmpty }
+        waitUntil { s.services.isSettled }
         waitUntil { !s.exists("b/x.txt") }
         XCTAssertTrue(s.exists("a/x.txt"))
         XCTAssertEqual(s.beeps.count, 0)

@@ -354,6 +354,12 @@ final class DialogQueue {
     var hasOtherSheet: (NSWindow) -> Bool = { $0.attachedSheet != nil }
     /// The center's changes, handed on; `follow` takes the center's own `onChange`.
     var onJobsChanged: (() -> Void)?
+    /// Jobs started by a window whose end has not been shown yet: the center is idle a turn before the window shows
+    /// the end. Tests wait for both.
+    private(set) var unshownEnds = 0
+    func runStarted() { unshownEnds += 1 }
+    func endShown() { unshownEnds = max(unshownEnds - 1, 0) }
+
     /// Whether the app is in front; a question that shows while it is not makes the Dock icon jump once.
     var isAppActive: () -> Bool = { true }
     /// Makes the Dock icon jump. Does nothing but in the app, which sets it; never in a test.

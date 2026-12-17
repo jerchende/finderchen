@@ -128,7 +128,7 @@ final class DropTests: XCTestCase {
         return s
     }
 
-    private func idle(_ s: Setup) { waitUntil { s.center.jobs.isEmpty } }
+    private func idle(_ s: Setup) { waitUntil { s.services.isSettled } }
 
     /// Asks the list as AppKit does while the mouse moves, until the answer is `expected`.
     @discardableResult

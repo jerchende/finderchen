@@ -136,6 +136,9 @@ final class RecordingPresenter: DialogPresenter {
 extension Services {
     /// The dialogs of `testServices`.
     var recorded: RecordingPresenter { dialogs.presenter as! RecordingPresenter }
+    /// No job runs and every window has shown the end of its jobs (message, sheet, selection). The center alone
+    /// is idle a turn before that.
+    var isSettled: Bool { operations.jobs.isEmpty && dialogs.unshownEnds == 0 }
 }
 
 extension BrowserWindowController {

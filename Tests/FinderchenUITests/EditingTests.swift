@@ -219,6 +219,7 @@ final class EditingTests: XCTestCase {
         // The last row: the one before it.
         XCTAssertTrue(perform(trashItem, in: s.window))
         waitUntil { s.window.model.rows.map(\.name) == ["a.txt"] && s.window.model.selection == ["a.txt"] }
+        waitUntil { s.services.isSettled }
         XCTAssertEqual(s.window.list.statusBar.messageText, "„e.txt“ in den Papierkorb gelegt. ⌘Z holt es zurück.")
         XCTAssertEqual(s.beeps.count, 0)
     }
@@ -236,7 +237,7 @@ final class EditingTests: XCTestCase {
         XCTAssertEqual(selected(s), [], "nothing left that is not on its way")
         s.window.moveToTrash(nil)
         XCTAssertEqual(s.beeps.count, 1)
-        waitUntil { s.trashed == ["a.txt", "b.txt", "c.txt"] && s.services.operations.jobs.isEmpty }
+        waitUntil { s.trashed == ["a.txt", "b.txt", "c.txt"] && s.services.isSettled }
         waitUntil { s.window.model.rows.isEmpty }
         XCTAssertTrue(s.dialogs.shown.isEmpty, "no question")
         // Three jobs, three messages; which one ends last is not fixed.
@@ -253,7 +254,7 @@ final class EditingTests: XCTestCase {
         XCTAssertEqual(selected(s), ["b.txt"])
         waitUntil { s.dialogs.open.count == 1 }
         s.dialogs.open[0].press(.skip)
-        waitUntil { s.services.operations.jobs.isEmpty && s.window.list.statusBar.messageText != nil }
+        waitUntil { s.services.isSettled && s.window.list.statusBar.messageText != nil }
         waitUntil { self.selected(s) == ["a.txt"] }
 
         s.window.list.statusBar.clearMessage()
@@ -261,7 +262,7 @@ final class EditingTests: XCTestCase {
         waitUntil { s.dialogs.open.count == 1 }
         s.window.list.showSelection(["c.txt"])
         s.dialogs.open[0].press(.skip)
-        waitUntil { s.services.operations.jobs.isEmpty && s.window.list.statusBar.messageText != nil }
+        waitUntil { s.services.isSettled && s.window.list.statusBar.messageText != nil }
         s.window.model.reload()
         waitUntil { s.window.model.state == .loaded }
         XCTAssertEqual(selected(s), ["c.txt"], "the user chose another row meanwhile")
@@ -399,7 +400,7 @@ final class EditingTests: XCTestCase {
         s.window.moveToTrash(nil)
         waitUntil { s.dialogs.open.count == 1 }
         s.dialogs.open[0].press(.skip)
-        waitUntil { s.services.operations.jobs.isEmpty && s.window.list.statusBar.messageText != nil }
+        waitUntil { s.services.isSettled && s.window.list.statusBar.messageText != nil }
         s.window.list.statusBar.clearMessage()
         undo(in: s.window)
         waitUntil { s.window.list.statusBar.messageText != nil }

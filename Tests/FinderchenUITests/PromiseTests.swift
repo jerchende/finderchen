@@ -160,7 +160,7 @@ final class PromiseTests: XCTestCase {
     /// Our folder is gone, nothing waits, and no job runs.
     private func done(_ s: Setup, file: StaticString = #filePath, line: UInt = #line) {
         waitUntil(file: file, line: line) {
-            s.services.receptions.count == 0 && s.center.jobs.isEmpty
+            s.services.receptions.count == 0 && s.services.isSettled
                 && !s.names("b").contains { PartialNames.matches($0) }
         }
     }
