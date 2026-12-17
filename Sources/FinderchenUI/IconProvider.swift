@@ -4,28 +4,42 @@ import UniformTypeIdentifiers
 
 /// Icons for the list. Type icons come from the file extension alone and are cached by it;
 /// folders and packages may have their own icon, which needs a file access, so that one is
-/// loaded and rendered on a background queue and delivered later. One provider can serve all
-/// windows. A cached real icon is only refreshed after the cache evicted it, so a folder whose
-/// icon changed shows the old one until then.
+/// loaded and rendered on a background queue and delivered later. One provider serves all
+/// windows with one worker: what the front window shows is loaded first, then what other windows
+/// show, then what windows nobody sees ask for. A cached real icon is only refreshed after the
+/// cache evicted it, so a folder whose icon changed shows the old one until then.
 @MainActor
 final class IconProvider {
-    /// Newest requests first; older ones are dropped once more than `limit` wait, so rows that
-    /// scrolled by long ago never pile up work.
+    /// Who asks: one window's list. Requests without one share a lane of their own.
+    typealias Requester = ObjectIdentifier
+    private nonisolated static let anonymous = ObjectIdentifier(IconProvider.self)
+
+    /// The waiting requests, one lane per requester, newest first; older ones of a lane are dropped once more than
+    /// `limit` wait, so rows that scrolled by long ago never pile up work, and a window that scrolls fast cannot push
+    /// the requests of another one out. The worker takes from the front lane first, then from the lanes of windows
+    /// that are seen (the one served longest ago first), then from the rest. Work per request does not depend on
+    /// the number of rows, only on the number of windows.
     private final class Backlog: @unchecked Sendable {
         private let lock = NSLock()
-        private var stack: [String] = []
+        private var lanes: [Requester: [String]] = [:]
+        private var servedAt: [Requester: Int] = [:]
+        private var unseen: Set<Requester> = []
+        private var front: Requester?
+        private var tick = 0
         private var draining = false
 
         /// Returns the dropped paths and whether the caller has to start the worker.
-        func push(_ path: String, limit: Int) -> (dropped: [String], start: Bool) {
+        func push(_ path: String, from requester: Requester, limit: Int) -> (dropped: [String], start: Bool) {
             lock.lock()
             defer { lock.unlock() }
+            var stack = lanes[requester] ?? []
             stack.append(path)
             var dropped: [String] = []
             if stack.count > limit {
                 dropped = Array(stack[0..<(stack.count - limit)])
                 stack.removeFirst(stack.count - limit)
             }
+            lanes[requester] = stack
             let start = !draining
             draining = true
             return (dropped, start)
@@ -34,12 +48,48 @@ final class IconProvider {
         func pop() -> String? {
             lock.lock()
             defer { lock.unlock() }
-            guard let path = stack.popLast() else {
+            var best: (requester: Requester, rank: Int, served: Int)?
+            for (requester, stack) in lanes where !stack.isEmpty {
+                let rank = requester == front ? 0 : (unseen.contains(requester) ? 2 : 1)
+                let served = servedAt[requester] ?? 0
+                if let current = best, (current.rank, current.served) <= (rank, served) { continue }
+                best = (requester, rank, served)
+            }
+            guard let best, let path = lanes[best.requester]?.popLast() else {
                 draining = false
                 return nil
             }
+            tick += 1
+            servedAt[best.requester] = tick
             return path
         }
+
+        func setFront(_ requester: Requester?) {
+            lock.lock()
+            front = requester
+            lock.unlock()
+        }
+
+        func setSeen(_ requester: Requester, _ seen: Bool) {
+            lock.lock()
+            if seen { unseen.remove(requester) } else { unseen.insert(requester) }
+            lock.unlock()
+        }
+
+        /// Takes a lane away; what waited in it is not loaded.
+        func remove(_ requester: Requester) {
+            lock.lock()
+            lanes[requester] = nil
+            servedAt[requester] = nil
+            unseen.remove(requester)
+            if front == requester { front = nil }
+            lock.unlock()
+        }
+    }
+
+    /// An `NSCache` may be used from any thread.
+    private struct SharedCache: @unchecked Sendable {
+        let cache: NSCache<NSString, NSImage>
     }
 
     private struct Delivery: @unchecked Sendable {
@@ -54,7 +104,7 @@ final class IconProvider {
     private let queue = DispatchQueue(label: "net.erchen.finderchen.icons", qos: .userInitiated)
     private let realIcons = NSCache<NSString, NSImage>()
     private var typeIcons: [String: NSImage] = [:]
-    private var waiting: [String: [(NSImage) -> Void]] = [:]
+    private var waiting: [String: [(requester: Requester, update: (NSImage) -> Void)]] = [:]
     /// Loads the icon of one path, on the worker's queue. Tests hold the worker here.
     private let load: @Sendable (String) -> NSImage
 
@@ -73,21 +123,45 @@ final class IconProvider {
     ///
     /// Icons are rendered under the light or the dark appearance of `appearance`, and both
     /// variants are cached apart.
-    func icon(for item: FileItem, in folder: URL, appearance: NSAppearance, update: @escaping (NSImage) -> Void) -> NSImage {
+    ///
+    /// `requester` is the list that asks; it decides in which order the requests of all windows are served.
+    func icon(
+        for item: FileItem, in folder: URL, appearance: NSAppearance, requester: Requester? = nil,
+        update: @escaping (NSImage) -> Void
+    ) -> NSImage {
         let dark = Self.isDark(appearance)
         let placeholder = typeIcon(for: item, dark: dark)
         guard item.kind != .file else { return placeholder }
         let path = (dark ? "D:" : "L:") + Self.path(of: item, in: folder)
         if let cached = realIcons.object(forKey: path as NSString) { return cached }
-        if waiting[path] != nil {
-            waiting[path]?.append(update)
-            return placeholder
-        }
-        waiting[path] = [update]
-        let (dropped, start) = backlog.push(path, limit: backlogLimit)
-        for path in dropped { waiting[path] = nil }
+        let asker = requester ?? Self.anonymous
+        let known = waiting[path]?.contains { $0.requester == asker } == true
+        waiting[path, default: []].append((asker, update))
+        // Another window asking for the same path is queued in its own lane as well; the worker skips what is
+        // cached by the time it gets there.
+        if known { return placeholder }
+        let (dropped, start) = backlog.push(path, from: asker, limit: backlogLimit)
+        for path in dropped { drop(path, of: asker) }
         if start { startWorker() }
         return placeholder
+    }
+
+    /// The window in front: its requests go first. Nil when none of ours is.
+    func setFront(_ requester: Requester?) { backlog.setFront(requester) }
+
+    /// Whether the window of `requester` is seen at all; what unseen windows ask for goes last.
+    func setSeen(_ requester: Requester, _ seen: Bool) { backlog.setSeen(requester, seen) }
+
+    /// A window is gone: nothing more is loaded for it and none of its callbacks is called.
+    func forget(_ requester: Requester) {
+        backlog.remove(requester)
+        for path in Array(waiting.keys) { drop(path, of: requester) }
+    }
+
+    private func drop(_ path: String, of requester: Requester) {
+        guard var callbacks = waiting[path] else { return }
+        callbacks.removeAll { $0.requester == requester }
+        waiting[path] = callbacks.isEmpty ? nil : callbacks
     }
 
     /// Number of requests that have not been answered yet.
@@ -123,8 +197,11 @@ final class IconProvider {
     private func startWorker() {
         let backlog = backlog
         let load = load
+        let cache = SharedCache(cache: realIcons)
         queue.async { [weak self] in
             while let key = backlog.pop() {
+                // Asked by several windows and already delivered to all of them.
+                if cache.cache.object(forKey: key as NSString) != nil { continue }
                 let dark = key.hasPrefix("D")
                 let image = Self.render(load(String(key.dropFirst(2))), dark: dark)
                 let delivery = Delivery(path: key, image: image)
@@ -138,7 +215,7 @@ final class IconProvider {
     private func deliver(_ delivery: Delivery) {
         realIcons.setObject(delivery.image, forKey: delivery.path as NSString)
         let callbacks = waiting.removeValue(forKey: delivery.path) ?? []
-        for callback in callbacks { callback(delivery.image) }
+        for callback in callbacks { callback.update(delivery.image) }
     }
 
     /// Draws `source` under the light or dark appearance into a bitmap of 16 pt at 1x and 2x. System icons render lazily, when they

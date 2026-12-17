@@ -75,6 +75,7 @@ final class WindowManager {
             let window = note.object as? NSWindow
             MainActor.assumeIsolated {
                 guard let self, let controller = self.controllers.first(where: { $0.window === window }) else { return }
+                self.services.icons.setSeen(ObjectIdentifier(controller.list), self.isShowingJobs(controller))
                 self.windowBecameVisible(controller)
             }
         }
@@ -251,6 +252,7 @@ final class WindowManager {
         controller.onBecomeKey = { [weak self] front in
             self?.recent.removeAll { $0 === front }
             self?.recent.append(front)
+            self?.services.icons.setFront(ObjectIdentifier(front.list))
         }
         if let window = controller.window {
             window.setFrame(frame ?? nextFrame(size: window.frame.size), display: false)
@@ -331,6 +333,7 @@ final class WindowManager {
         controllers.removeAll { $0 === controller }
         recent.removeAll { $0 === controller }
         behind.remove(ObjectIdentifier(controller))
+        services.icons.forget(ObjectIdentifier(controller.list))
         // A notice on the bar of this window is over with it; the next one goes to another window.
         if noticeBar === controller.list.statusBar { noticeBar = nil }
         saveState()

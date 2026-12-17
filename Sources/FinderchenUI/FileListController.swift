@@ -592,7 +592,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             let folder = model.folder
             let appearance = table.effectiveAppearance
             cell.configure(item: item, filter: model.filter, cut: cut) { update in
-                icons.icon(for: item, in: folder, appearance: appearance, update: update)
+                icons.icon(for: item, in: folder, appearance: appearance, requester: ObjectIdentifier(self), update: update)
             }
             return
         }
