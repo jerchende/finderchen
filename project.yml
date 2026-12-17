@@ -23,7 +23,9 @@ targets:
     type: application
     platform: macOS
     sources:
-      - App
+      - path: App
+        # Xcode makes the file of this name itself, from the asset catalog.
+        excludes: [AppIcon.icns]
     dependencies:
       - package: Finderchen
         product: FinderchenUI
@@ -39,6 +41,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.erchen.finderchen
         PRODUCT_NAME: finderchen
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 schemes:
   finderchen:
     build:
