@@ -11,6 +11,8 @@ let package = Package(
     targets: [
         .target(name: "FinderchenKit"),
         .target(name: "FinderchenUI", dependencies: ["FinderchenKit"]),
+        // Measures the speed targets in a real window; not part of the app. Run by scripts/measure.sh.
+        .executableTarget(name: "finderchen-bench", dependencies: ["FinderchenKit", "FinderchenUI"]),
         .testTarget(name: "FinderchenKitTests", dependencies: ["FinderchenKit"]),
         .testTarget(name: "FinderchenUITests", dependencies: ["FinderchenUI"]),
     ]

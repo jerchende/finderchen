@@ -1,0 +1,222 @@
+import AppKit
+import CoreGraphics
+import Foundation
+@_spi(Measure) import FinderchenUI
+
+// finderchen-bench: measures the speed targets in a real window. Started by scripts/measure.sh.
+//
+//   finderchen-bench prepare <dir>           makes the folders and settings in <dir>
+//   finderchen-bench run <dir> <app> [runs]  measures and prints the table
+//
+// <dir> must be a directory called finderchen-measure-* below the temporary folder; the script
+// that made it removes it. Exit code: 0 all targets met, 1 a median misses its target, 2 the
+// screen could not be measured (locked, asleep, window covered), 3 error.
+
+func say(_ text: String) { print(text); fflush(stdout) }
+
+func fail(_ text: String, code: Int32 = 3) -> Never {
+    FileHandle.standardError.write(Data((text + "\n").utf8))
+    exit(code)
+}
+
+/// Only for trying out the tool itself while the screen is locked: the numbers are marked invalid
+/// and the exit code stays 2.
+let ignoresLock = ProcessInfo.processInfo.environment["FINDERCHEN_BENCH_IGNORE_LOCK"] == "1"
+var lockWasIgnored = false
+
+/// Frame times mean nothing when the screen is locked or asleep: nothing is drawn then.
+func screenProblem() -> String? {
+    if ignoresLock {
+        lockWasIgnored = true
+        return nil
+    }
+    if let session = CGSessionCopyCurrentDictionary() as? [String: Any] {
+        if (session["CGSSessionScreenIsLocked"] as? Bool) == true { return "Der Bildschirm ist gesperrt." }
+        if (session["kCGSSessionOnConsoleKey"] as? Bool) == false { return "Die Sitzung ist nicht aktiv." }
+    }
+    if CGDisplayIsAsleep(CGMainDisplayID()) != 0 { return "Der Bildschirm schläft." }
+    return nil
+}
+
+func format(_ value: Double) -> String {
+    String(format: "%.1f", value).replacingOccurrences(of: ".", with: ",")
+}
+
+let arguments = CommandLine.arguments
+guard arguments.count >= 3 else { fail("Aufruf: finderchen-bench prepare <dir> | run <dir> <app> [runs]") }
+let base = URL(fileURLWithPath: arguments[2], isDirectory: true)
+if let problem = Fixtures.validate(base) { fail(problem) }
+
+if arguments[1] == "prepare" {
+    do { try Fixtures.prepare(base) } catch { fail("Vorbereiten fehlgeschlagen: \(error)") }
+    exit(0)
+}
+guard arguments[1] == "run", arguments.count >= 4 else { fail("Unbekannter Befehl") }
+let appURL = URL(fileURLWithPath: arguments[3])
+let runs = max(arguments.count > 4 ? Int(arguments[4]) ?? 20 : 20, 20)
+let startRuns = max(runs / 2, 10)
+
+if let problem = screenProblem() {
+    say("Keine Messung: \(problem) Frame-Zeiten wären bedeutungslos. Bildschirm entsperren und noch einmal starten.")
+    exit(2)
+}
+
+// Ctrl-C or kill: the app we started must not stay behind.
+signal(SIGINT) { _ in
+    if AppRun.current > 0 { kill(AppRun.current, SIGTERM) }
+    _exit(130)
+}
+signal(SIGTERM) { _ in
+    if AppRun.current > 0 { kill(AppRun.current, SIGTERM) }
+    _exit(143)
+}
+
+let application = NSApplication.shared
+application.setActivationPolicy(.accessory)
+application.finishLaunching()
+// A window that is not in front must not be slowed down by App Nap.
+let activity = ProcessInfo.processInfo.beginActivity(
+    options: [.userInitiated, .latencyCritical], reason: "finderchen speed measurement")
+_ = activity
+
+@MainActor
+func measureWindow() -> [Row] {
+    let browser = MeasuredBrowser(
+        supportDirectory: Fixtures.supportDirectory(base, name: "support-ui"),
+        folder: Fixtures.folder(base, count: 700, second: true))
+    browser.show()
+    browser.settle(0.5)
+    guard browser.isVisibleOnScreen || ignoresLock else {
+        say("Keine Messung: Das Fenster ist nicht sichtbar (verdeckt oder Bildschirm aus).")
+        exit(2)
+    }
+    var rows: [Row] = []
+
+    func openSeries(count: Int, target: Double?, targetText: String) {
+        let first = Fixtures.folder(base, count: count, second: false)
+        let second = Fixtures.folder(base, count: count, second: true)
+        var series = Series()
+        for index in 0..<(3 + runs) {
+            browser.settle(0.1)
+            // Alternating between two folders of the same size: every open shows new rows.
+            guard let time = browser.open(index % 2 == 0 ? first : second) else { fail("Ordner öffnet nicht") }
+            if index >= 3 { series.add(time) }
+        }
+        let name = "Öffnen, \(count.formatted(.number.grouping(.automatic).locale(Locale(identifier: "de_DE")))) Dateien"
+        rows.append(Row(name: name, target: target, targetText: targetText, unit: "ms", series: series, runs: runs))
+    }
+
+    func filterSeries(count: Int, target: Double?, targetText: String) {
+        _ = browser.open(Fixtures.folder(base, count: count, second: false))
+        let characters = ["7", "3", "9", "1"]
+        var series = Series()
+        for index in 0..<(3 + runs) {
+            browser.settle(0.05)
+            let time = browser.type(characters[index % characters.count])
+            if index >= 3 { series.add(time) }
+            browser.clearFilter()
+        }
+        rows.append(Row(
+            name: "Filter, Tastendruck, \(count.formatted(.number.grouping(.automatic).locale(Locale(identifier: "de_DE")))) Dateien",
+            target: target, targetText: targetText, unit: "ms", series: series, runs: runs))
+    }
+
+    /// 100 pages of Page Down per run, from the top; every page is one frame of the series.
+    func scrollSeries(count: Int, target: Double?, targetText: String) {
+        _ = browser.open(Fixtures.folder(base, count: count, second: false))
+        var series = Series()
+        for index in 0..<(1 + runs) {
+            browser.scrollToTop()
+            browser.settle(0.05)
+            for _ in 0..<100 {
+                let time = browser.pageDown()
+                if index >= 1 { series.add(time) }
+            }
+            if browser.scrollOffset < 2_000 { fail("Page Down bewegt die Liste nicht: nichts gemessen") }
+        }
+        rows.append(Row(
+            name: "Scrollen, 100 Seiten, \(count.formatted(.number.grouping(.automatic).locale(Locale(identifier: "de_DE")))) Dateien",
+            target: target, targetText: targetText, unit: "ms", series: series, runs: runs))
+    }
+
+    openSeries(count: 700, target: 50, targetText: "< 50 ms")
+    openSeries(count: 10_000, target: 100, targetText: "< 100 ms")
+    filterSeries(count: 10_000, target: 16, targetText: "< 16 ms")
+    scrollSeries(count: 10_000, target: 16.7, targetText: "< 16,7 ms")
+    openSeries(count: 100_000, target: nil, targetText: "Information")
+    filterSeries(count: 100_000, target: nil, targetText: "Information")
+    scrollSeries(count: 100_000, target: nil, targetText: "Information")
+    if !browser.isVisibleOnScreen && !ignoresLock {
+        say("Keine Messung: Das Fenster war während der Messung verdeckt.")
+        exit(2)
+    }
+    browser.close()
+    return rows
+}
+
+@MainActor
+func measureApp() -> [Row] {
+    let support = Fixtures.supportDirectory(base, name: "support-app")
+    var start = Series()
+    var beforeMain = Series()
+    // The first start is a warm-up for the system's caches and is dropped below.
+    for _ in 0..<(1 + startRuns) {
+        guard let run = AppRun(app: appURL, supportDirectory: support), let result = run.result else {
+            fail("Die App startet nicht oder meldet kein gezeichnetes Fenster.")
+        }
+        run.stop()
+        start.add(result.untilDrawn)
+        beforeMain.add(result.beforeMain)
+    }
+    start.values.removeFirst()
+    beforeMain.values.removeFirst()
+
+    // Idle: after the start settles, the CPU time the process uses over ten seconds.
+    var idle = Series()
+    if let run = AppRun(app: appURL, supportDirectory: support) {
+        let settled = Date().addingTimeInterval(3)
+        while Date() < settled { RunLoop.current.run(mode: .default, before: settled) }
+        let before = run.cpuSeconds
+        let end = Date().addingTimeInterval(10)
+        while Date() < end { RunLoop.current.run(mode: .default, before: end) }
+        if let before, let after = run.cpuSeconds { idle.add(after - before) }
+        run.stop()
+    }
+    return [
+        Row(name: "App-Start bis Fenster mit Liste", target: 500, targetText: "< 500 ms", unit: "ms", series: start, runs: startRuns),
+        Row(name: "  davon bis main (vor dem Code der App)", target: nil, targetText: "Information", unit: "ms", series: beforeMain, runs: startRuns),
+        Row(name: "Leerlauf, CPU-Zeit in 10 s", target: 0.1, targetText: "< 0,1 s", unit: "s", series: idle, runs: 1),
+    ]
+}
+
+let rows = MainActor.assumeIsolated { measureWindow() + measureApp() }
+
+if let problem = screenProblem() {
+    say("Keine Messung: \(problem) Die Zahlen sind nicht gültig.")
+    exit(2)
+}
+
+func pad(_ text: String, _ width: Int, right: Bool = false) -> String {
+    let fill = String(repeating: " ", count: max(width - text.count, 0))
+    return right ? fill + text : text + fill
+}
+
+say("")
+if lockWasIgnored { say("UNGÜLTIG: Messung ohne Prüfung des Bildschirms (nur ein Test des Werkzeugs).") }
+say(pad("Vorgang", 46) + pad("Ziel", 14) + pad("Median", 12, right: true) + pad("Maximum", 12, right: true) + pad("Läufe", 10, right: true))
+var missed = false
+for row in rows {
+    let digits = row.unit == "s" ? 2 : 1
+    func value(_ number: Double) -> String {
+        String(format: "%.\(digits)f", number).replacingOccurrences(of: ".", with: ",") + " " + row.unit
+    }
+    let runsText = row.name.hasPrefix("Scrollen") ? "\(row.runs) x 100" : "\(row.runs)"
+    say(pad(row.name, 46) + pad(row.targetText, 14) + pad(value(row.series.median), 12, right: true)
+        + pad(value(row.series.maximum), 12, right: true) + pad(runsText, 10, right: true)
+        + (row.missed ? "  VERFEHLT" : ""))
+    if row.missed { missed = true }
+}
+say("")
+say("Gezeichnet heißt: Zeilen angeordnet, dargestellt und die Transaktion abgeschickt. Nicht enthalten: GPU und Bildschirm.")
+say("Beim Scrollen gilt das Ziel dem mittleren Bild; das längste Bild steht unter Maximum, ohne Grenze.")
+exit(lockWasIgnored ? 2 : (missed ? 1 : 0))

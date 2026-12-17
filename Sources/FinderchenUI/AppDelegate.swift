@@ -18,6 +18,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         self.services = services
         self.manager = manager
         manager.restore()
+        StartMark.watchFirstWindow(of: manager)
         let hint = AccessHint(services: services) { [weak manager] in manager?.frontWindow }
         accessHint = hint
         // After the first window is on screen; the check itself runs in the background.

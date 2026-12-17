@@ -1,0 +1,155 @@
+import AppKit
+import FinderchenKit
+
+/// A single line on standard error that marks a moment of the start, for `scripts/measure.sh`.
+/// It only exists when the environment variable FINDERCHEN_MEASURE_START is set: without it the
+/// marks and the observer below are never created and cost nothing. No file, no network.
+public enum StartMark {
+    static let enabled = getenv("FINDERCHEN_MEASURE_START") != nil
+
+    /// Writes `finderchen-measure <label> <nanoseconds>` with the monotonic clock of this Mac, the
+    /// same clock the measuring tool reads when it starts the process.
+    public static func write(_ label: String) {
+        guard enabled else { return }
+        fputs("finderchen-measure \(label) \(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))\n", stderr)
+    }
+
+    /// Marks "first-window-drawn" once the first window is on screen with its rows shown and
+    /// laid out. The check runs after the display cycle of each pass through the run loop, so it
+    /// sees what that pass has drawn. Not measured: the time until the display shows the frame.
+    @MainActor
+    static func watchFirstWindow(of manager: WindowManager) {
+        guard enabled else { return }
+        var observer: CFRunLoopObserver?
+        observer = CFRunLoopObserverCreateWithHandler(
+            nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 3_000_000
+        ) { _, _ in
+            MainActor.assumeIsolated {
+                guard let controller = manager.controllers.first, controller.isDrawn else { return }
+                if let observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
+                write("first-window-drawn")
+            }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+    }
+}
+
+extension BrowserWindowController {
+    /// The window is on screen and the list shows all rows of the folder, laid out and displayed.
+    var isDrawn: Bool {
+        guard let window, window.isVisible, !window.viewsNeedDisplay else { return false }
+        return model.state == .loaded && model.folder.standardizedFileURL.path == model.requestedFolder.standardizedFileURL.path
+            && list.table.numberOfRows == model.rows.count && list.table.numberOfRows == list.items.count
+    }
+}
+
+/// One real browser window (real list, model and services) for the measuring tool.
+/// Everything the window reads and writes lives in `supportDirectory`.
+///
+/// "Drawn" means: the rows are laid out and displayed, and the transaction is committed to the
+/// render server (`CATransaction.flush()`). Not measured: the time the GPU and the display take
+/// after that, which no code in the process can see.
+@_spi(Measure)
+@MainActor
+public final class MeasuredBrowser {
+    private let controller: BrowserWindowController
+    public var window: NSWindow { controller.window! }
+
+    /// Own settings only: no favorites, no drives, the hint about Full Disk Access dismissed.
+    public init(supportDirectory: URL, folder: URL) {
+        var services = Services.make(supportDirectory: supportDirectory)
+        services.home = supportDirectory
+        services.favorites.value = Favorites(folders: [])
+        services.view.value.accessHintDismissed = true
+        services.volumes = { [] }
+        controller = BrowserWindowController(folder: folder, select: [], services: services)
+    }
+
+    /// Puts the window on the main screen. It has to be on screen to be drawn.
+    public func show() {
+        let area = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        window.setFrame(
+            NSRect(x: area.minX + 40, y: area.maxY - BrowserWindowController.defaultSize.height - 40,
+                   width: BrowserWindowController.defaultSize.width, height: BrowserWindowController.defaultSize.height),
+            display: false)
+        window.orderFrontRegardless()
+    }
+
+    public func close() { window.close() }
+
+    public var isVisibleOnScreen: Bool { window.occlusionState.contains(.visible) }
+    public var rowCount: Int { controller.list.items.count }
+    /// How far the list is scrolled, in points; a test that does not move it measures nothing.
+    public var scrollOffset: Double { controller.list.scrollY }
+
+    private func isShown(_ folder: URL) -> Bool {
+        let path = folder.standardizedFileURL.path
+        return controller.model.state == .loaded && controller.model.folder.standardizedFileURL.path == path
+            && controller.model.requestedFolder.standardizedFileURL.path == path
+    }
+
+    /// Runs the run loop until `condition` holds; false on timeout.
+    private func spin(timeout: TimeInterval = 30, until condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() {
+            if Date() >= deadline { return false }
+            RunLoop.current.run(mode: .default, before: deadline)
+        }
+        return true
+    }
+
+    /// Lays out and displays what changed and commits it to the render server; returns the time
+    /// since `start`. `CATransaction.flush()` returns once the commit is sent. Waiting for a
+    /// completion block instead would wait for the next tick of the display and add up to one
+    /// frame of waiting that is not work of the app (it added 7 ms to an idle list).
+    private func drawn(since start: UInt64) -> Double {
+        window.displayIfNeeded()
+        CATransaction.flush()
+        return Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 1e6
+    }
+
+    /// Opens a folder; milliseconds from the request until its rows are drawn, nil on timeout.
+    public func open(_ folder: URL) -> Double? {
+        let start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        controller.go(to: folder)
+        guard spin(until: { isShown(folder) }) else { return nil }
+        return drawn(since: start)
+    }
+
+    /// Settles anything still going on (icons, watchers) before the next measurement.
+    public func settle(_ seconds: TimeInterval = 0.05) {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end { RunLoop.current.run(mode: .default, before: end) }
+    }
+
+    /// One typed character; milliseconds until the filtered rows are drawn.
+    public func type(_ text: String) -> Double {
+        let start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        controller.list.table.onText?(text)
+        return drawn(since: start)
+    }
+
+    /// Escape, as the user presses it: clears the filter.
+    public func clearFilter() {
+        guard let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)
+        else { return }
+        _ = controller.list.table.onKey?(.escape, event)
+        _ = drawn(since: clock_gettime_nsec_np(CLOCK_UPTIME_RAW))
+    }
+
+    public func scrollToTop() {
+        controller.list.scrollY = 0
+        _ = drawn(since: clock_gettime_nsec_np(CLOCK_UPTIME_RAW))
+    }
+
+    /// One page down (the visible height less one row, like Page Down); milliseconds until the
+    /// new rows are drawn. The list scrolls itself, the way a restored scroll position does.
+    public func pageDown() -> Double {
+        let start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        let list = controller.list
+        list.scrollY += Double(list.table.visibleRect.height - ListMetrics.rowHeight)
+        return drawn(since: start)
+    }
+}

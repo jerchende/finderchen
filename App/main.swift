@@ -1,6 +1,7 @@
 import AppKit
 import FinderchenUI
 
+StartMark.write("main")
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
