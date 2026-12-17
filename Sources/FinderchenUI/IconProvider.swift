@@ -55,10 +55,16 @@ final class IconProvider {
     private let realIcons = NSCache<NSString, NSImage>()
     private var typeIcons: [String: NSImage] = [:]
     private var waiting: [String: [(NSImage) -> Void]] = [:]
+    /// Loads the icon of one path, on the worker's queue. Tests hold the worker here.
+    private let load: @Sendable (String) -> NSImage
 
-    init(cacheLimit: Int = 1000, backlogLimit: Int = 64) {
+    init(
+        cacheLimit: Int = 1000, backlogLimit: Int = 64,
+        load: @escaping @Sendable (String) -> NSImage = { NSWorkspace.shared.icon(forFile: $0) }
+    ) {
         realIcons.countLimit = cacheLimit
         self.backlogLimit = backlogLimit
+        self.load = load
     }
 
     /// The icon to show at once. `update` is called on the main thread with the real icon of a
@@ -116,10 +122,11 @@ final class IconProvider {
 
     private func startWorker() {
         let backlog = backlog
+        let load = load
         queue.async { [weak self] in
             while let key = backlog.pop() {
                 let dark = key.hasPrefix("D")
-                let image = Self.render(NSWorkspace.shared.icon(forFile: String(key.dropFirst(2))), dark: dark)
+                let image = Self.render(load(String(key.dropFirst(2))), dark: dark)
                 let delivery = Delivery(path: key, image: image)
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated { self?.deliver(delivery) }

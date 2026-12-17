@@ -627,20 +627,47 @@ final class IconProviderTests: XCTestCase {
     }
 
     func testFolderIconArrivesLaterAndOldRequestsAreDropped() {
-        let provider = IconProvider(backlogLimit: 3)
+        // The worker is held in its first icon until all ten requests are made, so the numbers do not depend on how
+        // fast the main thread is.
+        let entered = DispatchSemaphore(value: 0)
+        let hold = DispatchSemaphore(value: 0)
+        let first = OnceFlag()
+        let provider = IconProvider(backlogLimit: 3) { path in
+            if first.take() {
+                entered.signal()
+                hold.wait()
+            }
+            return NSWorkspace.shared.icon(forFile: path)
+        }
         let root = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
         let arrived = expectation(description: "icon")
         arrived.assertForOverFulfill = false
         var delivered = 0
-        for index in 0..<10 {
+        func request(_ index: Int) {
             _ = provider.icon(for: folder("finderchen-icons-\(index)"), in: root, appearance: light) { _ in delivered += 1; arrived.fulfill() }
         }
-        XCTAssertLessThanOrEqual(provider.pendingCount, 4, "limit 3 plus the one being loaded")
+        request(0)
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success, "the worker loads the first icon")
+        for index in 1..<10 { request(index) }
+        XCTAssertEqual(provider.pendingCount, 4, "limit 3 plus the one being loaded")
+        hold.signal()
         wait(for: [arrived], timeout: 5)
         let deadline = Date().addingTimeInterval(5)
         while provider.pendingCount > 0 && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
         XCTAssertEqual(provider.pendingCount, 0)
-        XCTAssertLessThanOrEqual(delivered, 4)
-        XCTAssertGreaterThan(delivered, 0)
+        XCTAssertEqual(delivered, 4)
+    }
+
+    /// True the first time only; safe from any thread.
+    private final class OnceFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var taken = false
+        func take() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if taken { return false }
+            taken = true
+            return true
+        }
     }
 }
