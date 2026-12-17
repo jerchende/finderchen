@@ -176,7 +176,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             }
         }
         scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = false
+        scrollView.hasHorizontalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
     }

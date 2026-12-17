@@ -113,6 +113,27 @@ final class FileListTests: XCTestCase {
         [file("Rechnung 1.pdf"), file("Rechnung 2.pdf"), file("Reise.txt"), file("Bericht.txt"), file("Foto.png")]
     }
 
+    private func sidewaysScroller(of h: Harness) -> (enabled: Bool, visible: Bool) {
+        let scroll = h.list.view.subviews.compactMap { $0 as? NSScrollView }.first!
+        h.list.view.layoutSubtreeIfNeeded()
+        return (scroll.hasHorizontalScroller, scroll.hasHorizontalScroller && scroll.horizontalScroller?.isHidden == false)
+    }
+
+    func testSidewaysScrollerAppearsOnlyWhenTheColumnsDoNotFit() {
+        let wide = Harness(sample(), size: NSSize(width: 1000, height: 640))
+        wide.open(waitingFor: 5)
+        XCTAssertTrue(sidewaysScroller(of: wide).enabled)
+        XCTAssertFalse(sidewaysScroller(of: wide).visible, "everything fits")
+
+        // Sorted by size, the size column cannot hide; with the name it does not fit.
+        let narrow = Harness(sample(), size: NSSize(width: 130, height: 640))
+        narrow.model.sort = SortOrder(key: .size, ascending: false)
+        narrow.open(waitingFor: 5)
+        narrow.list.view.layoutSubtreeIfNeeded()
+        XCTAssertTrue(sidewaysScroller(of: narrow).enabled)
+        XCTAssertTrue(sidewaysScroller(of: narrow).visible, "columns stay reachable")
+    }
+
     func testTypingFilters() {
         let h = Harness(sample())
         h.open(waitingFor: 5)
