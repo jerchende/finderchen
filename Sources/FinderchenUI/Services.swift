@@ -32,6 +32,8 @@ struct Services {
     var folderChecks = Lookups<Bool>()
     var freeSpaceLookups = Lookups<Int64?>()
     var networkChecks = Lookups<Bool>()
+    /// Resolves and checks dropped items: the folder to use, or nil.
+    var dropChecks = Lookups<URL?>()
 
     nonisolated static let supportDirectoryVariable = "FINDERCHEN_SUPPORT_DIR"
 

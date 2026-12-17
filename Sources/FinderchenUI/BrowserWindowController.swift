@@ -153,6 +153,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             MainActor.assumeIsolated { self?.sidebarMayHaveChanged() }
         }
         sidebar.onOpen = { [weak self] url, newWindow in self?.openFromSidebar(url, newWindow: newWindow) }
+        sidebar.onRefusedDrop = { [weak self] in self?.list.statusBar.showMessage(Strings.onlyFolders) }
         sidebar.onEject = { [weak self] volume in self?.eject(volume) }
         sidebar.returnFocus = { [weak self] in
             guard let self else { return }
@@ -182,6 +183,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// The only way to change folders. The history takes its step when the folder is shown.
     func go(to folder: URL, select: Set<String> = []) {
         let target = folder.standardizedFileURL
+        guard !refusesBecauseEjecting(target) else { return }
         closePathField()
         if target.isSamePlace(as: model.folder), target.isSamePlace(as: model.requestedFolder), pending == nil {
             // Already there and nothing is going on: only the selection changes.
@@ -348,6 +350,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
 
     private func takeStep(_ direction: Direction, keeping: [Bool]) {
+        let ahead = direction == .back ? history.backFolders : history.forwardFolders
+        if let target = ahead.first(where: { !$0.isSamePlace(as: history.current) }), refusesBecauseEjecting(target) { return }
         let leaving = leavingEntry()
         let entry = direction == .back
             ? history.back(leaving: leaving, keeping: keeping)
@@ -454,7 +458,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             go(to: url(folders[0]))
             return
         }
-        for folder in folders.prefix(Self.openLimit) { onOpenInNewWindow?(url(folder)) }
+        for folder in folders.prefix(Self.openLimit) { requestNewWindow(url(folder)) }
         for item in items where item.kind != .folder { services.opener(url(item)) }
     }
 
@@ -481,10 +485,23 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         onStateChange?(self)
     }
 
+    /// A new window, unless the folder lies on a volume that is being ejected.
+    private func requestNewWindow(_ url: URL) {
+        guard !refusesBecauseEjecting(url) else { return }
+        onOpenInNewWindow?(url)
+    }
+
+    /// Nothing opens on a volume while it is being ejected; the user is told in the status bar.
+    private func refusesBecauseEjecting(_ url: URL) -> Bool {
+        guard let text = sidebarSource.ejectionRefusal(for: url) else { return false }
+        list.statusBar.showMessage(text)
+        return true
+    }
+
     private func openFromSidebar(_ url: URL, newWindow: Bool) {
         list.statusBar.clearMessage()
         if newWindow {
-            onOpenInNewWindow?(url)
+            requestNewWindow(url)
         } else if url.isSamePlace(as: model.requestedFolder), url.isSamePlace(as: model.folder), pending == nil {
             // Already shown: nothing to do, the filter and the selection stay.
             return
@@ -512,8 +529,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     private func finishEject(_ outcome: SidebarSource.EjectOutcome, volume: Volume) {
         switch outcome {
-        case let .ejected(names, isNetwork):
-            list.statusBar.showMessage(Strings.ejected(names, isNetwork: isNetwork))
+        case let .ejected(names, isNetwork, isDiskImage):
+            list.statusBar.showMessage(Strings.ejected(names, isNetwork: isNetwork, isDiskImage: isDiskImage))
         case let .failed(error):
             let text = Strings.ejectFailure(error)
             presentFailure(title: text.title, detail: text.detail)
@@ -604,7 +621,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     // MARK: - Menu actions
 
     @objc func newBrowserWindow(_ sender: Any?) {
-        onOpenInNewWindow?(model.folder)
+        requestNewWindow(model.folder)
     }
 
     @objc func openSelection(_ sender: Any?) {

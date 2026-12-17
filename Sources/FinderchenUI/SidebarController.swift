@@ -1,6 +1,21 @@
 import AppKit
 import FinderchenKit
 
+/// What a row stands for, by its content and not by its place: a press is bound to this, so a list
+/// that changes under the mouse cannot send the click to another entry.
+enum SidebarEntry: Hashable {
+    case favorite(URL)
+    case device(url: URL, deviceID: String?, identity: String?)
+
+    init(_ volume: Volume) {
+        self = .device(url: volume.url.standardizedFileURL, deviceID: volume.deviceID, identity: volume.identity)
+    }
+
+    init(favorite url: URL) {
+        self = .favorite(url.standardizedFileURL)
+    }
+}
+
 /// The left column of a window: favorites and devices as a source list. It shows what the shared
 /// `SidebarSource` holds and reports clicks, drops and eject requests to its owner; it never
 /// changes folders or moves anything on disk itself.
@@ -8,11 +23,16 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     /// A row was clicked (or chosen with the keyboard); `newWindow` for Command or the menu.
     var onOpen: ((URL, _ newWindow: Bool) -> Void)?
     var onEject: ((Volume) -> Void)?
+    /// A drop contained something that cannot be a favorite.
+    var onRefusedDrop: (() -> Void)?
     /// Called after a mouse click that moved the keyboard focus here: the owner takes it back.
     var returnFocus: (() -> Void)? {
         get { table.returnFocus }
         set { table.returnFocus = newValue }
     }
+
+    /// Runs right after a press was recorded and before it is tracked. Tests change the lists here.
+    var pressHook: (() -> Void)?
 
     static let favoriteType = NSPasteboard.PasteboardType("net.erchen.finderchen.favorite")
 
@@ -20,8 +40,10 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
 
     /// What the pasteboard of a drag holds.
     enum DropPayload: Equatable {
+        /// Items from outside; only the places are looked at when the mouse is over the list.
         case urls([URL])
-        case favorite(Int)
+        /// A favorite of this list, by its folder.
+        case favorite(URL)
     }
 
     struct RowInfo: Equatable {
@@ -33,14 +55,19 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
 
     private enum Row {
         case header(String)
-        case favorite(Int)
-        case device(Int)
+        /// What was shown when the table was loaded: a row keeps meaning the same entry even if the
+        /// source has changed since.
+        case favorite(SidebarSource.Favorite)
+        case device(Volume)
     }
 
     private let source: SidebarSource
     private var rows: [Row] = []
     private var current: URL?
     private var isProgrammatic = false
+    private var pressed: SidebarEntry?
+    private var pressDepth = 0
+    private var needsReload = false
 
     init(source: SidebarSource) {
         self.source = source
@@ -77,7 +104,17 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         table.setDraggingSourceOperationMask([], forLocal: false)
         table.setAccessibilityLabel(Strings.sidebarList)
         table.menuProvider = { [weak self] row in self?.menu(forRow: row) }
-        table.onClick = { [weak self] row, flags in self?.clicked(row: row, flags: flags) }
+        table.onPress = { [weak self] row in
+            guard let self else { return }
+            beginPress()
+            pressed = entry(at: row)
+            pressHook?()
+        }
+        table.onClick = { [weak self] row, flags in self?.released(on: row, flags: flags) }
+        table.onTrackingEnd = { [weak self] in
+            self?.pressed = nil
+            self?.endPress()
+        }
 
         let scroll = NSScrollView()
         scroll.documentView = table
@@ -94,11 +131,25 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
 
     // MARK: - Content
 
+    /// While a mouse button is down in the list nothing is reloaded, so the rows stay where the
+    /// user aimed; the list catches up when the button is up.
+    private func beginPress() { pressDepth += 1 }
+
+    private func endPress() {
+        pressDepth = max(pressDepth - 1, 0)
+        if pressDepth == 0, needsReload { reload() }
+    }
+
     private func reload() {
+        guard pressDepth == 0 else {
+            needsReload = true
+            return
+        }
+        needsReload = false
         var built: [Row] = [.header(Strings.favorites)]
-        built += source.favorites.indices.map { Row.favorite($0) }
+        built += source.favorites.map { Row.favorite($0) }
         built.append(.header(Strings.devices))
-        built += source.volumes.indices.map { Row.device($0) }
+        built += source.volumes.map { Row.device($0) }
         rows = built
         guard isViewLoaded else { return }
         table.reloadData()
@@ -112,35 +163,51 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         switch rows[index] {
         case let .header(title):
             return RowInfo(title: title, isHeader: true, isDimmed: false, tooltip: nil)
-        case let .favorite(i):
-            let favorite = source.favorites[i]
+        case let .favorite(favorite):
             return RowInfo(
                 title: favorite.name, isHeader: false, isDimmed: !favorite.exists,
                 tooltip: favorite.exists ? nil : Strings.favoriteMissing)
-        case let .device(i):
-            let volume = source.volumes[i]
+        case let .device(volume):
             return RowInfo(
                 title: volume.name, isHeader: false, isDimmed: false,
                 tooltip: volume.freeBytes.map { Strings.freeSpace(Formatters.size($0)) })
         }
     }
 
-    private func url(at row: Int) -> URL? {
+    private func entry(at row: Int) -> SidebarEntry? {
         guard rows.indices.contains(row) else { return nil }
         switch rows[row] {
         case .header: return nil
-        case let .favorite(i): return source.favorites[i].url
-        case let .device(i): return source.volumes[i].url
+        case let .favorite(favorite): return SidebarEntry(favorite: favorite.url)
+        case let .device(volume): return SidebarEntry(volume)
+        }
+    }
+
+    private func url(of entry: SidebarEntry) -> URL {
+        switch entry {
+        case let .favorite(url): return url
+        case let .device(url, _, _): return url
+        }
+    }
+
+    /// The volume the entry stands for, if it is still in the source.
+    private func volume(of entry: SidebarEntry) -> Volume? {
+        guard case .device = entry else { return nil }
+        return source.volumes.first { SidebarEntry($0) == entry }
+    }
+
+    /// Whether the entry can still be used: its favorite exists, or its volume is still there.
+    private func isUsable(_ entry: SidebarEntry) -> Bool {
+        switch entry {
+        case let .favorite(url):
+            return source.favorites.contains { $0.exists && SidebarEntry(favorite: $0.url) == .favorite(url) }
+        case .device:
+            return volume(of: entry) != nil
         }
     }
 
     private func isOpenable(row: Int) -> Bool {
-        guard rows.indices.contains(row) else { return false }
-        switch rows[row] {
-        case .header: return false
-        case let .favorite(i): return source.favorites[i].exists
-        case .device: return true
-        }
+        entry(at: row).map(isUsable) ?? false
     }
 
     // MARK: - Highlight
@@ -159,17 +226,17 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     }
 
     private func applyHighlight() {
-        guard isViewLoaded else { return }
+        guard isViewLoaded, pressDepth == 0 else { return }
         var match: Int?
         if let current {
             match = rows.indices.first { index in
-                guard case let .favorite(i) = rows[index] else { return false }
-                return source.favorites[i].exists && source.favorites[i].url.isSamePlace(as: current)
+                guard case let .favorite(favorite) = rows[index] else { return false }
+                return favorite.exists && favorite.url.isSamePlace(as: current)
             }
             if match == nil {
                 match = rows.indices.first { index in
-                    guard case let .device(i) = rows[index] else { return false }
-                    return source.volumes[i].url.isSamePlace(as: current)
+                    guard case let .device(volume) = rows[index] else { return false }
+                    return volume.url.isSamePlace(as: current)
                 }
             }
         }
@@ -184,16 +251,28 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
 
     // MARK: - Clicks
 
-    private func clicked(row: Int, flags: NSEvent.ModifierFlags) {
-        activate(row: row, newWindow: flags.contains(.command))
-        // A click with Command or on a closed entry must not move the highlight.
-        applyHighlight()
+    /// The mouse went up. It only counts for the entry that was pressed, and only if that entry is
+    /// still in the list and still under the pointer.
+    private func released(on row: Int, flags: NSEvent.ModifierFlags) {
+        defer { applyHighlight() }
+        guard let pressed, entry(at: row) == pressed else { return }
+        perform(pressed, newWindow: flags.contains(.command))
+    }
+
+    private func perform(_ entry: SidebarEntry, newWindow: Bool) {
+        guard isUsable(entry) else { return }
+        onOpen?(url(of: entry), newWindow)
+    }
+
+    private func requestEject(_ entry: SidebarEntry) {
+        guard let volume = volume(of: entry), volume.isEjectable else { return }
+        onEject?(volume)
     }
 
     /// What a click on `row` does.
     func activate(row: Int, newWindow: Bool) {
-        guard isOpenable(row: row), let url = url(at: row) else { return }
-        onOpen?(url, newWindow)
+        guard let entry = entry(at: row) else { return }
+        perform(entry, newWindow: newWindow)
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { isOpenable(row: row) }
@@ -219,25 +298,30 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         let identifier = NSUserInterfaceItemIdentifier("sidebar-cell")
         let cell = (tableView.makeView(withIdentifier: identifier, owner: self) as? SidebarCellView) ?? SidebarCellView()
         cell.identifier = identifier
+        cell.onPressBegan = { [weak self] in
+            guard let self else { return }
+            beginPress()
+            pressHook?()
+        }
+        cell.onPressEnded = { [weak self] in self?.endPress() }
         let info = info(at: row)
         switch rows[row] {
         case .header:
             cell.configureHeader(info.title)
-        case let .favorite(i):
-            let favorite = source.favorites[i]
+        case let .favorite(favorite):
             cell.configure(title: info.title, symbol: SidebarIcons.symbol(forFavorite: favorite.url), dimmed: info.isDimmed)
             cell.toolTip = info.tooltip
             cell.setEject(nil)
             cell.setAccessibilityLabel(info.isDimmed ? "\(info.title), \(Strings.favoriteMissing)" : info.title)
-        case let .device(i):
-            let volume = source.volumes[i]
+        case let .device(volume):
+            let entry = SidebarEntry(volume)
             cell.configure(title: info.title, symbol: SidebarIcons.symbol(for: volume), dimmed: false)
             cell.toolTip = info.tooltip
             cell.setAccessibilityLabel(info.title)
             if volume.isEjectable {
                 cell.setEject(.init(
-                    label: Strings.ejectVolume(volume.name), isBusy: source.isEjecting(volume),
-                    action: { [weak self] in self?.onEject?(volume) }))
+                    label: Strings.ejectVolume(volume.name), volumeName: volume.name, isBusy: source.isEjecting(volume),
+                    token: entry, action: { [weak self] in self?.requestEject(entry) }))
             } else {
                 cell.setEject(nil)
             }
@@ -247,41 +331,46 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
 
     /// The eject control of a device row, for tests.
     func ejectControl(row: Int) -> (isVisible: Bool, label: String?, isBusy: Bool)? {
-        guard isViewLoaded, rows.indices.contains(row),
-            let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? SidebarCellView
-        else { return nil }
+        guard let cell = cell(row: row) else { return nil }
         return (cell.isEjectVisible, cell.ejectLabel, cell.isEjectBusy)
     }
 
-    /// Presses the eject control of a device row.
+    /// Presses the eject control of a device row (no mouse).
     func pressEject(row: Int) {
-        (table.view(atColumn: 0, row: row, makeIfNecessary: true) as? SidebarCellView)?.pressEject()
+        cell(row: row)?.pressEject()
+    }
+
+    /// The eject symbol itself, for tests that press it with the mouse.
+    func ejectButton(row: Int) -> NSButton? {
+        cell(row: row)?.ejectControlForTests
+    }
+
+    private func cell(row: Int) -> SidebarCellView? {
+        guard isViewLoaded, rows.indices.contains(row) else { return nil }
+        return table.view(atColumn: 0, row: row, makeIfNecessary: true) as? SidebarCellView
     }
 
     // MARK: - Context menu
 
     func menu(forRow row: Int) -> NSMenu? {
-        guard rows.indices.contains(row), let url = url(at: row) else { return nil }
+        guard let entry = entry(at: row) else { return nil }
         let menu = NSMenu()
-        let openable = isOpenable(row: row)
-        let open = ActionItem(Strings.open) { [weak self] in self?.onOpen?(url, false) }
-        let openNew = ActionItem(Strings.openInNewWindow) { [weak self] in self?.onOpen?(url, true) }
-        open.isEnabled = openable
-        openNew.isEnabled = openable
         menu.autoenablesItems = false
+        let usable = isUsable(entry)
+        let open = ActionItem(Strings.open) { [weak self] in self?.perform(entry, newWindow: false) }
+        let openNew = ActionItem(Strings.openInNewWindow) { [weak self] in self?.perform(entry, newWindow: true) }
+        open.isEnabled = usable
+        openNew.isEnabled = usable
         menu.addItem(open)
         menu.addItem(openNew)
-        switch rows[row] {
-        case .header:
-            return nil
-        case .favorite:
+        switch entry {
+        case let .favorite(url):
             menu.addItem(.separator())
             menu.addItem(ActionItem(Strings.removeFromFavorites) { [weak self] in self?.source.removeFavorite(url) })
-        case let .device(i):
-            let volume = source.volumes[i]
-            if volume.isEjectable {
+        case .device:
+            if let volume = volume(of: entry), volume.isEjectable {
                 menu.addItem(.separator())
-                let eject = ActionItem(Strings.eject) { [weak self] in self?.onEject?(volume) }
+                let eject = ActionItem(Strings.eject) { [weak self] in self?.requestEject(entry) }
                 eject.isEnabled = !source.isEjecting(volume)
                 menu.addItem(eject)
             }
@@ -292,9 +381,9 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     // MARK: - Drag and drop
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
-        guard rows.indices.contains(row), case let .favorite(i) = rows[row] else { return nil }
+        guard rows.indices.contains(row), case let .favorite(favorite) = rows[row] else { return nil }
         let item = NSPasteboardItem()
-        item.setString(String(i), forType: Self.favoriteType)
+        item.setString(favorite.url.absoluteString, forType: Self.favoriteType)
         return item
     }
 
@@ -302,11 +391,19 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         table.didDrag = true
     }
 
-    private func payload(of info: NSDraggingInfo) -> DropPayload? {
+    /// While the mouse is over the list only the kind of the items is looked at: reading the
+    /// places themselves can resolve file references, which may touch the file system.
+    private func hoverPayload(of info: NSDraggingInfo) -> DropPayload? {
         let board = info.draggingPasteboard
-        if let text = board.string(forType: Self.favoriteType), let index = Int(text) { return .favorite(index) }
+        if let text = board.string(forType: Self.favoriteType), let url = URL(string: text) { return .favorite(url) }
+        return board.types?.contains(.fileURL) == true ? .urls([]) : nil
+    }
+
+    private func dropPayload(of info: NSDraggingInfo) -> DropPayload? {
+        let board = info.draggingPasteboard
+        if let text = board.string(forType: Self.favoriteType), let url = URL(string: text) { return .favorite(url) }
         let urls = (board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
-        return urls.isEmpty ? nil : .urls(urls.map { (($0 as NSURL).filePathURL ?? $0).standardizedFileURL })
+        return urls.isEmpty ? nil : .urls(urls)
     }
 
     /// The favorites position (counted before the drop) for a drop above `row`, or nil when the
@@ -316,15 +413,16 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         return row - 1
     }
 
-    /// What a drop above `row` would do: link for folders from outside, generic for reordering,
+    /// What a drop above `row` would do: link for items from outside, generic for reordering,
     /// nothing otherwise. Moving and copying are never offered.
     func dropOperation(
         for payload: DropPayload, row: Int, operation: NSTableView.DropOperation, sourceMask: NSDragOperation
     ) -> NSDragOperation {
         guard position(row: row, operation: operation) != nil else { return [] }
         switch payload {
-        case let .favorite(index):
-            return source.favorites.indices.contains(index) && sourceMask.contains(.generic) ? .generic : []
+        case let .favorite(url):
+            let known = source.favorites.contains { SidebarEntry(favorite: $0.url) == SidebarEntry(favorite: url) }
+            return known && sourceMask.contains(.generic) ? .generic : []
         case .urls:
             if sourceMask.contains(.link) { return .link }
             return sourceMask.contains(.generic) ? .generic : []
@@ -334,22 +432,25 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     func tableView(
         _ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation operation: NSTableView.DropOperation
     ) -> NSDragOperation {
-        guard let payload = payload(of: info) else { return [] }
+        guard let payload = hoverPayload(of: info) else { return [] }
         return dropOperation(for: payload, row: row, operation: operation, sourceMask: info.draggingSourceOperationMask)
     }
 
-    /// Applies a drop above `row`. Folders are checked in the background before they are added.
+    /// Applies a drop above `row`. Items from outside are resolved and checked in the background
+    /// before they are added; what is no folder is refused.
     @discardableResult
     func acceptDrop(_ payload: DropPayload, row: Int, completion: (() -> Void)? = nil) -> Bool {
         guard let position = position(row: row, operation: .above) else { return false }
+        let neighbour = source.favorites.indices.contains(position) ? source.favorites[position].url : nil
         switch payload {
-        case let .favorite(index):
-            guard source.favorites.indices.contains(index) else { return false }
-            let target = position > index ? position - 1 : position
-            source.moveFavorite(from: index, to: target)
+        case let .favorite(url):
+            source.moveFavorite(url, before: neighbour)
             completion?()
         case let .urls(urls):
-            source.addFavorites(urls, at: position, completion: completion)
+            source.addFavorites(urls, at: position) { [weak self] refused in
+                if refused > 0 { self?.onRefusedDrop?() }
+                completion?()
+            }
         }
         return true
     }
@@ -357,37 +458,8 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     func tableView(
         _ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int, dropOperation: NSTableView.DropOperation
     ) -> Bool {
-        guard dropOperation == .above, let payload = payload(of: info) else { return false }
+        guard dropOperation == .above, let payload = dropPayload(of: info) else { return false }
         return acceptDrop(payload, row: row)
-    }
-}
-
-/// The names of the symbols in the sidebar.
-enum SidebarIcons {
-    private static let places: [(String, String)] = {
-        let manager = FileManager.default
-        func path(_ directory: FileManager.SearchPathDirectory, _ domain: FileManager.SearchPathDomainMask = .userDomainMask) -> String? {
-            manager.urls(for: directory, in: domain).first?.standardizedFileURL.path
-        }
-        var list: [(String?, String)] = [
-            (path(.downloadsDirectory), "arrow.down.circle"),
-            (path(.documentDirectory), "doc"),
-            (path(.desktopDirectory), "menubar.dock.rectangle"),
-            (path(.applicationDirectory, .localDomainMask), "square.grid.2x2"),
-            (manager.homeDirectoryForCurrentUser.standardizedFileURL.path, "house"),
-        ]
-        list.append(("/Applications", "square.grid.2x2"))
-        return list.compactMap { path, symbol in path.map { ($0, symbol) } }
-    }()
-
-    static func symbol(forFavorite url: URL) -> String {
-        let path = url.standardizedFileURL.path
-        return places.first { $0.0 == path }?.1 ?? "folder"
-    }
-
-    static func symbol(for volume: Volume) -> String {
-        if volume.isNetwork { return "network" }
-        return volume.isEjectable ? "externaldrive" : "internaldrive"
     }
 }
 
@@ -407,148 +479,3 @@ private final class ActionItem: NSMenuItem {
     @objc private func run() { handler() }
 }
 
-/// Source list table: clicks act on mouse down and give the keyboard focus back to the owner.
-final class SidebarTableView: NSTableView {
-    /// A click on a row, after the table has done its own work (selection, drag).
-    var onClick: ((Int, NSEvent.ModifierFlags) -> Void)?
-    var menuProvider: ((Int) -> NSMenu?)?
-    var returnFocus: (() -> Void)?
-    private(set) var isTracking = false
-    var didDrag = false
-
-    override func mouseDown(with event: NSEvent) {
-        let row = self.row(at: convert(event.locationInWindow, from: nil))
-        let hadFocus = window?.firstResponder === self
-        isTracking = true
-        didDrag = false
-        super.mouseDown(with: event)
-        isTracking = false
-        if !hadFocus { returnFocus?() }
-        if row >= 0, !didDrag { onClick?(row, event.modifierFlags) }
-    }
-
-    override func menu(for event: NSEvent) -> NSMenu? {
-        let row = self.row(at: convert(event.locationInWindow, from: nil))
-        return row >= 0 ? menuProvider?(row) : nil
-    }
-}
-
-/// One row: symbol, name and, for ejectable devices, the eject control at the right edge.
-final class SidebarCellView: NSTableCellView {
-    struct Eject {
-        let label: String
-        let isBusy: Bool
-        let action: () -> Void
-    }
-
-    private let icon = NSImageView()
-    private let label = NSTextField(labelWithString: "")
-    private let ejectButton = NSButton()
-    private let spinner = NSProgressIndicator()
-    private var ejectAction: (() -> Void)?
-    private var isHeader = false
-    private var hasEject = false
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 16, weight: .regular)
-        icon.imageScaling = .scaleNone
-        label.lineBreakMode = .byTruncatingTail
-        ejectButton.isBordered = false
-        ejectButton.bezelStyle = .regularSquare
-        ejectButton.imagePosition = .imageOnly
-        ejectButton.image = NSImage(systemSymbolName: "eject.fill", accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .regular))
-        ejectButton.focusRingType = .none
-        ejectButton.target = self
-        ejectButton.action = #selector(ejectPressed)
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.isIndeterminate = true
-        spinner.isDisplayedWhenStopped = false
-        for view in [icon, label, ejectButton, spinner] { addSubview(view) }
-        imageView = icon
-        textField = label
-        updateTint()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    func configureHeader(_ title: String) {
-        isHeader = true
-        label.stringValue = title
-        label.font = .systemFont(ofSize: 11, weight: .semibold)
-        label.textColor = .secondaryLabelColor
-        alphaValue = 1
-        icon.isHidden = true
-        setEject(nil)
-        toolTip = nil
-        setAccessibilityLabel(title)
-        needsLayout = true
-    }
-
-    func configure(title: String, symbol: String, dimmed: Bool) {
-        isHeader = false
-        label.stringValue = title
-        label.font = .systemFont(ofSize: 13)
-        label.textColor = .labelColor
-        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        icon.isHidden = false
-        alphaValue = dimmed ? 0.4 : 1
-        needsLayout = true
-    }
-
-    /// Symbols follow the accent colour, and turn white on a highlighted row.
-    override var backgroundStyle: NSView.BackgroundStyle {
-        didSet { updateTint() }
-    }
-
-    private func updateTint() {
-        icon.contentTintColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : .controlAccentColor
-        ejectButton.contentTintColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : .secondaryLabelColor
-    }
-
-    func setEject(_ eject: Eject?) {
-        ejectAction = eject?.action
-        hasEject = eject != nil
-        ejectButton.isHidden = eject == nil || eject?.isBusy == true
-        ejectButton.toolTip = eject?.label
-        ejectButton.setAccessibilityLabel(eject?.label)
-        if eject?.isBusy == true { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
-        ejectLabel = eject?.label
-        isEjectBusy = eject?.isBusy == true
-        needsLayout = true
-    }
-
-    private(set) var ejectLabel: String?
-    private(set) var isEjectBusy = false
-    var isEjectVisible: Bool { hasEject && !ejectButton.isHidden }
-
-    func pressEject() {
-        guard isEjectVisible else { return }
-        ejectPressed()
-    }
-
-    @objc private func ejectPressed() { ejectAction?() }
-
-    override func layout() {
-        super.layout()
-        let height = bounds.height
-        var right = bounds.width
-        if hasEject {
-            let side: CGFloat = 16
-            let frame = NSRect(x: right - side - 4, y: ((height - side) / 2).rounded(), width: side, height: side)
-            ejectButton.frame = frame
-            spinner.frame = frame
-            right = frame.minX - 4
-        }
-        var left: CGFloat = 0
-        if !isHeader {
-            icon.frame = NSRect(x: 0, y: ((height - 20) / 2).rounded(), width: 20, height: 20)
-            left = 28
-        }
-        let size = label.intrinsicContentSize.height
-        label.frame = NSRect(x: left, y: ((height - size) / 2).rounded(), width: max(right - left, 0), height: size)
-    }
-}

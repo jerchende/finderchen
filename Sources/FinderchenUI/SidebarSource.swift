@@ -1,6 +1,16 @@
 import AppKit
 import FinderchenKit
 
+/// The answers of one drop; only touched on the main thread.
+private final class DropBatch: @unchecked Sendable {
+    var results: [URL?]
+    var pending: Int
+    init(count: Int) {
+        results = [URL?](repeating: nil, count: count)
+        pending = count
+    }
+}
+
 /// What the sidebars of all windows show: the favorites with their state and the mounted volumes.
 /// One instance serves every window, so N windows do not ask the file system N times. Everything
 /// that touches the file system runs in the background; the lists show what is known meanwhile.
@@ -17,7 +27,7 @@ final class SidebarSource {
     }
 
     enum EjectOutcome: Equatable {
-        case ejected(names: [String], isNetwork: Bool)
+        case ejected(names: [String], isNetwork: Bool, isDiskImage: Bool)
         case failed(EjectError)
         /// A window did not leave the volume in time, so nothing was ejected.
         case stillInUse
@@ -37,6 +47,8 @@ final class SidebarSource {
     /// Sends every window on the volume to the home folder; false when one did not let go.
     /// The window manager sets this.
     var leaveVolume: (URL) async -> Bool = { _ in true }
+    /// Whether a window shows or requests a folder on the volume. The window manager sets this.
+    var isUsingVolume: (URL) -> Bool = { _ in false }
 
     private let services: Services
     private var observers: [Observer] = []
@@ -45,6 +57,9 @@ final class SidebarSource {
     private var existenceCancels: [String: () -> Void] = [:]
     private var volumesRunning = false
     private var volumesAgain = false
+    /// The running query started before a volume was ejected: its answer may still list it.
+    private var runningQueryIsStale = false
+    private var ejectingNames: [String: String] = [:]
     private var tokens: [NSObjectProtocol] = []
 
     init(services: Services, observeSystem: Bool = true) {
@@ -110,7 +125,10 @@ final class SidebarSource {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.volumesRunning = false
-                    if list != self.volumes {
+                    if self.runningQueryIsStale {
+                        self.runningQueryIsStale = false
+                        self.volumesAgain = true
+                    } else if list != self.volumes {
                         self.volumes = list
                         self.changed()
                     }
@@ -166,27 +184,55 @@ final class SidebarSource {
 
     // MARK: - Editing the favorites
 
-    /// Adds folders at `position` (counted before the drop, like the table does). Folders that are
-    /// already there are moved. Files and packages are left out; that is checked in the
-    /// background, so `completion` runs when the answer is in. Nothing on disk is touched.
-    func addFavorites(_ urls: [URL], at position: Int, completion: (() -> Void)? = nil) {
+    /// Adds folders above the favorite that is at `position` now (counted before the drop, like the
+    /// table does); the place is kept relative to that neighbour if the list changes meanwhile.
+    /// Folders that are already there are moved. Files and packages are left out; that is checked in
+    /// the background with a time limit, so `completion` runs when the answers are in, with the number
+    /// of items that were refused. Nothing on disk is touched.
+    func addFavorites(_ urls: [URL], at position: Int, completion: ((_ refused: Int) -> Void)? = nil) {
+        let neighbour = services.favorites.value.folders.indices.contains(position)
+            ? services.favorites.value.folders[position] : nil
+        let fallback = position
+        let checks = services.dropChecks
+        let timeout = services.checkTimeout
         let check = services.isDroppableFolder
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let folders = urls.filter { check($0) }
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    self.insert(folders, at: position)
-                    completion?()
+        let batch = DropBatch(count: urls.count)
+        guard !urls.isEmpty else {
+            completion?(0)
+            return
+        }
+        for (index, url) in urls.enumerated() {
+            checks.request(
+                "drop:" + url.absoluteString, timeout: timeout,
+                work: {
+                    // The resolving of file reference URLs may touch the file system too.
+                    let resolved = (url as NSURL).filePathURL ?? url
+                    return check(resolved) ? resolved.standardizedFileURL : nil
+                }
+            ) { outcome in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { [weak self] in
+                        if case let .value(folder) = outcome { batch.results[index] = folder }
+                        batch.pending -= 1
+                        guard batch.pending == 0, let self else { return }
+                        let folders = batch.results.compactMap { $0 }
+                        self.insert(folders, before: neighbour, fallback: fallback)
+                        completion?(urls.count - folders.count)
+                    }
                 }
             }
         }
     }
 
-    private func insert(_ folders: [URL], at position: Int) {
+    private func insert(_ folders: [URL], before neighbour: URL?, fallback: Int) {
         guard !folders.isEmpty else { return }
         var list = services.favorites.value
-        var next = position
+        var next: Int
+        if let neighbour {
+            next = list.folders.firstIndex { Self.key($0) == Self.key(neighbour) } ?? min(fallback, list.folders.count)
+        } else {
+            next = list.folders.count
+        }
         for url in folders {
             let path = Self.key(url)
             if let existing = list.folders.firstIndex(where: { Self.key($0) == path }), existing < next { next -= 1 }
@@ -197,12 +243,20 @@ final class SidebarSource {
         reloadFavorites()
     }
 
-    /// `to` is the index the favorite has afterwards.
-    func moveFavorite(from: Int, to: Int) {
+    /// Moves the favorite above `neighbour` (nil: to the end). Both are looked up now, not by index.
+    func moveFavorite(_ url: URL, before neighbour: URL?) {
         var list = services.favorites.value
-        guard from != to else { return }
+        guard let from = list.folders.firstIndex(where: { Self.key($0) == Self.key(url) }) else { return }
+        let before: Int
+        if let neighbour {
+            guard let found = list.folders.firstIndex(where: { Self.key($0) == Self.key(neighbour) }) else { return }
+            before = found
+        } else {
+            before = list.folders.count
+        }
+        let to = before > from ? before - 1 : before
+        guard to != from else { return }
         list.move(from: from, to: to)
-        guard list != services.favorites.value else { return }
         services.favorites.value = list
         reloadFavorites()
     }
@@ -228,26 +282,44 @@ final class SidebarSource {
 
     func isEjecting(_ volume: Volume) -> Bool { ejecting.contains(Self.key(volume.url)) }
 
+    /// The reason a window may not open `folder` right now: it lies on a volume that is being
+    /// ejected. nil when it is fine.
+    func ejectionRefusal(for folder: URL) -> String? {
+        for (key, name) in ejectingNames where URL(fileURLWithPath: key, isDirectory: true).contains(folder) {
+            return Strings.leavingVolume(name)
+        }
+        return nil
+    }
+
     /// Ejects the volume and the other volumes of its device. Windows on any of them go to the home
-    /// folder first; only if all have let go is anything ejected. Returns nil when this volume is
-    /// being ejected already.
+    /// folder first, and nothing opens on them meanwhile; only if all have let go (checked once more
+    /// right before the call) is anything ejected. Returns nil when this volume is being ejected
+    /// already.
     func eject(_ volume: Volume) async -> EjectOutcome? {
         guard !isEjecting(volume) else { return nil }
         let targets = [volume] + Volumes.sharingDevice(with: volume, in: volumes)
         let keys = targets.map { Self.key($0.url) }
         ejecting.formUnion(keys)
+        for target in targets { ejectingNames[Self.key(target.url)] = target.name }
         changed()
         defer {
             ejecting.subtract(keys)
+            for key in keys { ejectingNames.removeValue(forKey: key) }
             changed()
             refreshVolumes()
         }
         for target in targets {
             guard await leaveVolume(target.url) else { return .stillInUse }
         }
+        // A window may have been told to go back there while the others were leaving.
+        guard !targets.contains(where: { isUsingVolume($0.url) }) else { return .stillInUse }
         do {
             try await services.eject(volume)
-            return .ejected(names: targets.map(\.name), isNetwork: volume.isNetwork)
+            // Gone for good: no second click on it, and an answer that was already on its way
+            // must not bring it back.
+            volumes.removeAll { keys.contains(Self.key($0.url)) }
+            if volumesRunning { runningQueryIsStale = true }
+            return .ejected(names: targets.map(\.name), isNetwork: volume.isNetwork, isDiskImage: volume.isDiskImage)
         } catch let error as EjectError {
             return .failed(error)
         } catch {

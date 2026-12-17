@@ -22,6 +22,9 @@ final class WindowManager {
         self.showsWindows = showsWindows
         sidebar = SidebarSource(services: services)
         sidebar.leaveVolume = { [weak self] volume in await self?.leaveVolume(volume) ?? true }
+        sidebar.isUsingVolume = { [weak self] volume in
+            self?.controllers.contains { volume.contains($0.model.folder) || volume.contains($0.model.requestedFolder) } ?? false
+        }
     }
 
     // MARK: - Opening

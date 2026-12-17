@@ -108,11 +108,15 @@ enum Strings {
         return names.dropLast().joined(separator: ", ") + " und " + last
     }
 
-    static func ejected(_ names: [String], isNetwork: Bool) -> String {
-        isNetwork
-            ? "\(joined(names)) getrennt."
-            : "\(joined(names)) ausgeworfen. Du kannst das Gerät jetzt abziehen."
+    static func ejected(_ names: [String], isNetwork: Bool, isDiskImage: Bool = false) -> String {
+        if isNetwork { return "\(joined(names)) getrennt." }
+        if isDiskImage { return "\(joined(names)) ausgeworfen." }
+        return "\(joined(names)) ausgeworfen. Du kannst das Gerät jetzt abziehen."
     }
+
+    static func leavingVolume(_ name: String) -> String { "\(name) wird gerade ausgeworfen." }
+    static func ejectingVolume(_ name: String) -> String { "\(name) wird ausgeworfen" }
+    static let onlyFolders = "Nur Ordner können Favoriten sein."
 
     /// Title and detail of the sheet shown when a volume could not be ejected.
     static func ejectFailure(_ error: EjectError) -> (title: String, detail: String?) {

@@ -34,6 +34,17 @@ final class EjectRecorder {
     }
 }
 
+/// A list of volumes the test can change while the source asks for it.
+final class VolumeBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [Volume]
+    init(_ volumes: [Volume]) { stored = volumes }
+    var value: [Volume] {
+        get { lock.lock(); defer { lock.unlock() }; return stored }
+        set { lock.lock(); stored = newValue; lock.unlock() }
+    }
+}
+
 @MainActor
 final class SidebarFixture {
     let scratch: Scratch
@@ -43,6 +54,7 @@ final class SidebarFixture {
     let window: NSWindow
     var opened: [(URL, Bool)] = []
     var ejectRequests: [Volume] = []
+    let box: VolumeBox
 
     init(favorites: [URL], volumes: [Volume] = [], existing: Scratch? = nil) throws {
         _ = NSApplication.shared
@@ -50,7 +62,9 @@ final class SidebarFixture {
         services = try testServices(scratch)
         services.favorites.value = Favorites(folders: favorites)
         let list = volumes
-        services.volumes = { list }
+        box = VolumeBox(volumes)
+        let box = box
+        services.volumes = { box.value }
         source = SidebarSource(services: services, observeSystem: false)
         controller = SidebarController(source: source)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 220, height: 400), styleMask: [.titled], backing: .buffered, defer: true)
@@ -66,6 +80,41 @@ final class SidebarFixture {
     var titles: [String] { controller.rowInfos.map(\.title) }
 
     func row(_ title: String) -> Int { titles.firstIndex(of: title) ?? -1 }
+
+    /// Waits until the source lists exactly `volumes`.
+    func setVolumes(_ volumes: [Volume]) {
+        box.value = volumes
+        source.refreshVolumes()
+        waitUntil { self.source.volumes == volumes }
+    }
+
+    func point(row: Int) -> NSPoint {
+        let rect = controller.table.rect(ofRow: row)
+        return controller.table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+    }
+
+    func event(_ type: NSEvent.EventType, at point: NSPoint, flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(
+            with: type, location: point, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
+    /// A click with the mouse: down on `row`, up on `releaseOn` (default the same row).
+    func click(row: Int, releaseOn: Int? = nil, flags: NSEvent.ModifierFlags = []) throws {
+        controller.table.releasePoint = { [self] in point(row: releaseOn ?? row) }
+        NSApp.postEvent(try event(.leftMouseUp, at: point(row: row), flags: flags), atStart: false)
+        controller.table.mouseDown(with: try event(.leftMouseDown, at: point(row: row), flags: flags))
+    }
+
+    /// A click on the eject symbol of `row`.
+    func clickEject(row: Int) throws {
+        let button = try XCTUnwrap(controller.ejectButton(row: row))
+        controller.table.layoutSubtreeIfNeeded()
+        let center = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        // The button tracks the mouse until the release, which is queued first.
+        NSApp.postEvent(try event(.leftMouseUp, at: center), atStart: false)
+        button.mouseDown(with: try event(.leftMouseDown, at: center))
+    }
 
     func volume(_ name: String, ejectable: Bool = true, network: Bool = false, device: String? = "disk9", free: Int64? = 5_000_000_000) throws -> Volume {
         Volume(
@@ -222,25 +271,132 @@ final class SidebarTests: XCTestCase {
         XCTAssertEqual(c.dropOperation(for: urls, row: 0, operation: .above, sourceMask: all), [], "above the header")
         XCTAssertEqual(c.dropOperation(for: urls, row: 5, operation: .above, sourceMask: all), [], "between devices")
         XCTAssertEqual(c.dropOperation(for: urls, row: 6, operation: .above, sourceMask: all), [], "after the devices")
-        XCTAssertEqual(c.dropOperation(for: .favorite(0), row: 2, operation: .above, sourceMask: all), .generic)
+        XCTAssertEqual(c.dropOperation(for: .favorite(f.services.favorites.value.folders[0]), row: 2, operation: .above, sourceMask: all), .generic)
+        XCTAssertEqual(c.dropOperation(for: .favorite(f.scratch.url), row: 2, operation: .above, sourceMask: all), [], "not one of ours")
         XCTAssertFalse(c.acceptDrop(urls, row: 4))
         XCTAssertFalse(c.acceptDrop(urls, row: 0))
+    }
+
+    // MARK: - A list that changes under the mouse
+
+    private func two(_ scratch: Scratch) throws -> [Volume] {
+        [try device(scratch, "Eins", ejectable: true, device: "disk1"), try device(scratch, "Zwei", ejectable: true, device: "disk2")]
+    }
+
+    func testClickActsOnTheEntryThatWasPressedWhenTheVolumesSwapPlaces() throws {
+        let scratch = try Scratch()
+        let pair = try two(scratch)
+        let f = try SidebarFixture(favorites: [], volumes: pair, existing: scratch)
+        let eins = f.row("Eins")
+        f.controller.pressHook = { f.setVolumes(pair.reversed()) }
+        try f.click(row: eins)
+        XCTAssertEqual(f.opened.map(\.0), [pair[0].url], "the one pressed, not the one that moved under the pointer")
+        // Caught up afterwards.
+        XCTAssertEqual(f.titles, ["Favoriten", "Geräte", "Zwei", "Eins"])
+    }
+
+    func testClickDoesNothingWhenThePressedVolumeIsGone() throws {
+        let scratch = try Scratch()
+        let pair = try two(scratch)
+        let f = try SidebarFixture(favorites: [], volumes: pair, existing: scratch)
+        f.controller.pressHook = { f.setVolumes([pair[1]]) }
+        try f.click(row: f.row("Eins"))
+        XCTAssertTrue(f.opened.isEmpty)
+        XCTAssertEqual(f.titles, ["Favoriten", "Geräte", "Zwei"])
+    }
+
+    func testClickReleasedOnAnotherRowDoesNothing() throws {
+        let f = try fixture(["Alpha", "Beta"])
+        try f.click(row: 1, releaseOn: 2)
+        XCTAssertTrue(f.opened.isEmpty)
+        try f.click(row: 1)
+        XCTAssertEqual(f.opened.map(\.0.lastPathComponent), ["Alpha"])
+    }
+
+    func testEjectSymbolActsOnTheVolumeThatWasPressedWhenTheVolumesSwapPlaces() throws {
+        let scratch = try Scratch()
+        let pair = try two(scratch)
+        let f = try SidebarFixture(favorites: [], volumes: pair, existing: scratch)
+        let row = f.row("Eins")
+        f.controller.pressHook = { f.setVolumes(pair.reversed()) }
+        try f.clickEject(row: row)
+        XCTAssertEqual(f.ejectRequests.map(\.name), ["Eins"])
+        XCTAssertEqual(f.titles, ["Favoriten", "Geräte", "Zwei", "Eins"])
+    }
+
+    func testEjectSymbolDoesNothingWhenItsVolumeIsGone() throws {
+        let scratch = try Scratch()
+        let pair = try two(scratch)
+        let f = try SidebarFixture(favorites: [], volumes: pair, existing: scratch)
+        let row = f.row("Eins")
+        f.controller.pressHook = { f.setVolumes([pair[1]]) }
+        try f.clickEject(row: row)
+        XCTAssertTrue(f.ejectRequests.isEmpty)
+    }
+
+    func testMenuActionsNeedTheirVolumeToBeStillThere() throws {
+        let scratch = try Scratch()
+        let pair = try two(scratch)
+        let f = try SidebarFixture(favorites: [], volumes: pair, existing: scratch)
+        let menu = try XCTUnwrap(f.controller.menu(forRow: f.row("Eins")))
+        f.setVolumes([pair[1]])
+        for item in menu.items where !item.isSeparatorItem { _ = item.target?.perform(item.action, with: item) }
+        XCTAssertTrue(f.opened.isEmpty)
+        XCTAssertTrue(f.ejectRequests.isEmpty)
+    }
+
+    func testEjectSymbolIsLabelledForVoiceOverWhileBusy() throws {
+        let scratch = try Scratch()
+        let f = try SidebarFixture(favorites: [], volumes: [try device(scratch, "Eins", ejectable: true)], existing: scratch)
+        XCTAssertEqual(Strings.ejectingVolume("Eins"), "Eins wird ausgeworfen")
+        XCTAssertEqual(f.controller.ejectControl(row: f.row("Eins"))?.label, "Eins auswerfen")
     }
 
     // MARK: - Reordering and menu
 
     func testReorder() throws {
         let f = try fixture(["Alpha", "Beta", "Gamma"])
+        let folders = f.services.favorites.value.folders
+        let (alpha, beta, gamma) = (folders[0], folders[1], folders[2])
         // Alpha above Gamma's row: the target row counts before the removal.
-        XCTAssertTrue(f.controller.acceptDrop(.favorite(0), row: 3))
+        XCTAssertTrue(f.controller.acceptDrop(.favorite(alpha), row: 3))
         XCTAssertEqual(f.titles, ["Favoriten", "Beta", "Alpha", "Gamma", "Geräte"])
-        XCTAssertTrue(f.controller.acceptDrop(.favorite(2), row: 1))
+        XCTAssertTrue(f.controller.acceptDrop(.favorite(gamma), row: 1))
         XCTAssertEqual(f.titles, ["Favoriten", "Gamma", "Beta", "Alpha", "Geräte"])
-        XCTAssertTrue(f.controller.acceptDrop(.favorite(0), row: 4))
+        XCTAssertTrue(f.controller.acceptDrop(.favorite(gamma), row: 4))
         XCTAssertEqual(f.titles, ["Favoriten", "Beta", "Alpha", "Gamma", "Geräte"], "to the very end")
-        XCTAssertTrue(f.controller.acceptDrop(.favorite(1), row: 3), "onto itself: no change")
+        XCTAssertTrue(f.controller.acceptDrop(.favorite(alpha), row: 3), "onto itself: no change")
         XCTAssertEqual(f.titles, ["Favoriten", "Beta", "Alpha", "Gamma", "Geräte"])
         XCTAssertEqual(f.services.favorites.value.folders.map(\.lastPathComponent), ["Beta", "Alpha", "Gamma"])
+        // A favorite that was removed meanwhile is not brought back or mixed up with another one.
+        f.source.removeFavorite(beta)
+        XCTAssertTrue(f.controller.acceptDrop(.favorite(beta), row: 1))
+        XCTAssertEqual(f.titles, ["Favoriten", "Alpha", "Gamma", "Geräte"])
+    }
+
+    func testDropPositionFollowsItsNeighbourWhenTheListChanges() throws {
+        let f = try fixture(["Alpha", "Beta", "Gamma"])
+        let folders = f.services.favorites.value.folders
+        let neu = try f.scratch.folder("neu/Neu")
+        var done = false
+        // Dropped above Beta (row 2), but Alpha disappears before the check is through.
+        f.controller.acceptDrop(.urls([neu]), row: 2) { done = true }
+        f.source.removeFavorite(folders[0])
+        waitUntil { done }
+        XCTAssertEqual(f.services.favorites.value.folders.map(\.lastPathComponent), ["Neu", "Beta", "Gamma"])
+    }
+
+    func testDroppedFileIsRefusedWithAMessage() throws {
+        let f = try fixture(["Alpha"])
+        let file = try f.scratch.file("neu/Datei.txt")
+        var refused = 0
+        f.controller.onRefusedDrop = { refused += 1 }
+        var done = false
+        f.controller.acceptDrop(.urls([file]), row: 1) { done = true }
+        waitUntil { done }
+        XCTAssertEqual(refused, 1)
+        XCTAssertEqual(f.titles, ["Favoriten", "Alpha", "Geräte"])
+        XCTAssertEqual(Strings.onlyFolders, "Nur Ordner können Favoriten sein.")
     }
 
     func testRemoveFromMenu() throws {
@@ -296,7 +452,7 @@ final class SidebarTests: XCTestCase {
         let beta = f.services.favorites.value.folders[1]
         f.controller.show(current: beta)
         XCTAssertEqual(f.controller.highlightedTitle, "Beta")
-        f.controller.acceptDrop(.favorite(1), row: 1)
+        f.controller.acceptDrop(.favorite(beta), row: 1)
         XCTAssertEqual(f.controller.highlightedTitle, "Beta")
         XCTAssertEqual(f.controller.table.selectedRow, 1)
         XCTAssertTrue(f.opened.isEmpty)
@@ -379,6 +535,24 @@ final class SidebarTests: XCTestCase {
 
     // MARK: - Width
 
+    func testRestoredWindowOfAnotherSizeKeepsItsSidebarWidth() throws {
+        let scratch = try Scratch()
+        let services = try testServices(scratch)
+        let source = WindowManager(services: services, showsWindows: false)
+        let window = source.newWindow(at: try scratch.folder("a"), frame: NSRect(x: 60, y: 80, width: 700, height: 420))
+        window.sidebarWidth = 250
+        source.saveState()
+        XCTAssertEqual(services.windows.value.first?.sidebarWidth, 250)
+        XCTAssertNotEqual(services.windows.value.first?.frame, "")
+
+        let again = WindowManager(services: services, showsWindows: false)
+        again.restore()
+        let restored = try XCTUnwrap(again.controllers.first)
+        restored.window?.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertNotEqual(restored.window?.frame.width, BrowserWindowController.defaultSize.width, "a different size came back")
+        XCTAssertEqual(restored.sidebarWidth, 250)
+    }
+
     func testSidebarWidthIsStandardResizableAndSaved() throws {
         let scratch = try Scratch()
         let services = try testServices(scratch)
@@ -428,17 +602,19 @@ final class SidebarEjectTests: XCTestCase {
         var alerts: [NSAlert] = []
     }
 
-    private func makeSetup(second: Bool = false, network: Bool = false) throws -> Setup {
+    private func makeSetup(second: Bool = false, network: Bool = false, diskImage: Bool = false, volumesBox: VolumeBox? = nil) throws -> Setup {
         let scratch = try Scratch()
         var services = try testServices(scratch)
         let backup = Volume(
             url: try scratch.folder("vol/Backup"), name: "Backup", isEjectable: true, isNetwork: network, freeBytes: 1,
-            deviceID: network ? nil : "disk9", identity: "uuid:B")
+            deviceID: network ? nil : "disk9", identity: "uuid:B", isDiskImage: diskImage)
         let data = Volume(
             url: try scratch.folder("vol/Daten"), name: "Daten", isEjectable: true, isNetwork: false, freeBytes: 1,
             deviceID: "disk9", identity: "uuid:D")
         let list = second ? [backup, data] : [backup]
-        services.volumes = { list }
+        let box = volumesBox ?? VolumeBox(list)
+        box.value = list
+        services.volumes = { box.value }
         let recorder = EjectRecorder()
         services.eject = { try await recorder.eject($0) }
         let manager = WindowManager(services: services, showsWindows: false)
@@ -468,6 +644,114 @@ final class SidebarEjectTests: XCTestCase {
         XCTAssertFalse(s.recorder.foldersAtCall.contains { s.backup.url.contains($0) })
         XCTAssertTrue(s.recorder.foldersAtCall.contains { $0.isSamePlace(as: outside) })
         XCTAssertEqual(s.recorder.foldersAtCall.filter { $0.lastPathComponent == "home" }.count, 2)
+    }
+
+    func testDiskImageMessageHasNoUnplugSentence() throws {
+        let s = try makeSetup(diskImage: true)
+        s.window.ejectVolume(nil)
+        waitUntil { s.window.list.statusBar.messageText != nil }
+        XCTAssertEqual(s.window.list.statusBar.messageText, "Backup ausgeworfen.")
+    }
+
+    func testNothingOpensOnAVolumeThatIsBeingEjected() throws {
+        let s = try makeSetup()
+        let inside = try s.scratch.folder("vol/Backup/Anderer")
+        s.recorder.holds = true
+        s.window.ejectVolume(nil)
+        waitUntil { !s.recorder.ejected.isEmpty }
+        let home = s.window.model.requestedFolder
+        let bar = s.window.list.statusBar
+        let windows = s.manager.controllers.count
+
+        s.window.go(to: inside)
+        XCTAssertTrue(s.window.model.requestedFolder.isSamePlace(as: home), "go(to:)")
+        XCTAssertEqual(bar.messageText, "Backup wird gerade ausgeworfen.")
+
+        bar.clearMessage()
+        s.window.goBack(nil)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertTrue(s.window.model.requestedFolder.isSamePlace(as: home), "Back")
+        XCTAssertEqual(bar.messageText, "Backup wird gerade ausgeworfen.")
+
+        bar.clearMessage()
+        let row = try XCTUnwrap(s.window.sidebar.rowInfos.firstIndex { $0.title == "Backup" })
+        s.window.sidebar.activate(row: row, newWindow: true)
+        XCTAssertEqual(s.manager.controllers.count, windows, "no new window")
+        XCTAssertEqual(bar.messageText, "Backup wird gerade ausgeworfen.")
+        s.window.sidebar.activate(row: row, newWindow: false)
+        XCTAssertTrue(s.window.model.requestedFolder.isSamePlace(as: home), "sidebar")
+
+        // The block ends with the eject, however it ended.
+        s.recorder.failure = EjectError(volumeName: "Backup", reason: .systemRefused)
+        s.recorder.release()
+        waitUntil { !s.sheets.alerts.isEmpty }
+        XCTAssertNil(s.manager.sidebar.ejectionRefusal(for: inside))
+        s.window.go(to: inside)
+        s.window.waitForRows(of: inside)
+    }
+
+    func testAWindowBackOnTheVolumeBlocksTheEjectRightBeforeIt() throws {
+        let s = try makeSetup()
+        s.manager.sidebar.isUsingVolume = { _ in true }
+        s.window.ejectVolume(nil)
+        waitUntil { !s.sheets.alerts.isEmpty }
+        XCTAssertEqual(s.sheets.alerts[0].messageText, "Backup lässt sich nicht auswerfen: finderchen benutzt es noch.")
+        XCTAssertTrue(s.recorder.ejected.isEmpty)
+        XCTAssertNil(s.manager.sidebar.ejectionRefusal(for: s.backup.url))
+    }
+
+    func testEjectedVolumeLeavesTheListAtOnceAndAStaleAnswerDoesNotBringItBack() throws {
+        let box = VolumeBox([])
+        let s = try makeSetup(volumesBox: box)  // lists the backup volume
+        var services = try testServices(s.scratch)
+        services.eject = { _ in }
+        // Now a query is running that will answer with the old list while the eject goes through.
+        let hold = Gate()
+        let running = Counter()
+        var copy = services
+        copy.volumes = {
+            let known = box.value
+            if running.value == 1 { hold.wait() }
+            running.increment()
+            return known
+        }
+        let source = SidebarSource(services: copy, observeSystem: false)
+        waitUntil { running.value == 1 && source.volumes == [s.backup] }
+        source.refreshVolumes()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        var outcome: SidebarSource.EjectOutcome?
+        var finished = false
+        let backup = s.backup
+        Task { @MainActor in
+            outcome = await source.eject(backup)
+            finished = true
+        }
+        waitUntil { finished }
+        XCTAssertEqual(outcome, .ejected(names: ["Backup"], isNetwork: false, isDiskImage: false))
+        XCTAssertTrue(source.volumes.isEmpty, "gone at once: no second click possible")
+        box.value = []
+        hold.open()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertTrue(source.volumes.isEmpty, "the stale answer is dropped")
+    }
+
+    func testTabReachesTheSidebarAndComesBackThroughTheKeyViewLoop() throws {
+        let s = try makeSetup()
+        let window = try XCTUnwrap(s.window.window)
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.recalculateKeyViewLoop()
+        window.makeFirstResponder(s.window.list.table)
+        var chain: [NSView] = []
+        var view: NSView = s.window.list.table
+        for _ in 0..<60 {
+            guard let next = view.nextValidKeyView else { break }
+            chain.append(next)
+            view = next
+            if next === s.window.list.table { break }
+        }
+        XCTAssertTrue(chain.contains { $0 === s.window.sidebar.table }, "Tab reaches the sidebar")
+        XCTAssertTrue(chain.last === s.window.list.table, "and the loop leads back to the list")
+        XCTAssertTrue(s.window.sidebar.table.acceptsFirstResponder)
     }
 
     func testEjectShowsMessageInStatusBarWithoutDialog() throws {
@@ -554,15 +838,13 @@ final class SidebarEjectTests: XCTestCase {
         keep.waitForRows(of: outside)
         s.recorder.holds = true
         s.recorder.failure = EjectError(volumeName: "Backup", reason: .systemRefused)
-        var message: String?
         let sheets = s.sheets
         s.window.ejectVolume(nil)
         waitUntil { !s.recorder.ejected.isEmpty }
         s.window.window?.close()
         s.recorder.release()
         waitUntil { !s.manager.sidebar.isEjecting(s.backup) }
-        message = s.window.list.statusBar.messageText
-        XCTAssertNil(message)
+        XCTAssertNil(s.window.list.statusBar.messageText)
         XCTAssertTrue(sheets.alerts.isEmpty)
         XCTAssertNil(keep.list.statusBar.messageText)
     }
@@ -583,6 +865,7 @@ final class SidebarEjectTests: XCTestCase {
             giveBack?()
         }
         let row = try XCTUnwrap(s.window.sidebar.rowInfos.firstIndex { $0.title == "Ziel" })
+        table.releasePoint = { table.convert(NSPoint(x: table.rect(ofRow: row).midX, y: table.rect(ofRow: row).midY), to: nil) }
         let point = table.convert(NSPoint(x: table.rect(ofRow: row).midX, y: table.rect(ofRow: row).midY), to: nil)
         func event(_ type: NSEvent.EventType) throws -> NSEvent {
             try XCTUnwrap(NSEvent.mouseEvent(

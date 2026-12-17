@@ -8,6 +8,8 @@ public struct Volume: Equatable {
     public let name: String
     public let isEjectable: Bool
     public let isNetwork: Bool
+    /// Mounted from a disk image: there is no device to unplug after ejecting.
+    public let isDiskImage: Bool
     public let freeBytes: Int64?
     /// Identifies the physical device, also across APFS containers. `nil` for network volumes.
     public let deviceID: String?
@@ -20,8 +22,9 @@ public struct Volume: Equatable {
 
     public init(
         url: URL, name: String, isEjectable: Bool, isNetwork: Bool, freeBytes: Int64?, deviceID: String?,
-        identity: String? = nil
+        identity: String? = nil, isDiskImage: Bool = false
     ) {
+        self.isDiskImage = isDiskImage
         self.identity = identity
         self.url = url
         self.name = name
@@ -104,7 +107,8 @@ public enum Volumes {
             deviceID: device,
             identity: identity(
                 uuid: values.volumeUUIDString, identifier: values.volumeIdentifier.map { "\($0)" },
-                created: values.volumeCreationDate, capacity: values.volumeTotalCapacity, isNetwork: isNetwork))
+                created: values.volumeCreationDate, capacity: values.volumeTotalCapacity, isNetwork: isNetwork),
+            isDiskImage: disk?.isDiskImage ?? false)
     }
 
     /// The capacity is left out for network volumes: a share can grow or shrink while it stays mounted, and

@@ -273,6 +273,15 @@ final class VolumeTests: XCTestCase {
         XCTAssertEqual(Volumes.identity(uuid: "U", identifier: nil, created: nil, capacity: nil, isNetwork: true), "uuid:U")
     }
 
+    func testDiskImageFlagIsPartOfTheVolume() {
+        let plain = volume("a", device: "disk5")
+        let image = Volume(
+            url: plain.url, name: "a", isEjectable: true, isNetwork: false, freeBytes: nil, deviceID: "disk5", isDiskImage: true)
+        XCTAssertFalse(plain.isDiskImage)
+        XCTAssertTrue(image.isDiskImage)
+        XCTAssertNotEqual(plain, image)
+    }
+
     func testNetworkVolumeUnmountsWithoutEjectOption() async throws {
         let net = Volume(
             url: URL(fileURLWithPath: "/v/net"), name: "net", isEjectable: true, isNetwork: true, freeBytes: nil,
@@ -331,6 +340,7 @@ final class VolumeTests: XCTestCase {
         try image.assertOwn(volume)
         XCTAssertTrue(volume.isEjectable)
         XCTAssertFalse(volume.isNetwork)
+        XCTAssertTrue(volume.isDiskImage)
         XCTAssertNotNil(volume.freeBytes)
         try await Ejector.eject(volume)
         XCTAssertNotEqual(
