@@ -43,14 +43,24 @@ final class JSONStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     }
 
-    func testDamagedFileReplacesOlderDefekt() throws {
+    func testDamagedFileNeverReplacesAnOlderDefekt() throws {
         let temp = try TempFolder()
         let file = temp.url.appendingPathComponent("store.json")
         let kept = temp.url.appendingPathComponent("store.json.defekt")
         try Data("old".utf8).write(to: kept)
         try Data("new".utf8).write(to: file)
         _ = JSONStore(file: file, default: 0)
-        XCTAssertEqual(try String(contentsOf: kept, encoding: .utf8), "new")
+        XCTAssertEqual(try String(contentsOf: kept, encoding: .utf8), "old")
+        let second = temp.url.appendingPathComponent("store.json.defekt.2")
+        XCTAssertEqual(try String(contentsOf: second, encoding: .utf8), "new")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+
+        // And again: each damaged file keeps its own copy.
+        try Data("newer".utf8).write(to: file)
+        _ = JSONStore(file: file, default: 0)
+        XCTAssertEqual(try String(contentsOf: kept, encoding: .utf8), "old")
+        XCTAssertEqual(try String(contentsOf: second, encoding: .utf8), "new")
+        XCTAssertEqual(try String(contentsOf: temp.url.appendingPathComponent("store.json.defekt.3"), encoding: .utf8), "newer")
     }
 
     func testWriteErrorKeepsValueInMemory() throws {

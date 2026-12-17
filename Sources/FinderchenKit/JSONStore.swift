@@ -77,8 +77,13 @@ public final class JSONStore<Value: Codable>: @unchecked Sendable {
         if let value = try? JSONDecoder().decode(Value.self, from: data) {
             return (value, true)
         }
-        let kept = file.appendingPathExtension("defekt")
-        try? manager.removeItem(at: kept)
+        // An older damaged copy is never deleted: the next one gets a number.
+        var kept = file.appendingPathExtension("defekt")
+        var number = 2
+        while manager.fileExists(atPath: kept.path) {
+            kept = file.appendingPathExtension("defekt.\(number)")
+            number += 1
+        }
         do {
             try manager.moveItem(at: file, to: kept)
         } catch {
