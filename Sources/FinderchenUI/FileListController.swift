@@ -615,8 +615,10 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     // MARK: - Dragging out
 
-    /// What puts the items of the drag that is on its way into the Trash, bound at its start.
-    private var draggedOut: (() -> Void)?
+    /// The one drag out that is under way in the app: its list and what puts its items into the Trash, bound at
+    /// its start. It holds the window, so it is kept here and not in the list: a drag whose end AppKit never
+    /// reports holds the window only until the next drag starts, in any window.
+    private static var draggedOut: (list: ObjectIdentifier, trash: () -> Void)?
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
         guard row < items.count else { return nil }
@@ -646,15 +648,16 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     func beginDragOut(rows: IndexSet) {
         let folder = model.folder
         let dragged = rows.compactMap { $0 < items.count ? items[$0] : nil }.filter { address(of: $0, in: folder) != nil }
-        draggedOut = dragged.isEmpty ? nil : trashAfterDrag?(dragged, folder)
+        let trash = dragged.isEmpty ? nil : trashAfterDrag?(dragged, folder)
+        Self.draggedOut = trash.map { (ObjectIdentifier(self), $0) }
     }
 
     /// Ended on the Trash in the Dock: exactly the items of this drag go to the Trash, once. Anything else ended
     /// elsewhere or did its work there; the watcher shows what changed.
     func endDragOut(operation: NSDragOperation) {
-        guard let trash = draggedOut else { return }
-        draggedOut = nil
-        if operation.contains(.delete) { trash() }
+        guard let drag = Self.draggedOut, drag.list == ObjectIdentifier(self) else { return }
+        Self.draggedOut = nil
+        if operation.contains(.delete) { drag.trash() }
     }
 
     // MARK: - Dropping

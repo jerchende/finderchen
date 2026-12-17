@@ -76,6 +76,11 @@ private final class Reception: @unchecked Sendable {
     /// Everything has come, or the reception was finished: what comes now is late.
     var isComplete = false
     var entry: OpenReceptions.Entry?
+    /// Once the end message is made: the names it gives as not arrived (as given or as shown) and how many it
+    /// counts without a name. A late call for one of them says nothing more. Nil until then.
+    var announced: (names: [String], unnamed: Int)?
+    /// Late calls that came before the end message was made: a name, or nil for an error.
+    var early: [String?] = []
 
     init(folder: ReceivingFolder, work: DispatchQueue) {
         self.folder = folder
@@ -135,9 +140,8 @@ extension BrowserWindowController {
 
     private func arrived(_ url: URL, failed: Bool, promise index: Int, in reception: Reception) {
         guard !reception.isComplete else {
-            // Too late to be placed: said so. The URL of an error means nothing.
-            let name = failed ? "" : url.lastPathComponent
-            showEnd(status: Strings.notDelivered([name]))
+            // Too late to be placed. The URL of an error means nothing.
+            late(failed ? nil : url.lastPathComponent, in: reception)
             return
         }
         let before = reception.outstanding
@@ -150,6 +154,26 @@ extension BrowserWindowController {
         receivingFiles -= before - left
         reception.entry?.expected = left
         if left == 0 { complete(reception) }
+    }
+
+    /// A call after the end: said so, unless a message named that file already (a name, or nil for an error, which
+    /// stands for one of the files counted or named as not arrived).
+    private func late(_ name: String?, in reception: Reception) {
+        guard var announced = reception.announced else {
+            reception.early.append(name)
+            return
+        }
+        if let name, let index = announced.names.firstIndex(where: { $0 == name || $0 == FileNames.shown(name) }) {
+            announced.names.remove(at: index)
+        } else if announced.unnamed > 0 {
+            announced.unnamed -= 1
+        } else if name == nil, !announced.names.isEmpty {
+            announced.names.removeFirst()
+        } else {
+            showEnd(status: Strings.notDelivered([name ?? ""]))
+            return
+        }
+        reception.announced = announced
     }
 
     /// Every file has been called in, or the reception is finished: what was reported and lies in our folder goes
@@ -198,6 +222,9 @@ extension BrowserWindowController {
         unnamed = max(unnamed - strays.count, 0)
         let shown = (lost + strays.map(FileNames.shown)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         let note = shown.isEmpty && unnamed == 0 ? nil : Strings.notDelivered(shown, unnamed: unnamed)
+        reception.announced = (shown, unnamed)
+        for name in reception.early { late(name, in: reception) }
+        reception.early = []
         let named = reportedNames.union(lost).union(strays).union(usedNames)
         let receptions = services.receptions
         let finish = { [self] in

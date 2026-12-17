@@ -29,6 +29,8 @@ final class FakePromise: PromisedFile, @unchecked Sendable {
     let gate: Gate?
     let fileNames: [String]
     let fileTypes: [String]
+    /// Runs on the queue after the last delivery; set before the deliveries start.
+    var afterDeliveries: (@Sendable () -> Void)?
     private let lock = NSLock()
     private var askedFolders: [URL] = []
 
@@ -59,7 +61,8 @@ final class FakePromise: PromisedFile, @unchecked Sendable {
         lock.unlock()
         let deliveries = deliveries
         let gate = gate
-        queue.addOperation {
+        queue.addOperation { [self] in
+            defer { afterDeliveries?() }
             gate?.wait()
             for delivery in deliveries {
                 switch delivery {
@@ -350,6 +353,23 @@ final class PromiseTests: XCTestCase {
         late.open()
         waitUntil { s.b.list.statusBar.messageText == "„b.jpg“ ist nicht angekommen." }
         XCTAssertEqual(s.names("b"), ["a.jpg", "y.txt"])
+    }
+
+    func testALateFileThatWasNamedAlreadySaysNothing() throws {
+        let s = try setup()
+        let late = Gate()
+        defer { late.open(times: 2) }
+        let promise = FakePromise([.file("a.jpg"), .file("a.jpg"), .pause(late), .file("b.jpg")], names: ["a.jpg", "b.jpg"])
+        XCTAssertTrue(drop(s.drag([promise], on: s.b), on: s.b))
+        done(s)
+        let end = "„a.jpg“ abgelegt. „b.jpg“ ist nicht angekommen."
+        XCTAssertEqual(s.b.list.statusBar.messageText, end)
+        // Nothing would show: wait until the late call has been through the main thread, then look.
+        let reached = expectation(description: "the late call is through")
+        promise.afterDeliveries = { DispatchQueue.main.async { reached.fulfill() } }
+        late.open()
+        wait(for: [reached], timeout: 5)
+        XCTAssertEqual(s.b.list.statusBar.messageText, end)
     }
 
     func testWhatLiesInOurFolderWithoutBeingReportedIsNamed() throws {

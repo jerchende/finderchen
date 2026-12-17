@@ -547,6 +547,39 @@ final class DropTests: XCTestCase {
         XCTAssertTrue(s.exists("a/x.txt"))
     }
 
+    func testTwoHardLinksOfOneFileAreTwoItems() throws {
+        let s = try setup()
+        try FileManager.default.linkItem(at: s.url("a/x.txt"), to: s.url("a/x2.txt"))
+        try FileManager.default.linkItem(at: s.url("a/x.txt"), to: s.url("b/x3.txt"))
+        // Copied, from one folder and from two.
+        let copy = s.drag(["a/x.txt", "a/x2.txt", "b/x3.txt"], mask: FakeDrag.option)
+        XCTAssertEqual(settled(s.b.drops, copy, target: s.url("c")), .copy)
+        XCTAssertTrue(s.b.drops.perform(copy, target: s.url("c"), from: s.b))
+        XCTAssertEqual(s.center.undoAction, .copy(3))
+        waitUntil { s.names("c") == ["x.txt", "x2.txt", "x3.txt"] }
+        idle(s)
+        // Moved, from one folder and from two.
+        let move = s.drag(["a/x.txt", "a/x2.txt", "b/x3.txt"])
+        XCTAssertEqual(settled(s.b.drops, move, target: s.url("a/sub")), .move)
+        XCTAssertTrue(s.b.drops.perform(move, target: s.url("a/sub"), from: s.b))
+        XCTAssertEqual(s.center.undoAction, .move(3))
+        waitUntil { s.names("a/sub") == ["x.txt", "x2.txt", "x3.txt"] }
+        idle(s)
+        XCTAssertEqual(s.names("a"), ["sub", "z.txt"])
+        XCTAssertEqual(s.names("b"), ["Thing.app", "inner", "y.txt"])
+        XCTAssertTrue(s.dialogs.shown.isEmpty)
+    }
+
+    func testWhereTheFileSystemGivesInodeZeroPathsDecide() {
+        typealias Node = DropCoordinator.Node
+        let first = Node(device: 7, inode: 0, path: "/v/a")
+        XCTAssertFalse(first.isSame(as: Node(device: 7, inode: 0, path: "/v/b")), "inode 0 tells nothing")
+        XCTAssertTrue(first.isSame(as: Node(device: 7, inode: 0, path: "/v/a")))
+        XCTAssertFalse(first.isSame(as: Node(device: 7, inode: 5, path: "/v/b")))
+        XCTAssertTrue(Node(device: 7, inode: 5, path: "/v/a").isSame(as: Node(device: 7, inode: 5, path: "/v/A")))
+        XCTAssertFalse(Node(device: 7, inode: 5, path: "/v/a").isSame(as: Node(device: 8, inode: 5, path: "/v/a")))
+    }
+
     // MARK: - Unknown means nothing
 
     func testAnItemOrATargetThatCannotBeReadOffersNothing() throws {
@@ -824,6 +857,22 @@ final class DropTests: XCTestCase {
         idle(s)
         XCTAssertEqual(s.names("trash"), ["x.txt"])
         _ = released
+    }
+
+    func testANewDragReleasesTheWindowOfADragWhoseEndNeverCame() throws {
+        let s = try setup()
+        weak var released: BrowserWindowController?
+        autoreleasepool {
+            let window = BrowserWindowController(folder: s.url("a"), select: [], services: s.services)
+            window.waitForRows(of: s.url("a"))
+            released = window
+            window.list.beginDragOut(rows: IndexSet([s.row("x.txt", in: window)]))
+        }
+        XCTAssertNotNil(released, "held while its drag is under way")
+        s.b.list.beginDragOut(rows: IndexSet([s.row("y.txt", in: s.b)]))
+        waitUntil { released == nil }
+        s.b.list.endDragOut(operation: .copy)
+        XCTAssertTrue(s.exists("a/x.txt"))
     }
 
     func testATrashedDragLeavesASelectionElsewhereAlone() throws {

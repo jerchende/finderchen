@@ -196,22 +196,23 @@ final class DropCoordinator {
     }
 
     /// Resolves the addresses and compares them with the target by device and inode; off the main thread. `nil`
-    /// when an item or the target cannot be resolved or read: then nothing of the drag is offered there.
+    /// when an item or the target cannot be resolved or read: then nothing of the drag is offered there. Items are
+    /// told apart by their path: two hard links of one file are two items.
     nonisolated static func facts(
         of addresses: [String], target: URL, sameVolume: (URL, URL) -> Bool?
     ) -> Facts? {
         // The target and every folder above it, as they really are: links in its path are followed.
         guard let real = realPath(of: target), let targetNode = Node(stat: real) else { return nil }
-        var above: Set<Node> = []
+        var above: [Node] = []
         var path = real
         while true {
             guard let node = Node(stat: path) else { return nil }
-            above.insert(node)
+            above.append(node)
             guard path != "/" else { break }
             path = (path as NSString).deletingLastPathComponent
         }
         var sources: [Facts.Source] = []
-        var seen: Set<Node> = []
+        var seen: Set<String> = []
         var allSameVolume = true
         var inside = false
         for text in addresses {
@@ -224,23 +225,32 @@ final class DropCoordinator {
             }
             guard url.isFileURL else { return nil }
             url = url.standardizedFileURL
-            // The item itself: a link stays a link. Its folder as it really is.
-            guard let node = Node(lstat: url.path), let folder = Node(stat: url.deletingLastPathComponent().path),
+            guard seen.insert(url.path).inserted else { continue }
+            // The item itself, a link as itself, under the real path of its folder; its folder as it really is.
+            guard let realFolder = realPath(of: url.deletingLastPathComponent()),
+                let folder = Node(stat: realFolder),
+                let node = Node(lstat: (realFolder as NSString).appendingPathComponent(url.lastPathComponent)),
                 let same = sameVolume(url, target)
             else { return nil }
-            guard seen.insert(node).inserted else { continue }
             allSameVolume = allSameVolume && same
-            if above.contains(node) { inside = true }
-            sources.append(Facts.Source(url: url, liesInTarget: folder == targetNode))
+            if above.contains(where: { $0.isSame(as: node) }) { inside = true }
+            sources.append(Facts.Source(url: url, liesInTarget: folder.isSame(as: targetNode)))
         }
         guard !sources.isEmpty else { return nil }
         return Facts(sources: sources, sameVolume: allSameVolume, targetIsInside: inside)
     }
 
-    /// An item on disk: device and inode.
-    private struct Node: Hashable {
+    /// An item on disk: device and inode, and the path it was read at.
+    struct Node {
         let device: dev_t
         let inode: ino_t
+        let path: String
+
+        init(device: dev_t, inode: ino_t, path: String) {
+            self.device = device
+            self.inode = inode
+            self.path = path
+        }
 
         /// Links followed.
         init?(stat path: String) { self.init(path, flags: 0) }
@@ -251,8 +261,13 @@ final class DropCoordinator {
         private init?(_ path: String, flags: Int32) {
             var info = Darwin.stat()
             guard fstatat(AT_FDCWD, path, &info, flags) == 0 else { return nil }
-            device = info.st_dev
-            inode = info.st_ino
+            self.init(device: info.st_dev, inode: info.st_ino, path: path)
+        }
+
+        /// The same item: by device and inode; where a file system gives inode 0, which tells nothing, by path.
+        func isSame(as other: Node) -> Bool {
+            guard inode != 0, other.inode != 0 else { return path == other.path }
+            return device == other.device && inode == other.inode
         }
     }
 
