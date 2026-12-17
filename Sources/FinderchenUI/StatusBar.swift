@@ -11,8 +11,14 @@ final class StatusBar: NSView {
         didSet { if freeBytes != oldValue { updateFreeSpace() } }
     }
 
+    static func announcement(_ text: String) -> [NSAccessibility.NotificationUserInfoKey: Any] {
+        [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue]
+    }
+
     /// How long a message stays.
     var messageDuration: TimeInterval = 5
+    /// Replaces the announcement to VoiceOver; tests record with it.
+    var announce: ((String) -> Void)?
     /// A short message that replaces the counts, or nil.
     private(set) var messageText: String?
 
@@ -79,6 +85,11 @@ final class StatusBar: NSView {
         messageLabel.toolTip = text
         messageLabel.setAccessibilityLabel(text)
         applyMessageVisibility()
+        if let announce {
+            announce(text)
+        } else {
+            NSAccessibility.post(element: messageLabel, notification: .announcementRequested, userInfo: Self.announcement(text))
+        }
         messageTimer = Timer.scheduledTimer(withTimeInterval: messageDuration, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.clearMessage() }
         }

@@ -134,6 +134,26 @@ final class FileListTests: XCTestCase {
         XCTAssertTrue(sidewaysScroller(of: narrow).visible, "columns stay reachable")
     }
 
+    func testStatusBarMessagesAreAnnouncedToVoiceOver() {
+        let bar = StatusBar(frame: NSRect(x: 0, y: 0, width: 400, height: StatusBar.height))
+        var announced: [String] = []
+        bar.announce = { announced.append($0) }
+        bar.showMessage("Backup ausgeworfen.")
+        XCTAssertEqual(announced, ["Backup ausgeworfen."])
+        bar.showMessage("Zweite Meldung")
+        XCTAssertEqual(announced, ["Backup ausgeworfen.", "Zweite Meldung"])
+        // Clearing is silent, and so is a count that changes.
+        bar.clearMessage()
+        bar.update(filter: "", shown: 3, total: 3, selected: 1)
+        XCTAssertEqual(announced.count, 2)
+    }
+
+    func testTheStandardAnnouncementHasMediumPriority() {
+        let info = StatusBar.announcement("Hallo")
+        XCTAssertEqual(info[.announcement] as? String, "Hallo")
+        XCTAssertEqual(info[.priority] as? Int, NSAccessibilityPriorityLevel.medium.rawValue)
+    }
+
     func testTypingFilters() {
         let h = Harness(sample())
         h.open(waitingFor: 5)
