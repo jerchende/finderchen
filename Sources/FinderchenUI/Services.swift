@@ -23,7 +23,7 @@ struct Services {
     /// Reads the file system: only called off the main thread.
     var volumes: @Sendable () -> [Volume] = { Volumes.mounted() }
     /// Free bytes of the volume holding a folder, read in the background.
-    var freeSpace: @Sendable (URL) -> Int64? = { Services.freeBytes($0) }
+    var freeSpace: @Sendable (URL) -> Int64? = { Volumes.freeBytes(of: $0) }
     /// Whether a folder is on a network volume, read in the background.
     var isNetwork: @Sendable (URL) -> Bool = { Services.isNetworkFolder($0) }
     /// Whether a folder still exists, asked in the background before Back and Forward.
@@ -69,14 +69,6 @@ struct Services {
         favorites.flush()
         windows.flush()
         view.flush()
-    }
-
-    private nonisolated static func freeBytes(_ url: URL) -> Int64? {
-        guard let values = try? url.resourceValues(
-            forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
-        else { return nil }
-        if let important = values.volumeAvailableCapacityForImportantUsage, important > 0 { return important }
-        return values.volumeAvailableCapacity.map(Int64.init)
     }
 
     nonisolated static func isFolder(_ url: URL) -> Bool {

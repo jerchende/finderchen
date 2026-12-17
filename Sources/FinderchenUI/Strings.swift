@@ -4,7 +4,6 @@ import Foundation
 /// All user-visible texts (German).
 enum Strings {
     static let appName = "finderchen"
-    static let windowTitle = "finderchen"
 
     // App menu
     static let about = "Über finderchen"

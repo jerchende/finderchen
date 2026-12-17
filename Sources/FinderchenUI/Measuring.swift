@@ -38,7 +38,7 @@ extension BrowserWindowController {
     /// The window is on screen and the list shows all rows of the folder, laid out and displayed.
     var isDrawn: Bool {
         guard let window, window.isVisible, !window.viewsNeedDisplay else { return false }
-        return model.state == .loaded && model.folder.standardizedFileURL.path == model.requestedFolder.standardizedFileURL.path
+        return model.state == .loaded && model.folder.isSamePlace(as: model.requestedFolder)
             && list.table.numberOfRows == model.rows.count && list.table.numberOfRows == list.items.count
     }
 }
@@ -91,9 +91,8 @@ public final class MeasuredBrowser {
     public var scrollOffset: Double { controller.list.scrollY }
 
     private func isShown(_ folder: URL) -> Bool {
-        let path = folder.standardizedFileURL.path
-        return controller.model.state == .loaded && controller.model.folder.standardizedFileURL.path == path
-            && controller.model.requestedFolder.standardizedFileURL.path == path
+        controller.model.state == .loaded && controller.model.folder.isSamePlace(as: folder)
+            && controller.model.requestedFolder.isSamePlace(as: folder)
     }
 
     /// Runs the run loop until `condition` holds; false on timeout.

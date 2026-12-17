@@ -239,7 +239,7 @@ public final class FolderModel {
             }
         }
 
-        if !Self.samePlace(target, folder) {
+        if !target.isSamePlace(as: folder) {
             DispatchQueue.main.asyncAfter(deadline: .now() + loadingDelay) { [weak self] in
                 MainActor.assumeIsolated { self?.loadingTookTooLong(token: token) }
             }
@@ -262,7 +262,7 @@ public final class FolderModel {
                 commit(folder: target, raw: [], prepared: Prepared(sort: sort, showHidden: showHidden), state: .failed(error))
             }
         case let .vanished(nearest):
-            if Self.samePlace(nearest, target) {
+            if nearest.isSamePlace(as: target) {
                 finishLoad {
                     commit(folder: target, raw: [], prepared: Prepared(sort: sort, showHidden: showHidden), state: .failed(.notFound))
                 }
@@ -333,7 +333,7 @@ public final class FolderModel {
     }
 
     private func loadingTookTooLong(token: Int) {
-        guard token == loadToken, isLoading, !Self.samePlace(requestedFolder, folder) else { return }
+        guard token == loadToken, isLoading, !requestedFolder.isSamePlace(as: folder) else { return }
         let before = snapshot()
         folder = requestedFolder
         raw = []
@@ -349,7 +349,7 @@ public final class FolderModel {
 
     private func commit(folder newFolder: URL, raw newRaw: [FileItem], prepared newPrepared: Prepared, state newState: State) {
         let before = snapshot()
-        let replaced = !Self.samePlace(newFolder, folder)
+        let replaced = !newFolder.isSamePlace(as: folder)
         let takesOver = replaced || isTransitioning || awaitingFirstRows
         isTransitioning = false
         awaitingFirstRows = false
@@ -444,7 +444,7 @@ public final class FolderModel {
     }
 
     private func report(since before: Snapshot) {
-        if !Self.samePlace(before.folder, folder) {
+        if !before.folder.isSamePlace(as: folder) {
             onChange?(.replaced)
         } else if before.rows != rows || before.totalCount != totalCount || before.selection != selection {
             onChange?(.updated)
@@ -454,10 +454,6 @@ public final class FolderModel {
     }
 
     // MARK: - Helpers
-
-    private nonisolated static func samePlace(_ a: URL, _ b: URL) -> Bool {
-        a.standardizedFileURL.path == b.standardizedFileURL.path
-    }
 
     /// Runs on the read queue, never on the main thread.
     private nonisolated static func nearestExistingFolder(above url: URL) -> URL {

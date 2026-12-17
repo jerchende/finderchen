@@ -7,18 +7,13 @@ public enum FileKinds {
 
     public static func name(for item: FileItem) -> String {
         if item.kind == .folder { return "Ordner" }
-        let ext = fileExtension(of: item.name)
+        let ext = FinderchenKit.fileExtension(of: item.name)
         lock.lock()
         defer { lock.unlock() }
         if let cached = cache[ext] { return cached }
         let resolved = describe(ext)
         cache[ext] = resolved
         return resolved
-    }
-
-    private static func fileExtension(of name: String) -> String {
-        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return "" }
-        return String(name[name.index(after: dot)...]).lowercased()
     }
 
     private static func describe(_ ext: String) -> String {

@@ -121,6 +121,15 @@ public enum Volumes {
         return "fallback:\(identifier)|\(created.timeIntervalSince1970)|\(capacity)"
     }
 
+    /// Free bytes of the volume holding `url`: the "important usage" figure when the system gives
+    /// one, otherwise the plain one. Reads the file system.
+    public static func freeBytes(of url: URL) -> Int64? {
+        guard let values = try? url.resourceValues(
+            forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        else { return nil }
+        return freeBytes(important: values.volumeAvailableCapacityForImportantUsage, plain: values.volumeAvailableCapacity)
+    }
+
     static func freeBytes(important: Int64?, plain: Int?) -> Int64? {
         if let important, important > 0 { return important }
         return plain.map(Int64.init)

@@ -1,0 +1,29 @@
+import Foundation
+import XCTest
+@testable import FinderchenKit
+
+final class SharedHelpersTests: XCTestCase {
+    func testFileExtension() {
+        XCTAssertEqual(fileExtension(of: "Report.PDF"), "pdf")
+        XCTAssertEqual(fileExtension(of: "archive.tar.gz"), "gz")
+        XCTAssertEqual(fileExtension(of: ".profile"), "")
+        XCTAssertEqual(fileExtension(of: "noextension"), "")
+        XCTAssertEqual(fileExtension(of: "trailing."), "")
+    }
+
+    func testSamePlaceAndContains() {
+        let folder = URL(fileURLWithPath: "/tmp/demo/a", isDirectory: true)
+        XCTAssertTrue(folder.isSamePlace(as: URL(fileURLWithPath: "/tmp/demo/b/../a")))
+        XCTAssertFalse(folder.isSamePlace(as: URL(fileURLWithPath: "/tmp/demo/a2")))
+        XCTAssertTrue(folder.contains(folder))
+        XCTAssertTrue(folder.contains(URL(fileURLWithPath: "/tmp/demo/a/x/y")))
+        XCTAssertFalse(folder.contains(URL(fileURLWithPath: "/tmp/demo/a2/x")), "a name prefix is not a parent")
+        XCTAssertTrue(URL(fileURLWithPath: "/").contains(folder))
+    }
+
+    func testFreeBytesOfAFolderAndOfNothing() throws {
+        let temp = try TempFolder()
+        XCTAssertGreaterThan(try XCTUnwrap(Volumes.freeBytes(of: temp.url)), 0)
+        XCTAssertNil(Volumes.freeBytes(of: temp.url.appendingPathComponent("missing", isDirectory: true)))
+    }
+}

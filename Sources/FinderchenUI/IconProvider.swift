@@ -92,7 +92,7 @@ final class IconProvider {
     }
 
     private func typeIcon(for item: FileItem, dark: Bool) -> NSImage {
-        let ext = Self.fileExtension(of: item.name)
+        let ext = fileExtension(of: item.name)
         let name: String
         switch item.kind {
         case .folder: name = "\0folder"
@@ -167,10 +167,5 @@ final class IconProvider {
     private static func path(of item: FileItem, in folder: URL) -> String {
         let base = folder.path
         return base.hasSuffix("/") ? base + item.name : base + "/" + item.name
-    }
-
-    private static func fileExtension(of name: String) -> String {
-        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return "" }
-        return String(name[name.index(after: dot)...]).lowercased()
     }
 }

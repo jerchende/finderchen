@@ -28,8 +28,7 @@ public struct Favorites: Codable, Equatable {
     }()
 
     private func index(of url: URL) -> Int? {
-        let path = url.standardizedFileURL.path
-        return folders.firstIndex { $0.standardizedFileURL.path == path }
+        folders.firstIndex { $0.isSamePlace(as: url) }
     }
 
     /// `position` is the index the folder has afterwards; out of range is clamped. A folder that
