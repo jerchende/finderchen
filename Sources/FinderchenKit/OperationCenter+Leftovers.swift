@@ -19,14 +19,15 @@ enum Leftovers {
 
 extension OperationCenter {
     /// Removes partial copies of crashed runs of this installation directly in `folder`, once per folder and
-    /// start. Returns at once: the work waits on the lane of the volume and never delays loading the folder.
+    /// start. Returns at once: the work runs on a cleaning queue of the volume's own, so it neither delays loading
+    /// the folder nor waits for a paused job or an open question.
     /// Names of running jobs, of a living second instance and of other installations stay.
     public func cleanLeftovers(in folder: URL) {
         guard cleanedFolders.insert(folder.standardizedFileURL.path).inserted else { return }
         let partials = environment.partials
         let isAlive = isAlive
         let hooks = hooks
-        dispatchQueue(for: .volume(folder.volumeKey)).async {
+        cleaner(for: folder.volumeKey).async {
             hooks.beforeCleaning?(folder)
             Leftovers.clean(folder, partials: partials, isAlive: isAlive)
             hooks.afterCleaning?(folder)

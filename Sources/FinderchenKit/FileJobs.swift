@@ -1,29 +1,34 @@
 import Darwin
 import Foundation
 
-/// The file work of rename and new folder. Blocks, so it runs on the lane of its volume.
+/// The file work of rename and new folder. Blocks, so it runs on the names lane of its volume.
 enum FileJobs {
     /// `name` is checked by `FileNames.typed` and keeps its bytes on disk. The same bytes are no rename; a name
-    /// that differs only in case or Unicode form is one.
-    static func rename(_ item: URL, to name: String) -> (result: Result<URL, FileFailure>, step: UndoStep?) {
+    /// that differs only in case or Unicode form is one. `moved` says the item has a new name, also when its stamp
+    /// for undo could not be read.
+    static func rename(
+        _ item: URL, to name: String
+    ) -> (result: Result<URL, FileFailure>, step: UndoStep?, moved: Bool) {
         let folder = item.deletingLastPathComponent()
         let target = folder.appendingPathComponent(name, isDirectory: item.hasDirectoryPath)
-        guard FileChecks.info(item.path) != nil else { return (.failure(FileFailure(url: item, errno: errno)), nil) }
-        guard let stored = FileChecks.storedName(item.path) else {
-            return (.failure(FileFailure(url: item, errno: errno)), nil)
+        guard FileChecks.info(item.path) != nil else {
+            return (.failure(FileFailure(url: item, errno: errno)), nil, false)
         }
-        if Array(stored.utf8) == Array(name.utf8) { return (.success(item), nil) }
+        guard let stored = FileChecks.storedName(item.path) else {
+            return (.failure(FileFailure(url: item, errno: errno)), nil, false)
+        }
+        if Array(stored.utf8) == Array(name.utf8) { return (.success(item), nil, false) }
         let oldPath = folder.path + "/" + stored
         do {
             try FileMover.move(path: item.path, to: folder.path + "/" + name)
         } catch let failure as FileFailure {
-            return (.failure(failure), nil)
+            return (.failure(failure), nil, false)
         } catch {
-            return (.failure(FileFailure(url: item, reason: .other(0))), nil)
+            return (.failure(FileFailure(url: item, reason: .other(0))), nil, false)
         }
         let original = folder.appendingPathComponent(stored, isDirectory: item.hasDirectoryPath)
-        guard let stamp = try? FileStamp.read(target) else { return (.success(target), nil) }
-        return (.success(target), .moveBack(now: target, original: original, originalPath: oldPath, stamp: stamp))
+        guard let stamp = try? FileStamp.read(target) else { return (.success(target), nil, true) }
+        return (.success(target), .moveBack(now: target, original: original, originalPath: oldPath, stamp: stamp), true)
     }
 
     /// `mkdir` never takes an existing name.
@@ -42,11 +47,12 @@ enum FileJobs {
     }
 }
 
-/// Moves items into the Trash. Every item is bound to the identity it had at the first look, and looked at again
-/// directly before it goes, because a question about an earlier item may take minutes. Items on a volume without
-/// Trash are asked about together at the end and deleted for good only while they are still what was shown.
-/// Blocks, so it runs on the lane of its volume.
-final class TrashRun {
+/// Moves items into the Trash. `prepare` binds every item to the identity it has when the user asks; `run` looks
+/// at each again directly before it goes, because the wait for the lane or a question may take minutes. Items on
+/// a volume without Trash are asked about together at the end and deleted for good only while they are still what
+/// was shown. Blocks, so it runs off the main thread. `@unchecked Sendable`: `prepare` and `run` run one after
+/// the other, handed over through the main thread.
+final class TrashRun: @unchecked Sendable {
     private struct Item {
         let path: ItemPath
         /// The path with the name as stored, for undo.
@@ -60,8 +66,7 @@ final class TrashRun {
     private let control: OperationControl
     private let decider: TransferDecider
     private var outcome = OperationOutcome()
-    /// Top-level items now in the Trash.
-    private(set) var trashed = 0
+    private var found: [Item] = []
 
     init(_ items: [URL], environment: OperationEnvironment, control: OperationControl, decider: TransferDecider) {
         self.items = items
@@ -70,12 +75,20 @@ final class TrashRun {
         self.decider = decider
     }
 
-    /// `outcome.undo` brings the trashed items back; `placed` and `moved` stay empty, so nothing follows an item
-    /// into the Trash. What stays is in `skipped`.
+    /// The first look: identities, doubles and nested items. Throws `Cancelled`; then `lookOutcome` says why.
+    func prepare() throws {
+        found = try look()
+    }
+
+    /// What the first look found out, for a cancel during it.
+    var lookOutcome: OperationOutcome { outcome }
+
+    /// After `prepare`. `outcome.undo` brings the trashed items back; `placed` and `moved` stay empty, so nothing
+    /// follows an item into the Trash. What stays is in `skipped`.
     func run() -> OperationOutcome {
         do {
             var withoutTrash: [Item] = []
-            for item in try look() {
+            for item in found {
                 if try !moveToTrash(item) { withoutTrash.append(item) }
             }
             if !withoutTrash.isEmpty { try deleteForGood(withoutTrash) }
@@ -119,7 +132,6 @@ final class TrashRun {
             } catch let failure as FileFailure where failure.reason == .noTrash {
                 return false
             }
-            trashed += 1
             if let stamp = try? FileStamp.read(place) {
                 outcome.undo.append(
                     .moveBack(now: place, original: item.path.url, originalPath: item.storedPath, stamp: stamp))

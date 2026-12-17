@@ -23,7 +23,7 @@ extension OperationCenter {
     ) -> JobRecord {
         let record = JobRecord(
             id: nextID, kind: kind, action: action, folder: folder, volumes: Set(places.map(\.volumeKey)),
-            phase: phase, trasher: environment.trasher, now: now)
+            phase: phase, trasher: environment.trasher, now: now, progressInterval: progressInterval)
         nextID += 1
         records[record.id] = record
         order.append(record.id)
@@ -47,7 +47,9 @@ extension OperationCenter {
     func progressReporter(_ record: JobRecord) -> @Sendable (TransferProgress) -> Void {
         let gate = record.progressGate
         let id = record.id
+        let offered = hooks.progressOffered
         return { progress in
+            offered?(id, progress)
             guard let delay = gate.offer(progress) else { return }
             self.scheduleProgress(id, gate: gate, after: delay)
         }
@@ -78,16 +80,40 @@ extension OperationCenter {
     }
 
     func dispatchQueue(for lane: Lane) -> DispatchQueue {
-        guard case .volume(let key) = lane else { return queue }
+        let key: String
+        switch lane {
+        case .queue: return queue
+        case .names(let volume): key = "names " + volume
+        case .trash(let volume): key = "trash " + volume
+        case .transfers(let volume): key = "transfers " + volume
+        }
         if let existing = lanes[key] { return existing }
         let created = DispatchQueue(label: "net.erchen.finderchen.lane", qos: .userInitiated)
         lanes[key] = created
         return created
     }
 
-    func lane(for items: [URL]) -> Lane {
+    /// The serial queue that cleans leftovers on a volume; it shares nothing with the lanes.
+    func cleaner(for volume: String) -> DispatchQueue {
+        if let existing = cleaners[volume] { return existing }
+        let created = DispatchQueue(label: "net.erchen.finderchen.cleaner", qos: .utility)
+        cleaners[volume] = created
+        return created
+    }
+
+    func lane(forTrash items: [URL]) -> Lane {
         let volumes = Set(items.map(\.volumeKey))
-        return volumes.count == 1 ? .volume(volumes.first!) : .queue
+        return volumes.count == 1 ? .trash(volumes.first!) : .queue
+    }
+
+    /// The lane of the operation the entry takes back, while it stays on one volume.
+    static func lane(forUndo action: UndoEntry.Action, volumes: Set<String>) -> Lane {
+        guard volumes.count == 1, let volume = volumes.first else { return .queue }
+        switch action {
+        case .rename, .newFolder: return .names(volume)
+        case .trash: return .trash(volume)
+        case .move, .copy: return .transfers(volume)
+        }
     }
 
     /// After the questions: at once when it only renames or clones, else in the queue. Reads the disk.
@@ -96,7 +122,7 @@ extension OperationCenter {
         let isImmediate = request.sources.allSatisfy {
             request.kind == .copy ? environment.canClone($0, folder) : environment.isSameVolume($0, folder)
         }
-        return isImmediate ? .volume(folder.volumeKey) : .queue
+        return isImmediate ? .transfers(folder.volumeKey) : .queue
     }
 
     nonisolated func post(_ body: @escaping @MainActor (OperationCenter) -> Void) {
@@ -105,31 +131,37 @@ extension OperationCenter {
 
     // MARK: - Messages from the work
 
+    /// The questions before the start are answered (transfer) or the items are bound (trash).
     func prepared(
-        _ id: Int, lane: Result<Lane, Error>, transfer: Transfer, request: TransferRequest,
-        then preparedCallback: () -> Void, _ continuation: CheckedContinuation<OperationOutcome, Never>
+        _ id: Int, lane: Result<Lane, Error>, then preparedCallback: () -> Void,
+        failed: (Error) -> OperationOutcome, _ continuation: CheckedContinuation<OperationOutcome, Never>,
+        work: @escaping @Sendable () -> (JobReport, OperationOutcome)
     ) {
         guard let record = records[id] else { return }  // cancelled while preparing: ended already
         switch lane {
         case .failure(let error):
-            var outcome = OperationOutcome()
-            if error is Cancelled {
-                outcome.isCancelled = true
-            } else {
-                outcome.failure = error as? FileFailure ?? FileFailure(url: request.folder, reason: .other(0))
-            }
+            let outcome = failed(error)
             end(record, report: JobReport(), resume: { continuation.resume(returning: outcome) })
         case .success(let lane):
             // Before the work can start; a cancel from it ends the job unstarted.
             preparedCallback()
             guard records[id] != nil else { return }
             record.phase = .waiting
-            let control = record.control
             start(record, on: lane) {
-                let outcome = Self.marked(transfer.run(), control)
-                return (Self.report(of: outcome, request: request), { continuation.resume(returning: outcome) })
+                let (report, outcome) = work()
+                return (report, { continuation.resume(returning: outcome) })
             }
         }
+    }
+
+    nonisolated static func failedOutcome(_ error: Error, _ request: TransferRequest) -> OperationOutcome {
+        var outcome = OperationOutcome()
+        if error is Cancelled {
+            outcome.isCancelled = true
+        } else {
+            outcome.failure = error as? FileFailure ?? FileFailure(url: request.folder, reason: .other(0))
+        }
+        return outcome
     }
 
     private func started(_ id: Int) {
@@ -169,6 +201,8 @@ extension OperationCenter {
 
     /// The one end of every job.
     private func end(_ record: JobRecord, report: JobReport, resume: () -> Void) {
+        // From here on cancel, pause and resume leave it alone, also from the notices below.
+        record.isEnding = true
         if let latest = record.progressGate.latest, latest != record.progress {
             record.progress = latest
             notify()

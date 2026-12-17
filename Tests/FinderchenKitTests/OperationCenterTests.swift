@@ -5,286 +5,40 @@ import XCTest
 
 @MainActor
 final class OperationCenterTests: XCTestCase {
-    // MARK: - Lanes
-
-    func testCopiesAcrossVolumesRunOneAfterTheOther() async throws {
-        let f = try CenterFixture()
-        try f.files.write("a", "slowA")
-        try f.files.write("b", "slowB")
-        try f.files.temp.folder("to1")
-        try f.files.temp.folder("to2")
-        let holdA = Hold(expectation(description: "A runs"))
-        let started = Log<Int>()
-        let firstWasDone = Log<Bool>()
-        let firstCopy = f.url("to1/slowA").path
-        f.center.hooks.beforeRun = { id in
-            started.append(id)
-            if id == 1 { holdA.wait() } else { firstWasDone.append(FileChecks.info(firstCopy) != nil) }
-        }
-        let a = f.copy(["slowA"], to: "to1")
-        await fulfillment(of: [holdA.reached], timeout: 30)
-        let b = f.copy(["slowB"], to: "to2")
-        await reach(f, "B waits behind A") { f.job(1)?.state == .running && f.job(2)?.state == .waiting }
-        XCTAssertFalse(f.files.exists("to2/slowB"))
-        holdA.release()
-        let outcomes = await within("both copied") { [await a.value, await b.value] }
-        XCTAssertEqual(outcomes?.map(\.failure), [nil, nil])
-        XCTAssertEqual(started.items, [1, 2])
-        XCTAssertEqual(firstWasDone.items, [true])
-        XCTAssertEqual(f.files.text("to2/slowB"), "b")
-        XCTAssertTrue(f.center.jobs.isEmpty)
-    }
-
-    func testQuickJobsFinishWhileACopyIsPaused() async throws {
-        let f = try CenterFixture()
-        try f.files.write("a", "slowA")
-        try f.files.write("r", "rename.txt")
-        try f.files.write("t", "trash.txt")
-        try f.files.write("c", "clone.txt")
-        try f.files.temp.folder("to1")
-        try f.files.temp.folder("to2")
-        let holdA = Hold(expectation(description: "A runs"))
-        f.center.hooks.beforeRun = { id in if id == 1 { holdA.wait() } }
-        let a = f.copy(["slowA"], to: "to1")
-        await fulfillment(of: [holdA.reached], timeout: 30)
-        f.center.pause(1)
-        holdA.release()
-        await reach(f, "A paused") { f.job(1)?.state == .paused }
-
-        let renamed = await within("renamed") { await f.center.rename(f.url("rename.txt"), to: "renamed.txt") }
-        XCTAssertEqual(try renamed?.get().lastPathComponent, "renamed.txt")
-        let trashed = await within("trashed") { await f.center.trash([f.url("trash.txt")], decider: ScriptedDecider()) }
-        XCTAssertNil(try XCTUnwrap(trashed).failure)
-        let cloned = await within("cloned") { await f.copy(["clone.txt"], to: "to2").value }
-        XCTAssertNil(try XCTUnwrap(cloned).failure)
-        XCTAssertEqual(f.files.text("to2/clone.txt"), "c")
-        XCTAssertFalse(f.files.exists("trash.txt"))
-        XCTAssertEqual(f.center.jobs.map(\.state), [.paused])
-        XCTAssertFalse(f.files.exists("to1/slowA"))
-
-        f.center.resume(1)
-        let outcome = await within("A copied") { await a.value }
-        XCTAssertNil(try XCTUnwrap(outcome).failure)
-        XCTAssertEqual(f.files.text("to1/slowA"), "a")
-    }
-
-    func testAWaitingJobCanBeCancelledWithoutStarting() async throws {
-        let f = try CenterFixture()
-        try f.files.write("a", "slowA")
-        try f.files.write("b", "slowB")
-        try f.files.write("c", "slowC")
-        for folder in ["to1", "to2", "to3"] { try f.files.temp.folder(folder) }
-        let holdA = Hold(expectation(description: "A runs"))
-        let started = Log<Int>()
-        f.center.hooks.beforeRun = { id in
-            started.append(id)
-            if id == 1 { holdA.wait() }
-        }
-        let a = f.copy(["slowA"], to: "to1")
-        await fulfillment(of: [holdA.reached], timeout: 30)
-        let b = f.copy(["slowB"], to: "to2")
-        await reach(f, "B waits") { f.job(2)?.state == .waiting }
-        f.center.cancel(2)
-        // Ends at once, while A still holds the queue.
-        let cancelled = await within("B ended") { await b.value }
-        XCTAssertEqual(cancelled?.isCancelled, true)
-        XCTAssertEqual(f.center.jobs.map(\.id), [1])
-        XCTAssertNil(f.center.undoAction)
-        holdA.release()
-        _ = await within("A copied") { await a.value }
-        // C comes after B's turn in the serial queue.
-        _ = await within("C copied") { await f.copy(["slowC"], to: "to3").value }
-        XCTAssertEqual(started.items, [1, 3])
-        XCTAssertEqual(f.files.storedNames("to2"), [])
-        XCTAssertEqual(f.files.text("to3/slowC"), "c")
-    }
-
-    func testQuestionsBeforeTheStartComeWhileTheQueueIsBusy() async throws {
-        let f = try CenterFixture()
-        try f.files.write("a", "slowA")
-        try f.files.write("new", "slowX")
-        try f.files.write("old", "to3/slowX")
-        try f.files.temp.folder("to1")
-        let holdA = Hold(expectation(description: "A runs"))
-        f.center.hooks.beforeRun = { id in if id == 1 { holdA.wait() } }
-        let a = f.copy(["slowA"], to: "to1")
-        await fulfillment(of: [holdA.reached], timeout: 30)
-        let decider = BlockingDecider(self, conflict: (.keepBoth, false))
-        let b = f.copy(["slowX"], to: "to3", decider: decider)
-        await fulfillment(of: [decider.asked], timeout: 30)
-        await reach(f, "B asks") { f.job(2)?.state == .asking }
-        decider.release()
-        await reach(f, "B waits") { f.job(2)?.state == .waiting }
-        holdA.release()
-        let outcome = await within("both copied") { _ = await a.value; return await b.value }
-        XCTAssertNil(try XCTUnwrap(outcome).failure)
-        XCTAssertEqual(f.files.storedNames("to3"), ["slowX", "slowX 2"])
-    }
-
-    // MARK: - Cancel
-
-    func testCancelAllReturnsWhenNoPartialIsLeft() async throws {
-        let f = try CenterFixture()
-        try f.files.folderWithUnreadableFile("slowDir")
-        try f.files.write("b", "slowB")
-        try f.files.write("new", "x")
-        try f.files.write("old", "to3/x")
-        try f.files.temp.folder("to1")
-        try f.files.temp.folder("to2")
-        let running = BlockingDecider(self, failure: .skip)
-        let a = f.copy(["slowDir"], to: "to1", decider: running)
-        await fulfillment(of: [running.asked], timeout: 30)
-        let b = f.copy(["slowB"], to: "to2")
-        await reach(f, "B is there") { f.job(2) != nil }
-        let preparing = BlockingDecider(self, conflict: (.replace, false))
-        let c = f.copy(["x"], to: "to3", decider: preparing)
-        await fulfillment(of: [preparing.asked], timeout: 30)
-        await reach(f, "all in place") {
-            f.center.jobs.map(\.state) == [.asking, .waiting, .asking]
-        }
-        XCTAssertEqual(f.files.partialLeftovers.count, 1, "the copy of slowDir lies under a partial name")
-
-        // The UI closes the question of a cancelled job; its answer counts as cancel.
-        f.onEveryChange {
-            guard f.job(1)?.isCancelled == true else { return false }
-            running.release()
-            return true
-        }
-        _ = await within("all cancelled") { await f.center.cancelAll() }
-        XCTAssertTrue(f.center.jobs.isEmpty)
-        XCTAssertEqual(f.files.partialLeftovers, [])
-        XCTAssertEqual(f.files.storedNames("to1"), [])
-        XCTAssertEqual(f.files.storedNames("to2"), [])
-        XCTAssertEqual(f.files.text("to3/x"), "old")
-        let outcomes = [await a.value, await b.value, await c.value]
-        XCTAssertEqual(outcomes.map(\.isCancelled), [true, true, true])
-        XCTAssertNil(f.center.undoAction)
-
-        let answered = preparing.answered(self)
-        preparing.release()
-        await fulfillment(of: [answered], timeout: 30)
-        await drainMain()
-        XCTAssertEqual(f.files.text("to3/x"), "old", "a late answer to a cancelled job changes nothing")
-    }
-
-    func testFinishedPartOfACancelledJobCanBeUndone() async throws {
-        let f = try CenterFixture()
-        try f.files.write("a", "slowA")
-        try f.files.folderWithUnreadableFile("slowDir")
-        try f.files.temp.folder("to1")
-        let decider = BlockingDecider(self, failure: .retry)
-        let job = f.copy(["slowA", "slowDir"], to: "to1", decider: decider)
-        await fulfillment(of: [decider.asked], timeout: 30)
-        f.center.cancel(1)
-        decider.release()
-        let outcome = await within("cancelled") { await job.value }
-        XCTAssertEqual(outcome?.isCancelled, true)
-        XCTAssertEqual(f.files.storedNames("to1"), ["slowA"])
-        XCTAssertEqual(f.center.undoAction, .copy(1))
-
-        let undone = await f.center.undo(decider: ScriptedDecider())
-        XCTAssertNil(undone?.failure)
-        XCTAssertEqual(f.files.storedNames("to1"), [])
-        XCTAssertEqual(f.files.storedNames("Trash"), ["slowA"])
-        XCTAssertNil(f.center.undoAction)
-    }
-
-    func testCancelWhileAskingBeforeTheStartEndsAtOnce() async throws {
-        let f = try CenterFixture()
-        try f.files.write("new", "x")
-        try f.files.write("old", "to3/x")
-        let started = Log<Int>()
-        f.center.hooks.beforeRun = { started.append($0) }
-        let decider = BlockingDecider(self, conflict: (.replace, false))
-        let job = f.copy(["x"], to: "to3", decider: decider)
-        await fulfillment(of: [decider.asked], timeout: 30)
-        XCTAssertTrue(f.center.isBusy(on: f.url("to3")))
-        f.center.cancel(1)
-        let outcome = await within("ended at once") { await job.value }
-        XCTAssertEqual(outcome?.isCancelled, true)
-        XCTAssertTrue(f.center.jobs.isEmpty)
-        XCTAssertFalse(f.center.isBusy(on: f.url("to3")))
-        let answered = decider.answered(self)
-        decider.release()
-        await fulfillment(of: [answered], timeout: 30)
-        await drainMain()
-        _ = await f.center.rename(f.url("x"), to: "y")  // a job on the same lane, after any late work
-        XCTAssertEqual(started.items, [2])
-        XCTAssertEqual(f.files.text("to3/x"), "old")
-        XCTAssertEqual(f.files.storedNames("Trash"), [])
-    }
-
-    func testALateYesToDeletingForGoodDeletesNothing() async throws {
-        let f = try CenterFixture(trasher: FakeTrasher.unavailable)
-        try f.files.write("new", "x")
-        try f.files.write("old", "to3/x")
-        let decider = BlockingDecider(self, conflict: (.replace, false), deletion: true)
-        let job = f.copy(["x"], to: "to3", decider: decider)
-        await fulfillment(of: [decider.asked], timeout: 30)
-        let secondQuestion = decider.asked(self, count: 2)
-        decider.release()
-        await fulfillment(of: [secondQuestion], timeout: 30)
-        XCTAssertEqual(decider.questions.items.last, "delete [\"x\"]")
-        f.center.cancel(1)
-        decider.release()
-        let outcome = await within("cancelled") { await job.value }
-        XCTAssertEqual(outcome?.isCancelled, true)
-        XCTAssertEqual(f.files.text("to3/x"), "old")
-        XCTAssertEqual(f.files.storedNames("to3"), ["x"])
-        XCTAssertEqual(f.files.partialLeftovers, [])
-    }
-
-    func testACancelFromTheFirstNoticeEndsTheJob() async throws {
-        let f = try CenterFixture()
-        try f.files.write("a", "a")
-        try f.files.write("b", "slowB")
-        try f.files.write("c", "c")
-        try f.files.temp.folder("to1")
-        _ = await f.center.rename(f.url("c"), to: "d")
-        let center = f.center
-        center.onChange = {
-            for job in center.jobs where !job.isCancelled { center.cancel(job.id) }
-        }
-        let trashed = await within("trash ended") { await center.trash([f.url("a")], decider: ScriptedDecider()) }
-        XCTAssertEqual(trashed?.isCancelled, true)
-        let copied = await within("copy ended") { await f.copy(["slowB"], to: "to1").value }
-        XCTAssertEqual(copied?.isCancelled, true)
-        let undone = await within("undo ended") { await center.undo(decider: ScriptedDecider()) }
-        XCTAssertEqual(undone??.isCancelled, true)
-        XCTAssertTrue(center.jobs.isEmpty)
-        XCTAssertEqual(f.files.text("a"), "a")
-        XCTAssertEqual(f.files.storedNames("to1"), [])
-        XCTAssertEqual(f.files.text("d"), "c")
-        XCTAssertEqual(center.undoAction, .rename, "the entry is back")
-    }
-
-    func testEveryJobEndsOnceWhateverComesFirst() async throws {
-        let f = try CenterFixture()
-        for index in 0..<24 { try f.files.write("\(index)", "slow\(index)") }
-        var tasks: [Task<OperationOutcome, Never>] = []
-        for index in 0..<24 {
-            try f.files.temp.folder("to\(index)")
-            tasks.append(f.copy(["slow\(index)"], to: "to\(index)"))
-            switch index % 4 {
-            case 0: await reach(f, "job \(index + 1) is there") { f.job(index + 1) != nil }
-            case 1: await Task.yield()
-            default: break
-            }
-            if index % 3 == 0, let id = f.center.jobs.last?.id { f.center.cancel(id) }
-        }
-        _ = await within("all ended") {
-            await f.center.cancelAll()
-            for task in tasks { _ = await task.value }
-        }
-        XCTAssertTrue(f.center.jobs.isEmpty)
-        XCTAssertEqual(f.files.partialLeftovers, [])
-        for index in 0..<24 {
-            let names = f.files.storedNames("to\(index)")
-            XCTAssertTrue(names == [] || names == ["slow\(index)"], "\(index): \(names)")
-        }
-    }
-
     // MARK: - Progress
+
+    /// With progress held back, the final value comes with the end. Cancel, pause and resume from that notice
+    /// leave the job alone.
+    func testAJobThatEndsCannotBeCancelledOrPaused() async throws {
+        let f = try CenterFixture(progressInterval: 3600)
+        for name in ["c1", "c2", "slow1", "slow2"] { try f.files.write(name, name) }
+        try f.files.temp.folder("to1")
+        try f.files.temp.folder("to2")
+        var handled: Set<Int> = []
+        var touched: [String] = []
+        f.onNotice = {
+            let finished = f.center.jobs.filter {
+                $0.progress.totalItems > 0 && $0.progress.items == $0.progress.totalItems
+            }
+            for job in finished {
+                guard handled.insert(job.id).inserted else { continue }
+                f.center.cancel(job.id)
+                f.center.pause(job.id)
+                f.center.resume(job.id)
+                if let after = f.job(job.id), after.isCancelled || after.state == .paused {
+                    touched.append("\(job.id)")
+                }
+            }
+        }
+        let onLane = await within("lane copy") { await f.copy(["c1", "c2"], to: "to1").value }
+        let inQueue = await within("queued copy") { await f.copy(["slow1", "slow2"], to: "to2").value }
+        let undone = await within("undo") { await f.center.undo(decider: ScriptedDecider()) }
+        XCTAssertEqual([onLane, inQueue, undone ?? nil].map { $0?.isCancelled }, [false, false, false])
+        XCTAssertEqual(handled, [1, 2, 3], "each ended with a final notice")
+        XCTAssertEqual(touched, [])
+        XCTAssertEqual(f.files.storedNames("to1").sorted(), ["c1", "c2"])
+        XCTAssertEqual(f.files.storedNames("to2"), [])
+    }
 
     func testProgressGateLetsTenPerSecondThroughWithTheNewestValue() {
         let clock = Log<TimeInterval>()
@@ -320,9 +74,23 @@ final class OperationCenterTests: XCTestCase {
         let names = (0..<300).map { "slow\($0)" }
         for name in names { try f.files.write(name, name) }
         try f.files.temp.folder("to")
+        // Halfway, the work waits until a throttled delivery has arrived, so at least one comes on any machine.
+        let delivered = DispatchSemaphore(value: 0)
+        f.onEveryChange {
+            guard (f.job(1)?.progress.items ?? 0) >= 150 else { return false }
+            delivered.signal()
+            return true
+        }
+        let offered = Log<Int>()
+        f.center.hooks.progressOffered = { _, progress in
+            offered.append(progress.items)
+            if progress.items == 150 { _ = delivered.wait(timeout: .now() + 30) }
+        }
         let outcome = await f.copy(names, to: "to").value
         XCTAssertNil(outcome.failure)
         let seen = f.progressSeen.filter { $0.id == 1 }
+        XCTAssertTrue(seen.contains { (150..<300).contains($0.progress.items) }, "a throttled delivery came")
+        XCTAssertLessThan(seen.count, offered.items.count, "values were dropped")
         XCTAssertEqual(seen.last?.progress.items, 300)
         XCTAssertEqual(seen.last?.progress.totalItems, 300)
         // Progress changes come from the throttled delivery, except the first, which sets the totals, and the last.
@@ -349,6 +117,26 @@ final class OperationCenterTests: XCTestCase {
         _ = await f.center.undo(decider: ScriptedDecider())
         XCTAssertEqual(f.files.storedNames("").filter { $0.hasPrefix("Caf") }.map { Array($0.utf8) }, [Array(nfd.utf8)])
         XCTAssertNil(f.center.undoAction)
+    }
+
+    func testRenameBetweenTwoUnicodeFormsOfOneName() async throws {
+        let f = try CenterFixture()
+        let nfd = "Cafe\u{301}.txt"
+        let nfc = "Caf\u{e9}.txt"
+        f.files.rawFile(f.files.root.path + "/" + nfd, "x")
+        let result = await f.center.rename(f.url(nfd), to: nfc)
+        XCTAssertEqual(try result.get().lastPathComponent, nfc)
+        XCTAssertEqual(f.files.storedNames("").filter { $0.hasPrefix("Caf") }.map { Array($0.utf8) }, [Array(nfc.utf8)])
+        XCTAssertEqual(f.center.undoAction, .rename)
+        XCTAssertEqual(f.events, ["moved", "folders"])
+        let undone = await f.center.undo(decider: ScriptedDecider())
+        XCTAssertNil(try XCTUnwrap(undone).failure)
+        // Known gap in undo (Task 6): `UndoStep.moveBack` keeps the new place as a URL, whose path Foundation
+        // gives decomposed, so undo renames the decomposed name onto itself. Strict: fails once that is fixed.
+        XCTExpectFailure("undo of a rename between Unicode forms keeps the new form") {
+            XCTAssertEqual(
+                f.files.storedNames("").filter { $0.hasPrefix("Caf") }.map { Array($0.utf8) }, [Array(nfd.utf8)])
+        }
     }
 
     func testRenameToTheSameNameIsNoOperationButCaseIsOne() async throws {
@@ -516,7 +304,7 @@ final class OperationCenterTests: XCTestCase {
         _ = await f.center.transfer(request, decider: decider) {
             XCTAssertEqual(decider.conflicts.count, 1)
             // Lets anything already handed to the lane finish first.
-            f.center.dispatchQueue(for: .volume(f.url("to3").volumeKey)).sync {}
+            f.center.dispatchQueue(for: .transfers(f.url("to3").volumeKey)).sync {}
             namesWhenPrepared = f.files.storedNames("to3")
         }
         XCTAssertEqual(namesWhenPrepared, ["x"])

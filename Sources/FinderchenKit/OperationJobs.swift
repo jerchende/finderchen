@@ -37,13 +37,16 @@ final class ProgressGate: @unchecked Sendable {
 
     private let lock = NSLock()
     private let now: @Sendable () -> TimeInterval
+    private let interval: TimeInterval
     private var newest: TransferProgress?
     private var taken: TransferProgress?
     private var isScheduled = false
     private var lastDelivery: TimeInterval = -.infinity
 
-    init(now: @escaping @Sendable () -> TimeInterval) {
+    /// `interval` other than the default only in tests.
+    init(now: @escaping @Sendable () -> TimeInterval, interval: TimeInterval = ProgressGate.interval) {
         self.now = now
+        self.interval = interval
     }
 
     /// For the worker. Answers the delay after which a delivery must run, or `nil` when one is scheduled.
@@ -53,7 +56,7 @@ final class ProgressGate: @unchecked Sendable {
         newest = progress
         guard !isScheduled else { return nil }
         isScheduled = true
-        return max(0, lastDelivery + Self.interval - now())
+        return max(0, lastDelivery + interval - now())
     }
 
     /// For the scheduled delivery: the newest value.
@@ -74,7 +77,7 @@ final class ProgressGate: @unchecked Sendable {
             isScheduled = false
             return nil
         }
-        return Self.interval
+        return interval
     }
 
     /// The newest value, without counting as a delivery; for the end of the job.
@@ -187,6 +190,8 @@ final class JobRecord {
     var phase: Phase
     var isPaused = false
     var isCancelled = false
+    /// Set when its end begins: cancel, pause and resume no longer reach it.
+    var isEnding = false
     /// Open questions; more than one only for a moment, when the next starts before the end of the last arrived.
     var questions = 0
     var progress = TransferProgress(items: 0, totalItems: 0, bytes: 0, totalBytes: 0)
@@ -199,7 +204,7 @@ final class JobRecord {
 
     init(
         id: Int, kind: Kind, action: UndoEntry.Action, folder: URL, volumes: Set<String>, phase: Phase,
-        trasher: any Trasher, now: @escaping @Sendable () -> TimeInterval
+        trasher: any Trasher, now: @escaping @Sendable () -> TimeInterval, progressInterval: TimeInterval
     ) {
         self.id = id
         self.kind = kind
@@ -208,7 +213,7 @@ final class JobRecord {
         self.volumes = volumes
         self.phase = phase
         self.trasher = RecordingTrasher(trasher)
-        progressGate = ProgressGate(now: now)
+        progressGate = ProgressGate(now: now, interval: progressInterval)
     }
 
     var state: OperationCenter.State {

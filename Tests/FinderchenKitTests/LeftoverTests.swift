@@ -25,6 +25,7 @@ final class LeftoverTests: XCTestCase {
         f.center.hooks.afterCleaning = { _ in done.fulfill() }
         f.center.cleanLeftovers(in: folder)
         await fulfillment(of: [done], timeout: 30)
+        f.center.hooks.afterCleaning = nil
     }
 
     func testTheLeftoverOfADeadProcessGoes() async throws {
@@ -76,14 +77,13 @@ final class LeftoverTests: XCTestCase {
         await clean(f, f.files.root)
         let dead = partialName(pid: try deadProcess())
         try f.files.write("half", dead)
-        let again = expectation(description: "cleaned again")
-        again.isInverted = true
-        f.center.hooks.beforeCleaning = { _ in again.fulfill() }
+        let cleanings = Log<URL>()
+        f.center.hooks.beforeCleaning = { cleanings.append($0) }
         f.center.cleanLeftovers(in: f.files.root)
         f.center.cleanLeftovers(in: URL(fileURLWithPath: f.files.root.path + "/", isDirectory: true))
-        // A rename on the same lane runs after any cleaning that was queued.
-        _ = await f.center.createFolder(named: "probe", in: f.files.root)
-        await fulfillment(of: [again], timeout: 0.1)
+        // Cleaning is queued at once on this serial queue; once it is empty, any cleaning has run.
+        f.center.cleaner(for: f.files.root.volumeKey).sync {}
+        XCTAssertEqual(cleanings.items, [])
         XCTAssertTrue(f.files.exists(dead))
     }
 

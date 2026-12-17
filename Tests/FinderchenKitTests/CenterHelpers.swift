@@ -17,9 +17,12 @@ final class CenterFixture {
     /// Every change of a job's progress, with the time it arrived.
     private(set) var progressSeen: [(id: Int, time: TimeInterval, progress: TransferProgress)] = []
     private var lastProgress: [Int: TransferProgress] = [:]
+    /// At every notice, before the checks of `onEveryChange`.
+    var onNotice: (() -> Void)?
 
     init(
-        trasher: (any Trasher)? = nil, isAlive: @escaping @Sendable (Int32) -> Bool = Leftovers.isAlive
+        trasher: (any Trasher)? = nil, isAlive: @escaping @Sendable (Int32) -> Bool = Leftovers.isAlive,
+        progressInterval: TimeInterval = ProgressGate.interval
     ) throws {
         files = try TransferFixture()
         let environment = OperationEnvironment(
@@ -27,12 +30,15 @@ final class CenterFixture {
             canClone: { source, folder in
                 !source.lastPathComponent.hasPrefix("slow") && OperationEnvironment.clonable(source, folder)
             })
-        center = OperationCenter(environment: environment, isAlive: isAlive, now: { ProcessInfo.processInfo.systemUptime })
+        center = OperationCenter(
+            environment: environment, isAlive: isAlive, now: { ProcessInfo.processInfo.systemUptime },
+            progressInterval: progressInterval)
         center.onChange = { [unowned self] in
             for job in center.jobs where lastProgress[job.id] != job.progress {
                 lastProgress[job.id] = job.progress
                 progressSeen.append((job.id, ProcessInfo.processInfo.systemUptime, job.progress))
             }
+            onNotice?()
             checks.removeAll { $0() }
         }
         center.onMoved = { [unowned self] in

@@ -1,11 +1,12 @@
 import Darwin
 import Foundation
 
-/// Runs every file operation of all windows and keeps their undo history. Rename, new folder, trash, moves within
-/// a volume and copies that clone start at once on a serial lane of their volume, so a hanging drive holds up
-/// nothing else; other transfers wait in one serial queue. The questions before a transfer are asked at once on a
-/// work item of their own, while the user is still there. All state lives on the main actor; the work never
-/// waits for the main thread, it only posts to it.
+/// Runs every file operation of all windows and keeps their undo history. Rename and new folder, trash, and moves
+/// within a volume or copies that clone each start at once on their own serial lane of their volume, so a paused
+/// copy, an open question or a hanging drive holds up nothing else; other transfers wait in one serial queue. The
+/// questions before a transfer, and the first look of a trash, run at once on a work item of their own, while the
+/// user is still there. All state lives on the main actor; the work never waits for the main thread, it only
+/// posts to it.
 @MainActor
 public final class OperationCenter {
     public enum State: Equatable, Sendable {
@@ -24,8 +25,12 @@ public final class OperationCenter {
     }
 
     /// Where a job's work runs.
+    /// Each volume has three serial lanes that never wait for each other: names (rename, new folder), trash,
+    /// and transfers that only rename or clone. What spans volumes waits in the queue.
     enum Lane: Sendable {
-        case volume(String)
+        case names(String)
+        case trash(String)
+        case transfers(String)
         case queue
     }
 
@@ -33,6 +38,10 @@ public final class OperationCenter {
     struct Hooks: Sendable {
         /// After a job took its turn on its lane or the queue, before its work.
         var beforeRun: (@Sendable (Int) -> Void)?
+        /// After the questions before the start, once their result is posted to the main thread.
+        var afterPrepare: (@Sendable (Int) -> Void)?
+        /// For every progress value the work reports, before the gate.
+        var progressOffered: (@Sendable (Int, TransferProgress) -> Void)?
         var beforeCleaning: (@Sendable (URL) -> Void)?
         var afterCleaning: (@Sendable (URL) -> Void)?
     }
@@ -49,6 +58,7 @@ public final class OperationCenter {
     let environment: OperationEnvironment
     let isAlive: @Sendable (Int32) -> Bool
     let now: @Sendable () -> TimeInterval
+    let progressInterval: TimeInterval
     var hooks = Hooks()
 
     var records: [Int: JobRecord] = [:]
@@ -59,6 +69,8 @@ public final class OperationCenter {
     var trashPlaces: Set<URL> = []
     var idleWaiters: [CheckedContinuation<Void, Never>] = []
     var lanes: [String: DispatchQueue] = [:]
+    /// One serial queue per volume for cleaning leftovers, apart from every lane.
+    var cleaners: [String: DispatchQueue] = [:]
     let queue = DispatchQueue(label: "net.erchen.finderchen.queue", qos: .userInitiated)
     /// Folders whose leftovers were cleaned since the start.
     var cleanedFolders: Set<String> = []
@@ -69,11 +81,12 @@ public final class OperationCenter {
 
     init(
         environment: OperationEnvironment, isAlive: @escaping @Sendable (Int32) -> Bool,
-        now: @escaping @Sendable () -> TimeInterval
+        now: @escaping @Sendable () -> TimeInterval, progressInterval: TimeInterval = ProgressGate.interval
     ) {
         self.environment = environment
         self.isAlive = isAlive
         self.now = now
+        self.progressInterval = progressInterval
     }
 
     public var jobs: [Job] { order.compactMap { records[$0]?.job } }
@@ -93,11 +106,11 @@ public final class OperationCenter {
         let folder = item.deletingLastPathComponent()
         return await withCheckedContinuation { continuation in
             let record = makeRecord(.quick, action: .rename, folder: folder, places: [item])
-            start(record, on: .volume(item.volumeKey)) {
-                let (result, step) = FileJobs.rename(item, to: name)
+            start(record, on: .names(item.volumeKey)) {
+                let (result, step, moved) = FileJobs.rename(item, to: name)
                 var report = JobReport(folders: [folder])
-                if case .success(let renamed) = result, let step {
-                    report.entry = UndoEntry(action: .rename, steps: [step])
+                if case .success(let renamed) = result, moved {
+                    report.entry = step.map { UndoEntry(action: .rename, steps: [$0]) }
                     report.moves = [(from: item, to: renamed)]
                 }
                 return (report, { continuation.resume(returning: result) })
@@ -108,7 +121,7 @@ public final class OperationCenter {
     public func createFolder(named name: String, in folder: URL) async -> Result<URL, FileFailure> {
         await withCheckedContinuation { continuation in
             let record = makeRecord(.quick, action: .newFolder, folder: folder, places: [folder])
-            start(record, on: .volume(folder.volumeKey)) {
+            start(record, on: .names(folder.volumeKey)) {
                 let (result, step) = FileJobs.createFolder(named: name, in: folder)
                 let entry = step.map { UndoEntry(action: .newFolder, steps: [$0]) }
                 return (JobReport(entry: entry, folders: [folder]), { continuation.resume(returning: result) })
@@ -116,20 +129,41 @@ public final class OperationCenter {
         }
     }
 
+    /// The items are looked at and bound to their identities at once; the job then waits for its lane.
     public func trash(_ items: [URL], decider: TransferDecider) async -> OperationOutcome {
         await withCheckedContinuation { continuation in
             let folder = items.first?.deletingLastPathComponent() ?? URL(fileURLWithPath: "/")
-            let record = makeRecord(.trash, action: .trash(items.count), folder: folder, places: items)
+            let record = makeRecord(
+                .trash, action: .trash(items.count), folder: folder, places: items, phase: .preparing)
             record.notStarted = (JobReport(), { continuation.resume(returning: Self.cancelled) })
             let control = record.control
             let run = TrashRun(items, environment: jobEnvironment(record), control: control, decider: jobDecider(record, decider))
-            start(record, on: lane(for: items)) {
-                let outcome = Self.marked(run.run(), control)
-                let entry = UndoEntry(action: .trash(run.trashed), steps: outcome.undo)
-                let folders = JobReport.folders(
-                    of: outcome, steps: outcome.undo, also: items.map { $0.deletingLastPathComponent() })
-                return (JobReport(entry: entry, folders: folders), { continuation.resume(returning: outcome) })
+            let lane = lane(forTrash: items)
+            let id = record.id
+            let hooks = hooks
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result: Result<Lane, Error>
+                do {
+                    try run.prepare()
+                    result = .success(lane)
+                } catch {
+                    result = .failure(error)
+                }
+                self.post {
+                    $0.prepared(
+                        id, lane: result, then: {}, failed: { _ in Self.marked(run.lookOutcome, control) },
+                        continuation
+                    ) {
+                        let outcome = Self.marked(run.run(), control)
+                        let entry = UndoEntry(action: .trash(outcome.undo.count), steps: outcome.undo)
+                        let folders = JobReport.folders(
+                            of: outcome, steps: outcome.undo, also: items.map { $0.deletingLastPathComponent() })
+                        return (JobReport(entry: entry, folders: folders), outcome)
+                    }
+                }
+                hooks.afterPrepare?(id)
             }
+            notify()
         }
     }
 
@@ -148,6 +182,8 @@ public final class OperationCenter {
                 request, environment: environment, control: record.control, decider: jobDecider(record, decider),
                 progress: progressReporter(record))
             let id = record.id
+            let hooks = hooks
+            let control = record.control
             // Never on a lane or the queue: a question must not wait for other jobs, nor block them.
             DispatchQueue.global(qos: .userInitiated).async {
                 let lane: Result<Lane, Error>
@@ -158,8 +194,14 @@ public final class OperationCenter {
                     lane = .failure(error)
                 }
                 self.post {
-                    $0.prepared(id, lane: lane, transfer: transfer, request: request, then: prepared, continuation)
+                    $0.prepared(
+                        id, lane: lane, then: prepared, failed: { Self.failedOutcome($0, request) }, continuation
+                    ) {
+                        let outcome = Self.marked(transfer.run(), control)
+                        return (Self.report(of: outcome, request: request), outcome)
+                    }
                 }
+                hooks.afterPrepare?(id)
             }
             notify()
         }
@@ -179,7 +221,7 @@ public final class OperationCenter {
             let runner = UndoRunner(
                 environment: jobEnvironment(record), control: control, decider: jobDecider(record, decider),
                 progress: progressReporter(record))
-            start(record, on: volumes.count == 1 ? .volume(volumes.first!) : .queue) {
+            start(record, on: Self.lane(forUndo: entry.action, volumes: volumes)) {
                 let (remaining, result) = runner.run(entry)
                 let outcome = Self.marked(result, control)
                 let undone = Array(entry.steps[(remaining?.steps.count ?? 0)...])
@@ -193,14 +235,15 @@ public final class OperationCenter {
     // MARK: - Control
 
     public func pause(_ id: Int) {
-        guard let record = records[id], record.kind != .quick, !record.isCancelled, !record.isPaused else { return }
+        guard let record = records[id], record.kind != .quick, !record.isEnding, !record.isCancelled, !record.isPaused
+        else { return }
         record.isPaused = true
         record.control.pause()
         notify()
     }
 
     public func resume(_ id: Int) {
-        guard let record = records[id], record.isPaused else { return }
+        guard let record = records[id], !record.isEnding, record.isPaused else { return }
         record.isPaused = false
         record.control.resume()
         notify()
@@ -209,7 +252,7 @@ public final class OperationCenter {
     /// A job that has not started ends at once and changed nothing. A running one stops at its next safe point;
     /// a question it shows is answered by the UI, and whatever the answer, it counts as cancel.
     public func cancel(_ id: Int) {
-        guard let record = records[id], record.kind != .quick, !record.isCancelled else { return }
+        guard let record = records[id], record.kind != .quick, !record.isEnding, !record.isCancelled else { return }
         record.isCancelled = true
         record.isPaused = false
         record.control.cancel()
