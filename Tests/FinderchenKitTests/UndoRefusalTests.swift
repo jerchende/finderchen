@@ -53,8 +53,11 @@ final class UndoRefusalTests: XCTestCase {
     func testReplacedItemIsChanged() throws {
         let f = try TransferFixture()
         let entry = try moved(f)
+        var created = birthTime(f.url("dst/B.txt"))
         try FileManager.default.removeItem(at: f.url("dst/B.txt"))
         try f.write("b", "dst/B.txt")  // same name and contents, another inode
+        created.tv_sec -= 1  // and created at another time: not a saved version of B
+        setBirthTime(f.url("dst/B.txt"), created)
 
         assertRefused(f, entry, .changed, at: f.url("dst/B.txt"))
     }

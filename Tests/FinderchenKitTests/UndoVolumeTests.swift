@@ -116,6 +116,95 @@ final class UndoVolumeTests: XCTestCase {
         XCTAssertEqual(f.partialLeftovers, [])
     }
 
+    // MARK: - Waiting removals
+
+    func testWaitingRemovalHappensWhenALaterStepStops() throws {
+        for cancels in [false, true] {
+            let f = try acrossFixture()
+            // Undone backwards: Tree is copied back and waits for the sync, then Single stops the run.
+            let entry = try f.entry(.move, ["src/Single.txt", "src/Tree"], to: "dst")
+            let control = OperationControl()
+
+            let (remaining, outcome) = f.undo(entry, control: control) { runner in
+                let start = Date()
+                runner.now = { start }
+                runner.beforeStep = { step in
+                    guard case .moveBack(_, let original, _, _) = step, original == f.url("src/Single.txt") else { return }
+                    if cancels { control.cancel() } else { try? f.write("foreign", "src/Single.txt") }
+                }
+            }
+
+            XCTAssertEqual(f.text("src/Tree/Sub/b.txt"), "b", "cancels: \(cancels)")
+            XCTAssertFalse(f.exists("dst/Tree"), "the item on the other volume went after the sync, cancels: \(cancels)")
+            XCTAssertEqual(remaining?.steps, Array(entry.steps.prefix(1)), "cancels: \(cancels)")
+            XCTAssertEqual(outcome.moved.map(\.to), [f.url("src/Tree")], "cancels: \(cancels)")
+            XCTAssertEqual(outcome.keptOriginals, [])
+            if cancels {
+                XCTAssertTrue(outcome.isCancelled)
+                XCTAssertNil(outcome.failure)
+            } else {
+                XCTAssertEqual(outcome.failure?.reason, .taken)
+            }
+        }
+    }
+
+    func testCancelStillReportsAFailedSync() throws {
+        let f = try acrossFixture()
+        let entry = try f.entry(.move, ["src/Single.txt", "src/Tree"], to: "dst")
+        let control = OperationControl()
+
+        let (remaining, outcome) = f.undo(entry, control: control) { runner in
+            let start = Date()
+            runner.now = { start }
+            runner.syncVolume = { _ in EIO }
+            runner.beforeStep = { step in
+                if case .moveBack(_, let original, _, _) = step, original == f.url("src/Single.txt") { control.cancel() }
+            }
+        }
+
+        XCTAssertTrue(outcome.isCancelled)
+        XCTAssertEqual(outcome.failure?.reason, .other(EIO))
+        XCTAssertEqual(outcome.keptOriginals, [f.url("dst/Tree")])
+        XCTAssertEqual(remaining?.steps, Array(entry.steps.prefix(1)))
+    }
+
+    func testFailedSyncInAReplaceAcrossVolumes() throws {
+        let f = try acrossFixture()
+        try f.write("old", "dst/Single.txt")
+        try f.write("foreign", "dst/Tree/Sub/foreign.txt")
+        let before = contentSnapshot(f.root)
+        let decider = NamedDecider(["Tree": .merge, "Sub": .merge, "Single.txt": .replace])
+        let request = TransferRequest(kind: .move, sources: [f.url("src/Tree"), f.url("src/Single.txt")], folder: f.url("dst"))
+        let transfer = Transfer(request, environment: f.environment, control: OperationControl(), decider: decider) { _ in }
+        try transfer.prepare()
+        let entry = UndoEntry(action: .move(2), steps: transfer.run().undo)
+
+        // The new Single.txt is copied back, then the sync before the old one leaves the Trash fails.
+        let (remaining, outcome) = f.undo(entry) { runner in runner.syncVolume = { _ in EIO } }
+
+        XCTAssertEqual(outcome.failure?.reason, .other(EIO))
+        XCTAssertEqual(outcome.keptOriginals, [f.url("dst/Single.txt")])
+        XCTAssertEqual(remaining?.steps, Array(entry.steps.dropLast()))
+        XCTAssertEqual(f.text("src/Single.txt"), "s")
+        XCTAssertEqual(f.text("dst/Single.txt"), "s", "both stay")
+
+        // The next ⌘Z names the item to remove and changes nothing.
+        let stuck = treeSnapshot(f.root)
+        let (still, refused) = f.undo(try XCTUnwrap(remaining))
+        XCTAssertEqual(refused.failure?.reason, .taken)
+        XCTAssertEqual(refused.failure?.url.path, f.url("dst/Single.txt").path)
+        XCTAssertEqual(still?.steps, remaining?.steps)
+        XCTAssertEqual(treeSnapshot(f.root), stuck)
+
+        // Removed by hand: the next ⌘Z finishes.
+        try FileManager.default.removeItem(at: f.url("dst/Single.txt"))
+        let (rest, done) = f.undo(try XCTUnwrap(still))
+        XCTAssertNil(rest)
+        XCTAssertNil(done.failure)
+        XCTAssertEqual(contentSnapshot(f.root), before)
+        XCTAssertEqual(f.partialLeftovers, [])
+    }
+
     // MARK: - Real volumes (FINDERCHEN_DISK_TESTS=1)
 
     func testUndoFromOtherDrives() throws {
@@ -152,6 +241,36 @@ final class UndoVolumeTests: XCTestCase {
                 XCTAssertEqual(left.filter { !$0.hasPrefix(".") }, [], fileSystem)
                 XCTAssertEqual(left.filter { PartialNames.matches($0) }, [], fileSystem)
             }
+        }
+    }
+
+    func testUndoCopyOnExFATAfterTagging() throws {
+        try requireDiskTests()
+        let f = try TransferFixture()
+        try f.write("a", "src/Tree/a.txt")
+        try OwnImage.with(size: "20m", fileSystem: "ExFAT") { image in
+            try image.assertOwn(try image.volume())
+            let trash = image.mountPoint.appendingPathComponent("Trash")
+            try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: false)
+            let real = OperationEnvironment(trasher: FakeTrasher(folder: trash), partials: f.partials)
+            let request = TransferRequest(kind: .copy, sources: [f.url("src/Tree")], folder: image.mountPoint)
+            let transfer = Transfer(request, environment: real, control: OperationControl(), decider: ScriptedDecider()) { _ in }
+            try transfer.prepare()
+            let done = transfer.run()
+            let copied = image.mountPoint.appendingPathComponent("Tree/a.txt")
+            let tag = Array("tagged".utf8)
+            XCTAssertEqual(setxattr(copied.path, "com.apple.metadata:_kMDItemUserTags", tag, tag.count, 0, XATTR_NOFOLLOW), 0)
+            XCTAssertTrue(
+                FileManager.default.fileExists(atPath: image.mountPoint.appendingPathComponent("Tree/._a.txt").path),
+                "ExFAT keeps the tag in a companion file")
+
+            let runner = UndoRunner(environment: real, control: OperationControl(), decider: ScriptedDecider()) { _ in }
+            let (remaining, outcome) = runner.run(UndoEntry(action: .copy(1), steps: done.undo))
+
+            XCTAssertNil(remaining)
+            XCTAssertNil(outcome.failure)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: image.mountPoint.appendingPathComponent("Tree").path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: trash.appendingPathComponent("Tree/a.txt").path))
         }
     }
 

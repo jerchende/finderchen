@@ -157,6 +157,19 @@ final class FileStampTests: XCTestCase {
         XCTAssertEqual(before, try TreeStamp.read(temp.url))
     }
 
+    func testAppleDoubleBesideItsFileIsIgnored() throws {
+        let temp = try tree()
+        try Data("a".utf8).write(to: temp.url.appendingPathComponent("doc.txt"))
+        try Data("tags".utf8).write(to: temp.url.appendingPathComponent("._doc.txt"))
+        try Data("lone".utf8).write(to: temp.url.appendingPathComponent("._alone"))
+        let before = try TreeStamp.read(temp.url)
+        // Tagging on ExFAT rewrites only the companion file.
+        try Data("tags and more".utf8).write(to: temp.url.appendingPathComponent("._doc.txt"))
+        XCTAssertEqual(before, try TreeStamp.read(temp.url))
+        try Data("lone, edited".utf8).write(to: temp.url.appendingPathComponent("._alone"))
+        XCTAssertNotEqual(before, try TreeStamp.read(temp.url), "without its partner it is an ordinary file")
+    }
+
     func testDeepTreeDoesNotKeepDescriptorsOpen() throws {
         let temp = try TempFolder()
         var folder = temp.url

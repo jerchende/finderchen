@@ -10,6 +10,10 @@ public struct FileStamp: Equatable, Sendable {
     /// Whole seconds and nanoseconds are kept apart: a `Date` cannot tell close nanoseconds apart.
     public var modifiedSeconds: Int
     public var modifiedNanoseconds: Int
+    /// Creation date; zero or negative when the file system has none.
+    public var createdSeconds: Int
+    public var createdNanoseconds: Int
+    public var isRegularFile: Bool
 
     public var modified: Date {
         Date(timeIntervalSince1970: TimeInterval(modifiedSeconds) + TimeInterval(modifiedNanoseconds) / 1_000_000_000)
@@ -27,6 +31,22 @@ public struct FileStamp: Equatable, Sendable {
         size = Int64(info.st_size)
         modifiedSeconds = info.st_mtimespec.tv_sec
         modifiedNanoseconds = info.st_mtimespec.tv_nsec
+        createdSeconds = info.st_birthtimespec.tv_sec
+        createdNanoseconds = info.st_birthtimespec.tv_nsec
+        isRegularFile = info.st_mode & S_IFMT == S_IFREG
+    }
+
+    /// Whether `info` shows the item this stamp was taken of, for undo of a move: the same device and inode,
+    /// or a regular file on the same device whose creation date lies less than a millisecond apart. Most apps
+    /// save a document by swapping in a new file, which keeps the creation date but not the inode. A missing
+    /// creation date never matches; folders and links keep the inode rule.
+    func isSameItem(_ info: stat) -> Bool {
+        if info.st_dev == device, UInt64(info.st_ino) == inode { return true }
+        guard isRegularFile, info.st_mode & S_IFMT == S_IFREG, info.st_dev == device else { return false }
+        let created = Int64(createdSeconds) * 1_000_000_000 + Int64(createdNanoseconds)
+        let now = Int64(info.st_birthtimespec.tv_sec) * 1_000_000_000 + Int64(info.st_birthtimespec.tv_nsec)
+        guard created > 0, now > 0 else { return false }
+        return abs(now - created) < 1_000_000
     }
 }
 
@@ -76,12 +96,23 @@ public struct TreeStamp: Equatable, Sendable {
         var closed = false
         defer { if !closed { closedir(directory) } }
         var subfolders: [(URL, String)] = []
+        var names: [String] = []
         errno = 0
         while let entry = readdir(directory) {
             let name = withUnsafePointer(to: &entry.pointee.d_name) {
                 $0.withMemoryRebound(to: CChar.self, capacity: Int(entry.pointee.d_namlen) + 1) { String(cString: $0) }
             }
-            if name == "." || name == ".." || name == ".DS_Store" { continue }
+            if name != "." && name != ".." && name != ".DS_Store" { names.append(name) }
+            errno = 0
+        }
+        let readError = errno
+        closedir(directory)  // before walking down, so open descriptors do not grow with depth
+        closed = true
+        if readError != 0 { throw FileFailure(url: folder, errno: readError) }
+        // ExFAT, FAT and SMB keep tags and other attributes in "._name" beside the file: tagging or opening a
+        // file rewrites only that companion.
+        let present = Set(names)
+        for name in names where !(name.hasPrefix("._") && present.contains(String(name.dropFirst(2)))) {
             let url = folder.appendingPathComponent(name)
             var info = stat()
             guard lstat(url.path, &info) == 0 else { throw FileFailure(url: url, errno: errno) }
@@ -93,12 +124,7 @@ public struct TreeStamp: Equatable, Sendable {
                     size: isFolder ? 0 : Int64(info.st_size),  // folder sizes are file system bookkeeping
                     seconds: isFolder ? 0 : info.st_mtimespec.tv_sec, nanoseconds: isFolder ? 0 : info.st_mtimespec.tv_nsec))
             if isFolder { subfolders.append((url, relative)) }
-            errno = 0
         }
-        let readError = errno
-        closedir(directory)  // before walking down, so open descriptors do not grow with depth
-        closed = true
-        if readError != 0 { throw FileFailure(url: folder, errno: readError) }
         for (url, relative) in subfolders { try collect(url, relativeTo: relative, into: &entries) }
     }
 }

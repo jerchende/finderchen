@@ -41,19 +41,23 @@ struct UndoCheck {
         return bytes
     }
 
-    /// The item at `now` must be the same item, size and date aside; its old place free or the same item under
-    /// another spelling of the name; the folder of the old place present.
+    /// The item at `now` must be the same item (`FileStamp.isSameItem`), size and date aside; its old place
+    /// free or the same item under another spelling of the name; the folder of the old place present.
     private mutating func checkMoveBack(now: URL, original: URL, originalPath: String, stamp: FileStamp) throws -> Int64 {
-        let expected = Identity(device: stamp.device, inode: stamp.inode)
+        let expected: Identity
         let isFolder: Bool
         switch place(now.path, follow: false) {
         case .free:
             throw FileFailure(url: now, reason: .gone)
         case .planned(let identity, let folder):
-            guard identity == expected else { throw FileFailure(url: now, reason: .changed) }
+            guard identity == Identity(device: stamp.device, inode: stamp.inode) else {
+                throw FileFailure(url: now, reason: .changed)
+            }
+            expected = Identity(device: stamp.device, inode: stamp.inode)
             isFolder = folder
         case .disk(let info):
-            guard Identity(info) == expected else { throw FileFailure(url: now, reason: .changed) }
+            guard stamp.isSameItem(info) else { throw FileFailure(url: now, reason: .changed) }
+            expected = Identity(info)
             if FileChecks.isLocked(info) { throw FileFailure(url: now, reason: .locked) }
             try FileChecks.requireWritable(Self.folder(of: now.path), naming: now)
             isFolder = FileChecks.isFolder(info)

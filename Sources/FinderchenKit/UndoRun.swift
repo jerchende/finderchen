@@ -14,6 +14,9 @@ final class UndoRun {
     private var copyFailure: FileFailure?
     /// The item of the step that runs, for a failure that names none.
     private var current = URL(fileURLWithPath: "/")
+    private var steps: [UndoStep] = []
+    /// Steps whose item the user agreed to delete for good, all asked in one question.
+    private var agreedDeletions: Set<Int> = []
 
     private var environment: OperationEnvironment { runner.environment }
 
@@ -27,7 +30,7 @@ final class UndoRun {
     }
 
     func run(_ entry: UndoEntry) -> (remaining: UndoEntry?, outcome: OperationOutcome) {
-        let steps = entry.steps
+        steps = entry.steps
         guard !steps.isEmpty else { return (nil, outcome) }
         do {
             var check = UndoCheck(environment: environment, control: runner.control)
@@ -53,7 +56,7 @@ final class UndoRun {
         } catch {
             record(error)
             // What went back keeps its place; its item on the other volume goes after the sync as well.
-            if let failure = flush(), outcome.failure == nil, !outcome.isCancelled { outcome.failure = failure }
+            if let failure = flush(), outcome.failure == nil { outcome.failure = failure }
         }
         let remaining = next == 0 ? nil : UndoEntry(action: entry.action, steps: Array(steps[..<next]))
         return (remaining, outcome)
@@ -87,7 +90,7 @@ final class UndoRun {
         case .trashCreated(let url, let stamp):
             current = url
             if needsFlush(before: [url.path], isCopy: false), let failure = flush() { throw failure }
-            try trash(url, stamp: stamp)
+            try trash(url, stamp: stamp, index: group)
         case .recreateFolder(let url, let path):
             current = url
             if needsFlush(before: [path], isCopy: false), let failure = flush() { throw failure }
@@ -100,9 +103,10 @@ final class UndoRun {
     private func moveBack(
         now: URL, original: URL, originalPath: String, stamp: FileStamp, isRename: Bool, group: Int
     ) throws {
-        let expected = Identity(device: stamp.device, inode: stamp.inode)
         guard let info = FileChecks.info(now.path) else { throw FileFailure(url: now, reason: .gone) }
-        guard Identity(info) == expected else { throw FileFailure(url: now, reason: .changed) }
+        guard stamp.isSameItem(info) else { throw FileFailure(url: now, reason: .changed) }
+        // From here on bound to the item this look found: the rename, the copy back and its removals.
+        let expected = Identity(info)
         let folderPath = UndoCheck.folder(of: originalPath)
         var folderInfo = stat()
         guard stat(folderPath, &folderInfo) == 0, FileChecks.isFolder(folderInfo) else {
@@ -175,13 +179,20 @@ final class UndoRun {
     }
 
     /// Into the Trash while it is unchanged. Without a Trash only with the user's consent, and only while it
-    /// is still what was agreed to.
-    private func trash(_ url: URL, stamp: TreeStamp) throws {
+    /// is still what was agreed to. One question covers every created item of the entry still to come on the
+    /// same volume.
+    private func trash(_ url: URL, stamp: TreeStamp, index: Int) throws {
         try requireUnchanged(url, stamp: stamp)
         do {
             _ = try environment.trasher.trash(url)
         } catch let failure as FileFailure where failure.reason == .noTrash {
-            guard runner.decider.confirmPermanentDeletion(of: [url]) else { throw Declined(failure: failure) }
+            if !agreedDeletions.contains(index) {
+                let asked = createdItems(upTo: index, device: FileChecks.info(url)?.st_dev)
+                guard runner.decider.confirmPermanentDeletion(of: asked.map(\.url)) else {
+                    throw Declined(failure: failure)
+                }
+                agreedDeletions = Set(asked.map(\.index))
+            }
             // The question took its time: only what was shown may go.
             try requireUnchanged(url, stamp: stamp)
             guard let identity = Identity(path: url.path), identity.inode == stamp.rootInode else {
@@ -190,6 +201,16 @@ final class UndoRun {
             guard FileChecks.removeOwn(url.path, identity: identity) else {
                 throw FileFailure(url: url, reason: .noPermission)
             }
+        }
+    }
+
+    /// The created items of the steps still to come, from `index` on in the order they run, on `device`.
+    private func createdItems(upTo index: Int, device: Int32?) -> [(index: Int, url: URL)] {
+        (0...index).reversed().compactMap { position in
+            guard case .trashCreated(let url, _) = steps[position], let info = FileChecks.info(url),
+                position == index || info.st_dev == device
+            else { return nil }
+            return (position, url)
         }
     }
 

@@ -70,3 +70,19 @@ final class NamedDecider: TransferDecider, @unchecked Sendable {
 
     func confirmPermanentDeletion(of urls: [URL]) -> Bool { false }
 }
+
+/// The creation date as `lstat` reports it.
+func birthTime(_ url: URL) -> timespec {
+    var info = stat()
+    XCTAssertEqual(lstat(url.path, &info), 0, url.path)
+    return info.st_birthtimespec
+}
+
+/// Sets the creation date exactly, without following a link.
+func setBirthTime(_ url: URL, _ time: timespec) {
+    var list = attrlist()
+    list.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+    list.commonattr = attrgroup_t(ATTR_CMN_CRTIME)
+    var value = time
+    XCTAssertEqual(setattrlist(url.path, &list, &value, MemoryLayout<timespec>.size, UInt32(FSOPT_NOFOLLOW)), 0, url.path)
+}
