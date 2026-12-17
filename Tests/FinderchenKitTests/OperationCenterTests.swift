@@ -201,11 +201,14 @@ final class OperationCenterTests: XCTestCase {
         let f = try CenterFixture()
         try f.files.write("a", "a")
         try f.files.write("i", "dir/inner")
+        let decider = ScriptedDecider()
         let outcome = await f.center.trash(
-            [f.url("a"), f.url("dir"), f.url("dir/inner"), f.url("a"), f.url("missing")], decider: ScriptedDecider())
+            [f.url("a"), f.url("dir"), f.url("dir/inner"), f.url("a"), f.url("missing")], decider: decider)
         XCTAssertNil(outcome.failure)
         XCTAssertEqual(f.files.storedNames("Trash"), ["a", "dir"])
-        XCTAssertEqual(outcome.skipped.map(\.lastPathComponent), ["missing"])
+        XCTAssertEqual(outcome.trashed.map(\.lastPathComponent), ["a", "dir"])
+        XCTAssertEqual(outcome.vanished.map(\.lastPathComponent), ["missing"], "gone already: no question")
+        XCTAssertTrue(outcome.skipped.isEmpty && decider.failures.isEmpty)
         XCTAssertTrue(outcome.placed.isEmpty && outcome.moved.isEmpty)
         XCTAssertEqual(f.center.undoAction, .trash(2))
         XCTAssertEqual(f.events, ["folders"])
@@ -216,6 +219,40 @@ final class OperationCenterTests: XCTestCase {
         XCTAssertEqual(f.files.text("dir/inner"), "i")
         XCTAssertEqual(f.files.text("a"), "a")
         XCTAssertEqual(f.events, ["folders", "folders"], "no move into or out of the Trash")
+    }
+
+    func testAnItemThatVanishesBeforeItsTurnIsNoQuestion() async throws {
+        let f = try CenterFixture()
+        try f.files.write("a", "a")
+        try f.files.write("b", "b")
+        let b = f.url("b")
+        f.center.hooks.beforeRun = { _ in try? FileManager.default.removeItem(at: b) }
+        let decider = ScriptedDecider()
+        let outcome = await f.center.trash([f.url("a"), b], decider: decider)
+        XCTAssertTrue(decider.failures.isEmpty)
+        XCTAssertNil(outcome.failure)
+        XCTAssertEqual(outcome.vanished.map(\.lastPathComponent), ["b"])
+        XCTAssertEqual(outcome.trashed.map(\.lastPathComponent), ["a"])
+        XCTAssertTrue(outcome.skipped.isEmpty)
+    }
+
+    func testWhatIsDeletedForGoodIsSaidAlsoAfterACancel() async throws {
+        let f = try CenterFixture(trasher: FakeTrasher.unavailable)
+        try f.files.write("a", "a")
+        try f.files.write("b", "b")
+        let all = await f.center.trash([f.url("a"), f.url("b")], decider: ScriptedDecider(allowsDeletion: true))
+        XCTAssertEqual(all.deletedForGood.map(\.lastPathComponent), ["a", "b"])
+        XCTAssertTrue(all.trashed.isEmpty)
+
+        try f.files.write("c", "c")
+        try f.files.write("i", "d/inner")
+        XCTAssertEqual(lchflags(f.url("d/inner").path, UInt32(UF_IMMUTABLE)), 0)
+        let cancelled = await f.center.trash(
+            [f.url("c"), f.url("d")], decider: ScriptedDecider(allowsDeletion: true, onFailure: { _ in .cancel }))
+        XCTAssertTrue(cancelled.isCancelled)
+        XCTAssertEqual(cancelled.deletedForGood.map(\.lastPathComponent), ["c"])
+        XCTAssertTrue(f.files.exists("d/inner"))
+        XCTAssertEqual(lchflags(f.url("d/inner").path, 0), 0)
     }
 
     func testWithoutTrashAsksOnceAndDeletesOnlyWhatWasShown() async throws {

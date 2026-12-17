@@ -47,6 +47,12 @@ public struct UndoHistory: Sendable {
 
     public var last: UndoEntry? { entries.last?.entry }
 
+    /// The place of the newest entry; jobs with a higher id were started after it.
+    var newestOrder: Int? { entries.last?.order }
+
+    /// Newest first.
+    var actions: [UndoEntry.Action] { entries.reversed().map(\.entry.action) }
+
     public mutating func takeLast() -> UndoEntry? { entries.popLast()?.entry }
 
     mutating func takeNewest() -> Stored? { entries.popLast() }

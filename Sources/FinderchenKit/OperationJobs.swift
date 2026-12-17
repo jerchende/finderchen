@@ -190,10 +190,13 @@ final class JobRecord {
     let id: Int
     let kind: Kind
     var action: UndoEntry.Action
-    let folder: URL
+    /// Folder and volumes change only for an undo that waited, once it takes its entry.
+    var folder: URL
     /// `URL.volumeKey` of every place the job reads or writes.
-    let volumes: Set<String>
+    var volumes: Set<String>
     var phase: Phase
+    /// Handed to the queue of transfers across volumes: an undo does not wait for it.
+    var isQueued = false
     var isPaused = false
     var isCancelled = false
     /// Set when its end begins: cancel, pause and resume no longer reach it.

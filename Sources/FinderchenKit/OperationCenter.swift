@@ -77,6 +77,11 @@ public final class OperationCenter {
     var undoLine: [JobRecord] = []
     /// The undo on its lane, until it ends.
     var runningUndo: Int?
+    /// Undos that wait for a job the user started after the newest entry, in the order of the calls; they have
+    /// not taken an entry yet.
+    var waitingUndos: [WaitingUndo] = []
+    /// While above zero, waiting undos stay where they are: a job is ending, or every job is being cancelled.
+    var undoHold = 0
     let queue = DispatchQueue(label: "net.erchen.finderchen.queue", qos: .userInitiated)
     /// Folders whose leftovers were cleaned since the start.
     var cleanedFolders: Set<String> = []
@@ -97,8 +102,12 @@ public final class OperationCenter {
 
     public var jobs: [Job] { order.compactMap { records[$0]?.job } }
 
-    /// The entry ⌘Z takes back next; running jobs are not in it.
-    public var undoAction: UndoEntry.Action? { history.last?.action }
+    /// What ⌘Z takes back next: the job it would wait for, else the newest entry, after what the undos that wait
+    /// already will take.
+    public var undoAction: UndoEntry.Action? {
+        let coming = awaitedJobs(before: nextID).map(\.action) + history.actions
+        return coming.dropFirst(waitingUndos.count).first
+    }
 
     /// Whether a job that reads from or writes to the volume has not ended, waiting and preparing ones included.
     public func isBusy(on volume: URL) -> Bool {
@@ -213,39 +222,27 @@ public final class OperationCenter {
         }
     }
 
-    /// Takes back the newest entry; `nil` when there is none. The entry is taken at the call, so a second call
-    /// takes the entry before it. Undos run one at a time in the order of the calls; what one could not take back
-    /// goes back to its place in the history, and the undos waiting behind it then end untouched.
+    /// Takes back the newest entry; `nil` when there is none. ⌘Z means what the user did last: while a job the user
+    /// started after the newest entry is still on its way at once (not queued, paused or asking), the undo waits
+    /// for it and then takes the newest entry. Otherwise the entry is taken at the call, so a second call takes
+    /// the entry before it. Undos run one at a time in the order of the calls; what one could not take back goes
+    /// back to its place in the history, and the undos waiting behind it then end untouched.
     public func undo(decider: TransferDecider) async -> OperationOutcome? {
-        guard let taken = history.takeNewest() else { return nil }
-        return await withCheckedContinuation { continuation in
-            let entry = taken.entry
-            let places = Self.places(of: entry.steps)
-            let record = makeRecord(.undo, action: entry.action, folder: Self.folder(of: entry), places: places)
-            record.notStarted = (
-                JobReport(entry: entry, order: taken.order, lastFailure: taken.lastFailure),
-                { continuation.resume(returning: Self.cancelled) }
-            )
-            let control = record.control
-            let runner = UndoRunner(
-                environment: jobEnvironment(record), control: control, decider: jobDecider(record, decider),
-                progress: progressReporter(record))
-            record.launch = { [unowned self] in
-                start(record, on: .undo) {
-                    let (remaining, result) = runner.run(entry)
-                    var outcome = Self.marked(result, control)
-                    let undone = Array(entry.steps[(remaining?.steps.count ?? 0)...])
-                    var report = JobReport(
-                        entry: remaining, order: taken.order, lastFailure: taken.lastFailure, moves: outcome.moved,
-                        folders: JobReport.folders(of: outcome, steps: undone))
-                    Self.count(&report, &outcome, undone: undone.count)
-                    let final = outcome
-                    return (report, { continuation.resume(returning: final) })
-                }
+        if waitingUndos.isEmpty, awaitedJobs(before: nextID).isEmpty {
+            guard let taken = history.takeNewest() else { return nil }
+            return await withCheckedContinuation { continuation in
+                let record = makeRecord(.undo, action: taken.entry.action, folder: Self.folder(of: taken.entry), places: [])
+                line(record, taken: taken, decider: decider, continuation)
             }
-            undoLine.append(record)
+        }
+        return await withCheckedContinuation { continuation in
+            let awaited = awaitedJobs(before: nextID).first
+            let action = undoAction ?? .rename
+            let record = makeRecord(
+                .undo, action: action, folder: awaited?.folder ?? URL(fileURLWithPath: "/"), places: [])
+            record.notStarted = (JobReport(), { continuation.resume(returning: Self.cancelled) })
+            waitingUndos.append(WaitingUndo(record: record, decider: decider, continuation: continuation))
             notify()
-            launchNextUndo()
         }
     }
 
@@ -283,9 +280,13 @@ public final class OperationCenter {
         }
     }
 
-    /// Cancels every job and returns once none runs any more, so no partial name of this process is left.
+    /// Cancels every job and returns once none runs any more, so no partial name of this process is left. Undos
+    /// that wait end first, untouched: no entry is taken while everything ends.
     public func cancelAll() async {
+        undoHold += 1
+        for waiting in waitingUndos { cancel(waiting.record.id) }
         for id in order { cancel(id) }
+        undoHold -= 1
         guard !records.isEmpty else { return }
         await withCheckedContinuation { idleWaiters.append($0) }
     }

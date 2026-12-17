@@ -241,4 +241,104 @@ final class OperationCenterUndoTests: XCTestCase {
         XCTAssertNil(outcome??.failure)
         XCTAssertEqual(names(f), ["a2", "b"], "it took the newest entry, the one that had failed")
     }
+
+    // MARK: - ⌘Z means what the user did last
+
+    /// A rename (job 1), then a trash (job 2) that is held on its lane.
+    private func renameThenHeldTrash(
+        _ f: CenterFixture, decider: TransferDecider = ScriptedDecider(), items: [String] = ["t"]
+    ) async throws -> (hold: Hold, trash: Task<OperationOutcome, Never>) {
+        try f.files.write("r", "r")
+        for item in items where !f.files.exists(item) { try f.files.write(item, item) }
+        _ = await f.center.rename(f.url("r"), to: "s")
+        let hold = Hold(expectation(description: "trash takes its turn"))
+        f.center.hooks.beforeRun = { id in if id == 2 { hold.wait() } }
+        let trash = Task.immediate { await f.center.trash(items.map(f.url), decider: decider) }
+        await fulfillment(of: [hold.reached], timeout: 30)
+        return (hold, trash)
+    }
+
+    func testAnUndoWaitsForTheTrashTheUserStartedLast() async throws {
+        let f = try CenterFixture()
+        let (hold, trash) = try await renameThenHeldTrash(f)
+        XCTAssertEqual(f.center.undoAction, .trash(1), "names what it would take back")
+        let undo = Task.immediate { await f.center.undo(decider: ScriptedDecider()) }
+        XCTAssertEqual(f.center.undoAction, .rename, "the next ⌘Z would take back the rename")
+        XCTAssertEqual(names(f), ["s", "t"], "nothing taken back while the trash runs")
+        hold.release()
+        _ = await within("trash ended") { await trash.value }
+        let outcome = await within("undo ended") { await undo.value }
+        XCTAssertNil(try XCTUnwrap(outcome ?? nil).failure)
+        XCTAssertEqual(names(f), ["s", "t"], "the trash was taken back, the rename is untouched")
+        XCTAssertEqual(f.files.storedNames("Trash"), [])
+        XCTAssertEqual(f.center.undoAction, .rename)
+    }
+
+    func testAQuestionDuringTheWaitLetsTheUndoTakeTheOlderEntry() async throws {
+        let f = try CenterFixture()
+        try f.files.write("y", "y")
+        XCTAssertEqual(lchflags(f.url("y").path, UInt32(UF_IMMUTABLE)), 0)
+        let decider = BlockingDecider(self, failure: .skip)
+        let (hold, trash) = try await renameThenHeldTrash(f, decider: decider, items: ["t", "y"])
+        let undo = Task.immediate { await f.center.undo(decider: ScriptedDecider()) }
+        hold.release()
+        await fulfillment(of: [decider.asked], timeout: 30)
+        let outcome = await within("undo ended") { await undo.value }
+        XCTAssertNil(try XCTUnwrap(outcome ?? nil).failure)
+        XCTAssertTrue(f.files.exists("r"), "the older entry was taken back")
+        decider.release()
+        _ = await within("trash ended") { await trash.value }
+        XCTAssertEqual(f.files.storedNames("Trash"), ["t"])
+        XCTAssertEqual(f.center.undoAction, .trash(1))
+    }
+
+    func testTwoWaitingUndosTakeOneEntryEachInTheOrderOfTheCalls() async throws {
+        let f = try CenterFixture()
+        let (hold, trash) = try await renameThenHeldTrash(f)
+        let first = Task.immediate { await f.center.undo(decider: ScriptedDecider()) }
+        let second = Task.immediate { await f.center.undo(decider: ScriptedDecider()) }
+        let third = Task.immediate { await f.center.undo(decider: ScriptedDecider()) }
+        XCTAssertNil(f.center.undoAction)
+        hold.release()
+        _ = await within("trash ended") { await trash.value }
+        let outcomes = await within("undos ended") { [await first.value, await second.value, await third.value] }
+        XCTAssertEqual(outcomes?.map { $0?.failure == nil }, [true, true, true])
+        XCTAssertNotNil(outcomes?[0])
+        XCTAssertNotNil(outcomes?[1])
+        XCTAssertNil(outcomes?[2] ?? nil, "nothing was left for the third")
+        XCTAssertEqual(names(f), ["r", "t"])
+        XCTAssertNil(f.center.undoAction)
+    }
+
+    func testACopyInTheQueueDoesNotDelayAnUndo() async throws {
+        let f = try CenterFixture()
+        try f.files.write("r", "r")
+        try f.files.write("slow", "slow")
+        try f.files.write("k", "target/keep")
+        _ = await f.center.rename(f.url("r"), to: "s")
+        let hold = Hold(expectation(description: "copy takes its turn"))
+        f.center.hooks.beforeRun = { id in if id == 2 { hold.wait() } }
+        let copy = f.copy(["slow"], to: "target")
+        await fulfillment(of: [hold.reached], timeout: 30)
+        XCTAssertEqual(f.center.undoAction, .rename)
+        let outcome = await within("undo ended") { await f.center.undo(decider: ScriptedDecider()) }
+        XCTAssertNil(try XCTUnwrap(outcome ?? nil).failure)
+        XCTAssertTrue(f.files.exists("r"))
+        hold.release()
+        _ = await within("copy ended") { await copy.value }
+    }
+
+    func testCancelAllAnswersAWaitingUndoAndTouchesNothing() async throws {
+        let f = try CenterFixture()
+        let (hold, trash) = try await renameThenHeldTrash(f)
+        let undo = Task.immediate { await f.center.undo(decider: ScriptedDecider()) }
+        let all = Task.immediate { await f.center.cancelAll() }
+        let outcome = await within("undo answered") { await undo.value }
+        XCTAssertEqual(outcome??.isCancelled, true)
+        hold.release()
+        _ = await within("trash ended") { await trash.value }
+        _ = await within("all ended") { await all.value }
+        XCTAssertEqual(names(f), ["s", "t"])
+        XCTAssertEqual(f.center.undoAction, .rename)
+    }
 }

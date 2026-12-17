@@ -127,6 +127,12 @@ public struct OperationOutcome: Sendable {
     public var moved: [(from: URL, to: URL)] = []
     /// Skipped after a conflict or a failure.
     public var skipped: [URL] = []
+    /// Trash only: items that were gone already when their turn came; no question was asked about them.
+    public var vanished: [URL] = []
+    /// Trash only: what went into the Trash, also without a stamp for undo.
+    public var trashed: [URL] = []
+    /// Trash only: what was deleted for good on a volume without Trash, also before a cancel or a failure.
+    public var deletedForGood: [URL] = []
     /// Originals of a move across volumes that stayed, completely or in part, because something in them
     /// changed, was skipped or could not be removed. The copy is complete in either case.
     public var keptOriginals: [URL] = []

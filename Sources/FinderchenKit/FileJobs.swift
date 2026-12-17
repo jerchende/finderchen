@@ -48,9 +48,9 @@ enum FileJobs {
 }
 
 /// Moves items into the Trash. `prepare` binds every item to the identity it has when the user asks; `run` looks
-/// at each again directly before it goes, because the wait for the lane or a question may take minutes. Items on
-/// a volume without Trash are asked about together at the end and deleted for good only while they are still what
-/// was shown. Blocks, so it runs off the main thread. `@unchecked Sendable`: `prepare` and `run` run one after
+/// at each again directly before it goes, because the wait for the lane or a question may take minutes. An item
+/// that is gone by then is no question: what the user wanted away is away. Items on a volume without Trash are
+/// asked about together at the end and deleted for good only while they are still what was shown. Blocks, so it runs off the main thread. `@unchecked Sendable`: `prepare` and `run` run one after
 /// the other, handed over through the main thread.
 final class TrashRun: @unchecked Sendable {
     private struct Item {
@@ -84,7 +84,8 @@ final class TrashRun: @unchecked Sendable {
     var lookOutcome: OperationOutcome { outcome }
 
     /// After `prepare`. `outcome.undo` brings the trashed items back; `placed` and `moved` stay empty, so nothing
-    /// follows an item into the Trash. What stays is in `skipped`.
+    /// follows an item into the Trash. What stays is in `skipped`; what went is in `trashed`, `deletedForGood` and
+    /// `vanished`, also after a cancel or a failure.
     func run() -> OperationOutcome {
         do {
             var withoutTrash: [Item] = []
@@ -132,6 +133,7 @@ final class TrashRun: @unchecked Sendable {
             } catch let failure as FileFailure where failure.reason == .noTrash {
                 return false
             }
+            outcome.trashed.append(item.path.url)
             if let stamp = try? FileStamp.read(place) {
                 outcome.undo.append(
                     .moveBack(now: place, original: item.path.url, originalPath: item.storedPath, stamp: stamp))
@@ -170,6 +172,7 @@ final class TrashRun: @unchecked Sendable {
                 guard FileChecks.removeOwn(item.path.path, identity: found.identity) else {
                     throw FileFailure(url: item.path.url, reason: .noPermission)
                 }
+                outcome.deletedForGood.append(item.path.url)
             }
         }
     }
@@ -181,12 +184,16 @@ final class TrashRun: @unchecked Sendable {
         if FileChecks.isLocked(info) { throw FileFailure(url: item.path.url, reason: .locked) }
     }
 
-    /// Runs `attempt` until it works, is skipped (`nil`, the item counts as skipped) or cancelled (throws).
+    /// Runs `attempt` until it works, is skipped (`nil`, the item counts as skipped) or cancelled (throws). An item
+    /// that is gone is `nil` too, without a question, and counts as vanished.
     private func answering<T>(_ item: URL, _ attempt: () throws -> T) throws -> T? {
         while true {
             try control.checkpoint()
             do {
                 return try attempt()
+            } catch let failure as FileFailure where failure.reason == .gone && failure.url == item {
+                outcome.vanished.append(item)
+                return nil
             } catch let failure as FileFailure {
                 switch decider.handle(failure) {
                 case .retry: continue
