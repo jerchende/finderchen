@@ -383,6 +383,21 @@ extension Strings {
         return "\(text), \(percent) Prozent"
     }
 
+    // MARK: Quitting
+
+    enum Running { case copying, moving, other }
+
+    static func quitQuestion(_ running: Running) -> String {
+        switch running {
+        case .copying: "Es wird noch kopiert."
+        case .moving: "Es wird noch verschoben."
+        case .other: "Es läuft noch etwas."
+        }
+    }
+
+    static func keepGoing(_ running: Running) -> String { running == .copying ? "Weiter kopieren" : "Weitermachen" }
+    static let cancelAndQuit = "Abbrechen und beenden"
+
     static let pauseJob = "Pause"
     static let resumeJob = "Fortsetzen"
     static let cancelJob = "Abbrechen"

@@ -98,6 +98,8 @@ extension BrowserWindowController {
         _ urls: [URL], kind: TransferRequest.Kind, into folder: URL, note: String? = nil,
         prepared: @escaping () -> Void = {}, ended: @escaping () -> Void = {}
     ) -> Bool {
+        // The app quits: the caller learns that nothing started, so that a reception still removes its folder.
+        guard !services.quitGate.isClosed else { return false }
         guard kind == .receive || canChangeFiles(in: folder), !urls.isEmpty else {
             beep()
             return false

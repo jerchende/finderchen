@@ -12,6 +12,8 @@ enum JobKind: Equatable {
 
 enum DialogChoice: Equatable {
     case keepBoth, replace, merge, skip, cancel, retry, delete, ok
+    /// The question before quitting.
+    case keepGoing, quit
 }
 
 struct DialogAnswer: Equatable {
@@ -352,6 +354,10 @@ final class DialogQueue {
     var hasOtherSheet: (NSWindow) -> Bool = { $0.attachedSheet != nil }
     /// The center's changes, handed on; `follow` takes the center's own `onChange`.
     var onJobsChanged: (() -> Void)?
+    /// Whether the app is in front; a question that shows while it is not makes the Dock icon jump once.
+    var isAppActive: () -> Bool = { true }
+    /// Makes the Dock icon jump. Does nothing but in the app, which sets it; never in a test.
+    var requestAttention: () -> Void = {}
 
     private final class Request {
         let content: DialogContent
@@ -478,12 +484,18 @@ final class DialogQueue {
             request.isShown = true
             request.target = target
             request.presentation += 1
+            if request.presentation == 1 { askForAttention() }
             let presentation = request.presentation
             request.handle = presenter.present(request.content, on: target) { [weak self, weak request] answer in
                 guard let self, let request else { return }
                 self.answered(request, presentation: presentation, answer)
             }
         }
+    }
+
+    /// Once per question, when it shows while the app is not in front.
+    func askForAttention() {
+        if !isAppActive() { requestAttention() }
     }
 
     private func schedulePump() {

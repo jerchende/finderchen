@@ -15,6 +15,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     public func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = MainMenu.build()
         let services = Services.make(trasher: SystemTrasher(), pasteboard: .general)
+        // Only here: a question while the app is not in front makes the Dock icon jump once.
+        services.dialogs.isAppActive = { NSApp.isActive }
+        services.dialogs.requestAttention = { _ = NSApp.requestUserAttention(.informationalRequest) }
         let manager = WindowManager(services: services)
         self.services = services
         self.manager = manager
@@ -37,6 +40,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // The manager deals with it when nothing is on screen; the system must then do nothing.
         guard let manager else { return true }
         return !manager.handleReopen()
+    }
+
+    /// Asks first while something runs; see `Quitter`.
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        manager?.quitter.shouldTerminate() ?? .terminateNow
     }
 
     public func applicationWillTerminate(_ notification: Notification) {

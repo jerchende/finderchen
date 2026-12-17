@@ -25,6 +25,7 @@ extension BrowserWindowController {
 
     /// Opens the field on `item`. `chain` is the order Tab goes through, kept from the first field of the chain.
     func beginRename(of item: FileItem, chain: [RenameStop]?) {
+        guard !services.quitGate.isClosed else { return }
         if let open = renameSession {
             // Only one field per window: starting another commits the first. One that waits for an answer holds
             // the focus, so nothing starts then.
@@ -270,7 +271,7 @@ extension BrowserWindowController {
     /// Creates a folder with the first free name of "Neuer Ordner", "Neuer Ordner 2", … and opens the field on it
     /// as soon as the list shows it. Creating and naming stay two steps for ⌘Z.
     func createFolder(in folder: URL) {
-        guard canChangeFiles, folder.isSamePlace(as: model.folder) else {
+        guard canChangeFiles, !services.quitGate.isClosed, folder.isSamePlace(as: model.folder) else {
             beep()
             return
         }
@@ -416,6 +417,8 @@ extension BrowserWindowController {
         start: @escaping @MainActor (OperationCenter, OperationDialogs) async -> OperationOutcome?,
         ended: @escaping @MainActor (OperationOutcome) -> Void = { _ in }
     ) {
+        // The app quits: nothing new starts.
+        guard !services.quitGate.isClosed else { return }
         let dialogs = OperationDialogs(window: dialogWindow, kind: kind, queue: services.dialogs)
         lastDialogs = dialogs
         let queue = services.dialogs

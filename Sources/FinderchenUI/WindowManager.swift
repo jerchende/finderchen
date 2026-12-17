@@ -23,6 +23,21 @@ final class WindowManager {
         guard let window = controller.window else { return false }
         return window.occlusionState.contains(.visible) && !window.isMiniaturized
     }
+    /// Answers whether the app may quit.
+    private(set) lazy var quitter = Quitter(
+        services: services,
+        busy: { [weak self] in
+            guard let self else { return Quitter.Busy(jobs: [], receptions: 0, renames: 0) }
+            let open = controllers.filter { $0.renameSession != nil }.count
+            return Quitter.Busy(
+                jobs: services.operations.jobs, receptions: services.receptions.count,
+                renames: max(open, unfinishedRenames.count))
+        },
+        commitRenames: { [weak self] in
+            for controller in self?.controllers ?? [] where controller.renameSession?.phase == .editing {
+                controller.renameSession?.commitAndDetach()
+            }
+        })
     /// Windows that missed changes while not seen.
     private var behind: Set<ObjectIdentifier> = []
     private var occlusionObserver: NSObjectProtocol?
@@ -45,8 +60,14 @@ final class WindowManager {
         // center on through `dialogs.onJobsChanged`, which stays free for the display of running jobs.
         services.dialogs.follow(services.operations)
         services.dialogs.frontWindow = { [weak self] in self?.dialogWindow }
-        services.dialogs.onJobsChanged = { [weak self] in self?.jobs.refresh() }
-        services.receptions.onChange = { [weak self] in self?.jobs.refresh() }
+        services.dialogs.onJobsChanged = { [weak self] in
+            self?.jobs.refresh()
+            self?.quitter.changed()
+        }
+        services.receptions.onChange = { [weak self] in
+            self?.jobs.refresh()
+            self?.quitter.changed()
+        }
         jobs.onChange = { [weak self] in self?.showJobs() }
         occlusionObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main
@@ -72,6 +93,7 @@ final class WindowManager {
         session.onFinal = { [weak self, weak session] in
             guard let session else { return }
             self?.unfinishedRenames.removeAll { $0 === session }
+            self?.quitter.changed()
         }
     }
 

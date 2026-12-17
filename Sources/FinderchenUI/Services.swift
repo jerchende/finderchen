@@ -47,6 +47,8 @@ struct Services {
     var dropChecks = Lookups<URL?>()
     /// Promised files on their way, by target folder; one for all windows.
     var receptions = OpenReceptions()
+    /// Closed from the decision to quit on: no new job starts then.
+    var quitGate = QuitGate()
     /// `st_dev` of the nearest existing folder at or above a place, following links; nil when it cannot be read.
     /// Only called off the main thread.
     var folderDevice: @Sendable (URL) -> Int32? = { Volumes.nearestFolderDevice($0) }

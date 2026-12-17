@@ -124,7 +124,7 @@ extension BrowserWindowController {
     /// file has been called in, or when its entry in `OpenReceptions` is finished, and our folder goes in the end
     /// whatever happens. Nothing is lost without a word. Returns whether the drop was taken.
     func receive(_ promises: [PromisedFile], into target: URL) -> Bool {
-        guard !promises.isEmpty else { return false }
+        guard !promises.isEmpty, !services.quitGate.isClosed else { return false }
         let folder: ReceivingFolder
         switch ReceivingFolder.create(in: target, partials: services.operations.partials) {
         case let .failure(failure):
