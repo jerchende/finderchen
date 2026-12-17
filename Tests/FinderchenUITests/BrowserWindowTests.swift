@@ -87,6 +87,11 @@ final class BrowserWindowTests: XCTestCase {
         window.waitForRows(of: b)
         XCTAssertEqual(window.list.scrollY, 0)
         XCTAssertTrue(window.model.selection.isEmpty)
+        // The short folder shows its first row, not an empty list.
+        window.window?.contentView?.layoutSubtreeIfNeeded()
+        let visible = window.list.table.rows(in: window.list.table.visibleRect)
+        XCTAssertEqual(visible.location, 0)
+        XCTAssertGreaterThan(visible.length, 0)
 
         window.goBack(nil)
         window.waitForRows(of: a)

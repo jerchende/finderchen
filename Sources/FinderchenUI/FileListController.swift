@@ -460,6 +460,11 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     private func scroll(toContentY y: CGFloat) {
+        // After `reloadData` the table works out its new height only when something asks for its frame. Asked here,
+        // before `constrainBoundsRect`: with the old height the clip view would allow a place past the end, and
+        // `scroll(to:)`, laying the table out in the middle, would apply the shift twice (a short folder after a
+        // scrolled long one would look empty).
+        _ = table.frame
         var origin = NSPoint(x: clipView.bounds.origin.x, y: y - clipView.contentInsets.top)
         origin = clipView.constrainBoundsRect(NSRect(origin: origin, size: clipView.bounds.size)).origin
         clipView.scroll(to: origin)
