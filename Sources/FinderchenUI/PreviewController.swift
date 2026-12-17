@@ -2,48 +2,55 @@ import AppKit
 import FinderchenKit
 import QuickLookUI
 
-/// What the preview controller needs from the Quick Look panel; tests replace it.
+/// What the preview controller needs from the Quick Look panel; tests replace it. The panel is
+/// shared by all windows, so who controls it is read from the panel itself, never remembered.
 @MainActor
 protocol PreviewPanel: AnyObject {
-    /// The panel is on screen and shows what this window gave it.
-    var isOpen: Bool { get }
-    func present()
+    var isVisible: Bool { get }
+    /// The data source of the panel is `owner`.
+    func isControlled(by owner: AnyObject) -> Bool
+    /// Gives `owner` control of the panel and shows it.
+    func present(for owner: PreviewController)
     func dismiss()
     /// The items changed.
     func reload()
-    /// Lets go of the data source and delegate if they are `owner`.
+    /// Clears data source and delegate wherever they are `owner` (and closes the panel if
+    /// something was cleared). Never touches those of another window.
     func release(_ owner: AnyObject)
 }
 
-/// The shared Quick Look panel. It is not touched before something was shown, so the framework
-/// does no work for windows that never preview anything.
+/// The shared Quick Look panel.
 @MainActor
 final class SystemPreviewPanel: PreviewPanel {
-    private var wasShown = false
-
-    var isOpen: Bool {
-        guard wasShown else { return false }
-        return QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared().isVisible
+    private var existing: QLPreviewPanel? {
+        QLPreviewPanel.sharedPreviewPanelExists() ? QLPreviewPanel.shared() : nil
     }
 
-    func present() {
-        wasShown = true
-        QLPreviewPanel.shared().makeKeyAndOrderFront(nil)
+    var isVisible: Bool { existing?.isVisible ?? false }
+
+    func isControlled(by owner: AnyObject) -> Bool {
+        existing.map { $0.dataSource === owner } ?? false
     }
 
-    func dismiss() {
-        if wasShown, QLPreviewPanel.sharedPreviewPanelExists() { QLPreviewPanel.shared().orderOut(nil) }
+    func present(for owner: PreviewController) {
+        let panel = QLPreviewPanel.shared()!
+        // The responder chain would hand the panel over as well; doing it here covers a panel
+        // that is already on screen for another window.
+        panel.dataSource = owner
+        panel.delegate = owner
+        panel.reloadData()
+        panel.makeKeyAndOrderFront(nil)
     }
 
-    func reload() {
-        if wasShown, QLPreviewPanel.sharedPreviewPanelExists() { QLPreviewPanel.shared().reloadData() }
-    }
+    func dismiss() { existing?.orderOut(nil) }
+    func reload() { existing?.reloadData() }
 
     func release(_ owner: AnyObject) {
-        guard wasShown, QLPreviewPanel.sharedPreviewPanelExists() else { return }
-        let panel = QLPreviewPanel.shared()!
-        if panel.dataSource === owner { panel.dataSource = nil }
-        if panel.delegate === owner { panel.delegate = nil }
+        guard let panel = existing else { return }
+        var cleared = false
+        if panel.dataSource === owner { panel.dataSource = nil; cleared = true }
+        if panel.delegate === owner { panel.delegate = nil; cleared = true }
+        if cleared { panel.orderOut(nil) }
     }
 }
 
@@ -82,32 +89,42 @@ final class PreviewController: NSObject, QLPreviewPanelDataSource, QLPreviewPane
     }
 
     var previewItemURLs: [URL] { previewItems.map(\.url) }
-    var isOpen: Bool { panel.isOpen }
+    /// The panel is on screen and this window controls it.
+    var isOpen: Bool { panel.isVisible && panel.isControlled(by: self) }
     /// The window takes the panel only while something is selected.
     var acceptsControl: Bool { !selection().items.isEmpty }
 
     // MARK: - Opening and following
 
-    /// Space and ⌘Y: opens the panel, or closes it. Without a selection nothing happens.
+    /// Space and ⌘Y: opens the panel for the selection, or closes it. Without a selection nothing
+    /// happens.
     func toggle() {
-        if panel.isOpen {
+        if isOpen {
             panel.dismiss()
             return
         }
-        guard rebuild(), !previewItems.isEmpty else { return }
-        panel.present()
+        rebuild()
+        if !previewItems.isEmpty { panel.present(for: self) }
     }
 
-    /// The selection or the folder of the window changed.
+    /// Shows exactly these items (a context menu's). Later changes of the selection are followed
+    /// again.
+    func show(_ items: [FileItem], in folder: URL) {
+        guard !items.isEmpty else { return }
+        previewItems = items.map { Item(file: $0, folder: folder) }
+        if isOpen { panel.reload() } else { panel.present(for: self) }
+    }
+
+    /// The selection or the folder of the window changed. Only the window that controls the
+    /// panel reloads or closes it.
     func selectionChanged() {
-        guard panel.isOpen else { return }
+        guard isOpen else { return }
         guard rebuild() else { return }
         if previewItems.isEmpty { panel.dismiss() } else { panel.reload() }
     }
 
-    /// The window goes away: the panel closes and keeps no reference to it.
+    /// The window goes away: the panel lets go of it, and closes if it was this window's.
     func windowWillClose() {
-        panel.dismiss()
         panel.release(self)
         previewItems = []
     }
@@ -120,8 +137,7 @@ final class PreviewController: NSObject, QLPreviewPanelDataSource, QLPreviewPane
     }
 
     func end(_ quickLook: QLPreviewPanel) {
-        if quickLook.dataSource === self { quickLook.dataSource = nil }
-        if quickLook.delegate === self { quickLook.delegate = nil }
+        panel.release(self)
     }
 
     /// Rebuilds the items from the selection; false when they stayed the same.
@@ -129,9 +145,9 @@ final class PreviewController: NSObject, QLPreviewPanelDataSource, QLPreviewPane
     private func rebuild() -> Bool {
         let current = selection()
         let next = current.items.map { Item(file: $0, folder: current.folder) }
-        if next.map(\.url) == previewItems.map(\.url), next.map(\.file) == previewItems.map(\.file) { return false }
-        previewItems = next
-        return true
+        let same = next.map(\.url) == previewItems.map(\.url) && next.map(\.file) == previewItems.map(\.file)
+        if !same { previewItems = next }
+        return !same
     }
 
     // MARK: - Data source

@@ -58,10 +58,16 @@ enum OpenConfirmation {
         return alert
     }
 
+    /// Without a window nothing opens, but the user hears that it did not.
+    @MainActor static var beep: () -> Void = { NSSound.beep() }
+
     @MainActor
     static func ask(count: Int, on window: NSWindow?, proceed: @escaping () -> Void) {
         let alert = alert(count: count)
-        guard let window else { return }
+        guard let window else {
+            beep()
+            return
+        }
         alert.beginSheetModal(for: window) { response in
             if response == .alertFirstButtonReturn { proceed() }
         }

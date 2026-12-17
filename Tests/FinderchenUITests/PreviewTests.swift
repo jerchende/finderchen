@@ -3,15 +3,36 @@ import XCTest
 @testable import FinderchenKit
 @testable import FinderchenUI
 
+/// One panel shared by several controllers. Owners are tracked by identity only, so a dangling
+/// reference shows up as an owner that was not cleared.
 @MainActor
 final class FakePanel: PreviewPanel {
-    var isOpen = false
+    var isVisible = false
+    var isOpen: Bool { isVisible }
+    private(set) var dataSourceID: ObjectIdentifier?
+    private(set) var delegateID: ObjectIdentifier?
     var reloads = 0
     var shown = 0
-    func present() { isOpen = true; shown += 1 }
-    func dismiss() { isOpen = false }
+
+    func isControlled(by owner: AnyObject) -> Bool { dataSourceID == ObjectIdentifier(owner) }
+
+    func present(for owner: PreviewController) {
+        dataSourceID = ObjectIdentifier(owner)
+        delegateID = ObjectIdentifier(owner)
+        isVisible = true
+        shown += 1
+    }
+
+    func dismiss() { isVisible = false }
     func reload() { reloads += 1 }
-    func release(_ owner: AnyObject) {}
+
+    func release(_ owner: AnyObject) {
+        let id = ObjectIdentifier(owner)
+        var cleared = false
+        if dataSourceID == id { dataSourceID = nil; cleared = true }
+        if delegateID == id { delegateID = nil; cleared = true }
+        if cleared { isVisible = false }
+    }
 }
 
 @MainActor
@@ -28,8 +49,8 @@ final class PreviewTests: XCTestCase {
         var moves: [Int] = []
     }
 
-    private func make() -> (PreviewController, FakePanel, State) {
-        let panel = FakePanel()
+    private func make(panel shared: FakePanel? = nil) -> (PreviewController, FakePanel, State) {
+        let panel = shared ?? FakePanel()
         let state = State()
         let controller = PreviewController(panel: panel)
         controller.selection = { (URL(fileURLWithPath: "/tmp/demo", isDirectory: true), state.selected) }
@@ -57,6 +78,117 @@ final class PreviewTests: XCTestCase {
         XCTAssertEqual(controller.numberOfPreviewItems(in: nil), 1)
         controller.toggle()
         XCTAssertFalse(panel.isOpen)
+    }
+
+    func testSpaceOpensClosesAndOpensAgainWithTheSameSelection() {
+        let (controller, panel, state) = make()
+        state.selected = [file("a.txt")]
+        controller.toggle()
+        controller.toggle()
+        XCTAssertFalse(panel.isOpen)
+        controller.toggle()
+        XCTAssertTrue(panel.isOpen)
+        XCTAssertEqual(panel.shown, 2)
+        XCTAssertEqual(controller.previewItemURLs.map(\.path), ["/tmp/demo/a.txt"])
+    }
+
+    func testShowOpensGivenItemsAndFollowsTheSelectionAfterwards() {
+        let (controller, panel, state) = make()
+        state.selected = [file("a.txt")]
+        controller.toggle()
+        controller.show([file("b.txt")], in: URL(fileURLWithPath: "/tmp/other", isDirectory: true))
+        XCTAssertTrue(panel.isOpen, "an open panel stays open")
+        XCTAssertEqual(controller.previewItemURLs.map(\.path), ["/tmp/other/b.txt"])
+        state.selected = [file("c.txt")]
+        controller.selectionChanged()
+        XCTAssertEqual(controller.previewItemURLs.map(\.path), ["/tmp/demo/c.txt"])
+    }
+
+    func testShowOpensAClosedPanel() {
+        let (controller, panel, _) = make()
+        controller.show([file("b.txt")], in: URL(fileURLWithPath: "/tmp/other", isDirectory: true))
+        XCTAssertTrue(panel.isOpen)
+        controller.show([], in: URL(fileURLWithPath: "/tmp"))
+        XCTAssertTrue(panel.isOpen)
+    }
+
+    private func two() -> (a: PreviewController, b: PreviewController, panel: FakePanel, stateA: State, stateB: State) {
+        let panel = FakePanel()
+        let (a, _, stateA) = make(panel: panel)
+        let (b, _, stateB) = make(panel: panel)
+        return (a, b, panel, stateA, stateB)
+    }
+
+    func testAnotherWindowTakesOverAndFollowsItsOwnSelection() {
+        let s = two()
+        s.stateA.selected = [file("a.txt")]
+        s.stateB.selected = [file("b.txt")]
+        s.a.toggle()
+        XCTAssertTrue(s.a.isOpen)
+        XCTAssertFalse(s.b.isOpen)
+        s.b.toggle()
+        XCTAssertTrue(s.b.isOpen)
+        XCTAssertFalse(s.a.isOpen)
+        XCTAssertEqual(s.b.previewItemURLs.map(\.lastPathComponent), ["b.txt"])
+        s.stateB.selected = [file("c.txt"), file("d.txt")]
+        s.b.selectionChanged()
+        XCTAssertEqual(s.b.previewItemURLs.map(\.lastPathComponent), ["c.txt", "d.txt"])
+    }
+
+    func testSpaceInThePanelClosesWhateverWindowOpenedIt() {
+        let s = two()
+        s.stateA.selected = [file("a.txt")]
+        s.stateB.selected = [file("b.txt")]
+        s.a.toggle()
+        s.b.toggle()
+        XCTAssertTrue(s.b.handle(key(49)))
+        XCTAssertFalse(s.panel.isOpen)
+    }
+
+    func testBackgroundChangesOfTheOtherWindowDoNotTouchThePanel() {
+        let s = two()
+        s.stateA.selected = [file("a.txt")]
+        s.stateB.selected = [file("b.txt")]
+        s.a.toggle()
+        s.b.toggle()
+        let reloads = s.panel.reloads
+        s.stateA.selected = []
+        s.a.selectionChanged()
+        s.stateA.selected = [file("z.txt")]
+        s.a.selectionChanged()
+        XCTAssertTrue(s.panel.isOpen)
+        XCTAssertEqual(s.panel.reloads, reloads)
+        XCTAssertEqual(s.b.previewItemURLs.map(\.lastPathComponent), ["b.txt"])
+        s.a.windowWillClose()
+        XCTAssertTrue(s.panel.isOpen, "closing A leaves B's panel alone")
+        XCTAssertTrue(s.panel.isControlled(by: s.b))
+    }
+
+    func testClosingTheControllingWindowReleasesThePanel() {
+        let s = two()
+        s.stateA.selected = [file("a.txt")]
+        s.stateB.selected = [file("b.txt")]
+        s.a.toggle()
+        s.b.toggle()
+        s.b.windowWillClose()
+        XCTAssertFalse(s.panel.isOpen)
+        XCTAssertNil(s.panel.dataSourceID)
+        XCTAssertNil(s.panel.delegateID)
+    }
+
+    func testPanelPointsToNothingOnceTheControllingWindowClosedAndTheControllerIsFreed() {
+        let panel = FakePanel()
+        weak var weakController: PreviewController?
+        do {
+            let (controller, _, state) = make(panel: panel)
+            state.selected = [file("a.txt")]
+            controller.toggle()
+            weakController = controller
+            controller.windowWillClose()
+        }
+        XCTAssertNil(weakController)
+        XCTAssertNil(panel.dataSourceID)
+        XCTAssertNil(panel.delegateID)
     }
 
     func testPreviewFollowsSelection() {
@@ -218,6 +350,66 @@ final class WindowPreviewTests: XCTestCase {
         XCTAssertTrue(panel.isOpen)
         window.windowWillClose(Notification(name: NSWindow.willCloseNotification))
         XCTAssertFalse(panel.isOpen)
+    }
+
+    func testContextMenuPreviewShowsTheMenusItemsAndKeepsAnOpenPanelOpen() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        try scratch.file("a/one.txt")
+        try scratch.file("a/two.txt")
+        let window = controller(at: a, try testServices(scratch))
+        let panel = FakePanel()
+        window.preview.panel = panel
+        window.list.table.selectRowIndexes([0], byExtendingSelection: false)
+        window.togglePreview(nil)
+        let menu = window.list.contextMenu(forRow: 1)
+        XCTAssertEqual(window.list.selectedItems.map(\.name), ["two.txt"])
+        menu.performActionForItem(at: menu.numberOfItems - 2)
+        XCTAssertTrue(panel.isOpen)
+        XCTAssertEqual(window.preview.previewItemURLs.map(\.lastPathComponent), ["two.txt"])
+        window.list.table.selectRowIndexes([0], byExtendingSelection: false)
+        XCTAssertEqual(window.preview.previewItemURLs.map(\.lastPathComponent), ["one.txt"])
+    }
+
+    func testContextMenuPreviewOpensAClosedPanelWithTheMenusItems() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        try scratch.file("a/one.txt")
+        let window = controller(at: a, try testServices(scratch))
+        let panel = FakePanel()
+        window.preview.panel = panel
+        let menu = window.list.contextMenu(forRow: 0)
+        menu.performActionForItem(at: menu.numberOfItems - 2)
+        XCTAssertTrue(panel.isOpen)
+        XCTAssertEqual(window.preview.previewItemURLs.map(\.lastPathComponent), ["one.txt"])
+    }
+
+    func testClosingTheWindowReleasesAPanelItControlled() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        try scratch.file("a/one.txt")
+        let panel = FakePanel()
+        do {
+            let window = controller(at: a, try testServices(scratch))
+            window.preview.panel = panel
+            window.list.table.selectRowIndexes([0], byExtendingSelection: false)
+            window.togglePreview(nil)
+            XCTAssertNotNil(panel.dataSourceID)
+            window.windowWillClose(Notification(name: NSWindow.willCloseNotification))
+        }
+        XCTAssertNil(panel.dataSourceID)
+        XCTAssertNil(panel.delegateID)
+    }
+
+    func testOpeningWithoutAWindowBeepsAndOpensNothing() {
+        var beeps = 0
+        var opened = false
+        let saved = OpenConfirmation.beep
+        OpenConfirmation.beep = { beeps += 1 }
+        defer { OpenConfirmation.beep = saved }
+        OpenConfirmation.ask(count: 11, on: nil) { opened = true }
+        XCTAssertEqual(beeps, 1)
+        XCTAssertFalse(opened)
     }
 
     func testIconFrameOnlyForVisibleRows() throws {
