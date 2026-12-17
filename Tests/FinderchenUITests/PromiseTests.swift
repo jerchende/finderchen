@@ -372,6 +372,25 @@ final class PromiseTests: XCTestCase {
         XCTAssertEqual(s.b.list.statusBar.messageText, end)
     }
 
+    func testALateFileIsNamedOnceAlsoWhenOurFolderGoesAfterIt() throws {
+        let s = try setup()
+        var shown: [String] = []
+        s.b.list.statusBar.announce = { shown.append($0) }
+        let late = Gate()
+        defer { late.open(times: 2) }
+        let promise = FakePromise([.file("y.txt"), .pause(late), .file("c.jpg")], names: ["y.txt"])
+        XCTAssertTrue(drop(s.drag([promise], on: s.b), on: s.b))
+        // y.txt is taken: the transfer asks, and our folder stays until it is answered.
+        waitUntil { s.dialogs.open.count == 1 }
+        late.open()
+        waitUntil { shown.contains("„c.jpg“ ist nicht angekommen.") }
+        s.dialogs.open[0].press(.keepBoth)
+        done(s)
+        XCTAssertEqual(shown.filter { $0.contains("c.jpg") }, ["„c.jpg“ ist nicht angekommen."])
+        XCTAssertEqual(s.b.list.statusBar.messageText, "„y 2.txt“ abgelegt.")
+        XCTAssertEqual(s.names("b"), ["y 2.txt", "y.txt"])
+    }
+
     func testWhatLiesInOurFolderWithoutBeingReportedIsNamed() throws {
         let s = try setup()
         XCTAssertTrue(drop(s.drag([FakePromise([.unreported("geist.txt"), .file("a.jpg")])], on: s.b), on: s.b))

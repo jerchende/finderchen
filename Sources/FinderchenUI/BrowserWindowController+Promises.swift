@@ -81,6 +81,8 @@ private final class Reception: @unchecked Sendable {
     var announced: (names: [String], unnamed: Int)?
     /// Late calls that came before the end message was made: a name, or nil for an error.
     var early: [String?] = []
+    /// Names a late call has named on its own: the removal of our folder does not name them again.
+    var namedLate: Set<String> = []
 
     init(folder: ReceivingFolder, work: DispatchQueue) {
         self.folder = folder
@@ -170,6 +172,7 @@ extension BrowserWindowController {
         } else if name == nil, !announced.names.isEmpty {
             announced.names.removeFirst()
         } else {
+            if let name { reception.namedLate.insert(name) }
             showEnd(status: Strings.notDelivered([name ?? ""]))
             return
         }
@@ -235,7 +238,8 @@ extension BrowserWindowController {
                         if let entry = reception.entry { receptions.ended(entry) }
                         reception.entry = nil
                         // Written after the end without a word: named before it went.
-                        let unseen = left.filter { !named.contains($0) }.map(FileNames.shown)
+                        let unseen = left.filter { !named.contains($0) && !reception.namedLate.contains($0) }
+                            .map(FileNames.shown)
                         if !unseen.isEmpty { self.showEnd(status: Strings.notDelivered(unseen.sorted())) }
                     }
                 }

@@ -814,13 +814,14 @@ final class DropTests: XCTestCase {
     func testEndingOnTheTrashTrashesExactlyTheDraggedItemsOnce() throws {
         let s = try setup()
         let list = s.a.list
-        list.beginDragOut(rows: IndexSet([s.row("x.txt", in: s.a), s.row("z.txt", in: s.a)]))
+        let drag = NSObject()
+        list.beginDragOut(rows: IndexSet([s.row("x.txt", in: s.a), s.row("z.txt", in: s.a)]), session: drag)
         // Whatever is selected or shown by then.
         list.showSelection(["sub"])
         s.a.go(to: s.url("b"))
         s.a.waitForRows(of: s.url("b"))
-        list.endDragOut(operation: .delete)
-        list.endDragOut(operation: .delete)
+        list.endDragOut(session: drag, operation: .delete)
+        list.endDragOut(session: drag, operation: .delete)
         waitUntil { !s.exists("a/x.txt") && !s.exists("a/z.txt") }
         idle(s)
         XCTAssertEqual(s.names("trash"), ["x.txt", "z.txt"])
@@ -831,10 +832,11 @@ final class DropTests: XCTestCase {
     func testTheTrashInTheDockGetsTheItemsAlsoWhenTheWindowIsClosedMeanwhile() throws {
         let s = try setup()
         let list = s.a.list
-        list.beginDragOut(rows: IndexSet([s.row("x.txt", in: s.a)]))
+        let drag = NSObject()
+        list.beginDragOut(rows: IndexSet([s.row("x.txt", in: s.a)]), session: drag)
         s.a.window?.close()
         XCTAssertTrue(s.a.isClosed)
-        list.endDragOut(operation: .delete)
+        list.endDragOut(session: drag, operation: .delete)
         waitUntil { !s.exists("a/x.txt") }
         idle(s)
         XCTAssertEqual(s.names("trash"), ["x.txt"])
@@ -845,42 +847,48 @@ final class DropTests: XCTestCase {
         let s = try setup()
         weak var released: BrowserWindowController?
         var list: FileListController?
+        let drag = NSObject()
         autoreleasepool {
             let window = BrowserWindowController(folder: s.url("a"), select: [], services: s.services)
             window.waitForRows(of: s.url("a"))
             released = window
             list = window.list
-            window.list.beginDragOut(rows: IndexSet([s.row("x.txt", in: window)]))
+            window.list.beginDragOut(rows: IndexSet([s.row("x.txt", in: window)]), session: drag)
         }
-        list?.endDragOut(operation: .delete)
+        list?.endDragOut(session: drag, operation: .delete)
         waitUntil { !s.exists("a/x.txt") }
         idle(s)
         XCTAssertEqual(s.names("trash"), ["x.txt"])
         _ = released
     }
 
-    func testANewDragReleasesTheWindowOfADragWhoseEndNeverCame() throws {
+    func testALaterDragThatEndedReleasesTheWindowOfADragWhoseEndNeverCame() throws {
         let s = try setup()
         weak var released: BrowserWindowController?
+        let lost = NSObject()
         autoreleasepool {
             let window = BrowserWindowController(folder: s.url("a"), select: [], services: s.services)
             window.waitForRows(of: s.url("a"))
             released = window
-            window.list.beginDragOut(rows: IndexSet([s.row("x.txt", in: window)]))
+            window.list.beginDragOut(rows: IndexSet([s.row("x.txt", in: window)]), session: lost)
         }
         XCTAssertNotNil(released, "held while its drag is under way")
-        s.b.list.beginDragOut(rows: IndexSet([s.row("y.txt", in: s.b)]))
+        let next = NSObject()
+        s.b.list.beginDragOut(rows: IndexSet([s.row("y.txt", in: s.b)]), session: next)
+        XCTAssertNotNil(released, "a drag that only began releases nothing: the first one may still end late")
+        s.b.list.endDragOut(session: next, operation: .copy)
         waitUntil { released == nil }
-        s.b.list.endDragOut(operation: .copy)
         XCTAssertTrue(s.exists("a/x.txt"))
+        XCTAssertTrue(s.exists("b/y.txt"))
     }
 
     func testATrashedDragLeavesASelectionElsewhereAlone() throws {
         let s = try setup()
         let list = s.a.list
-        list.beginDragOut(rows: IndexSet([s.row("x.txt", in: s.a)]))
+        let drag = NSObject()
+        list.beginDragOut(rows: IndexSet([s.row("x.txt", in: s.a)]), session: drag)
         list.showSelection(["sub"])
-        list.endDragOut(operation: .delete)
+        list.endDragOut(session: drag, operation: .delete)
         waitUntil { !s.exists("a/x.txt") }
         idle(s)
         XCTAssertEqual(list.selectedItems.map(\.name), ["sub"])
@@ -890,13 +898,74 @@ final class DropTests: XCTestCase {
     func testAMoveByAnotherAppLeavesTheItemsAlone() throws {
         let s = try setup()
         let list = s.a.list
-        list.beginDragOut(rows: IndexSet([s.row("x.txt", in: s.a)]))
-        list.endDragOut(operation: .move)
-        list.beginDragOut(rows: IndexSet([s.row("z.txt", in: s.a)]))
-        list.endDragOut(operation: .copy)
+        let first = NSObject()
+        list.beginDragOut(rows: IndexSet([s.row("x.txt", in: s.a)]), session: first)
+        list.endDragOut(session: first, operation: .move)
+        let second = NSObject()
+        list.beginDragOut(rows: IndexSet([s.row("z.txt", in: s.a)]), session: second)
+        list.endDragOut(session: second, operation: .copy)
         XCTAssertTrue(s.center.jobs.isEmpty)
         XCTAssertNil(s.center.undoAction)
         XCTAssertEqual(s.names("a"), ["sub", "x.txt", "z.txt"])
         XCTAssertEqual(s.names("trash"), [])
+    }
+
+    // MARK: - Two drags out at once
+
+    func testTheLateEndOfADragTrashesItsOwnItemsNeverThoseOfTheNextOne() throws {
+        let s = try setup()
+        let list = s.a.list
+        let first = NSObject()
+        let second = NSObject()
+        list.beginDragOut(rows: IndexSet([s.row("x.txt", in: s.a)]), session: first)
+        list.beginDragOut(rows: IndexSet([s.row("z.txt", in: s.a)]), session: second)
+        list.endDragOut(session: first, operation: .delete)
+        waitUntil { !s.exists("a/x.txt") }
+        idle(s)
+        XCTAssertEqual(s.names("trash"), ["x.txt"])
+        list.endDragOut(session: second, operation: .copy)
+        idle(s)
+        XCTAssertEqual(s.names("a"), ["sub", "z.txt"])
+        XCTAssertEqual(s.names("trash"), ["x.txt"])
+    }
+
+    func testTwoDragsOfTwoListsWhoseEndsComeLateEachTrashTheirOwn() throws {
+        let s = try setup()
+        let first = NSObject()
+        let second = NSObject()
+        s.a.list.beginDragOut(rows: IndexSet([s.row("x.txt", in: s.a)]), session: first)
+        s.b.list.beginDragOut(rows: IndexSet([s.row("y.txt", in: s.b)]), session: second)
+        s.a.list.endDragOut(session: first, operation: .delete)
+        waitUntil { !s.exists("a/x.txt") }
+        idle(s)
+        XCTAssertTrue(s.exists("b/y.txt"))
+        s.b.list.endDragOut(session: second, operation: .delete)
+        waitUntil { !s.exists("b/y.txt") }
+        idle(s)
+        XCTAssertEqual(s.names("trash"), ["x.txt", "y.txt"])
+        XCTAssertTrue(s.exists("a/z.txt"))
+    }
+
+    func testEndsInTheOtherOrderNeverTrashTheItemsOfTheOtherDrag() throws {
+        for sameList in [true, false] {
+            let s = try setup()
+            let first = NSObject()
+            let second = NSObject()
+            let other = sameList ? s.a : s.b
+            let otherName = sameList ? "z.txt" : "y.txt"
+            let otherFolder = sameList ? "a" : "b"
+            s.a.list.beginDragOut(rows: IndexSet([s.row("x.txt", in: s.a)]), session: first)
+            other.list.beginDragOut(rows: IndexSet([s.row(otherName, in: other)]), session: second)
+            other.list.endDragOut(session: second, operation: .delete)
+            waitUntil { !s.exists("\(otherFolder)/\(otherName)") }
+            idle(s)
+            // The later drag has ended: the first one, still without an end, is let go of. Its late end changes
+            // nothing, and never takes the items of the other drag.
+            s.a.list.endDragOut(session: first, operation: .delete)
+            other.list.endDragOut(session: second, operation: .delete)
+            idle(s)
+            XCTAssertEqual(s.names("trash"), [otherName], "same list: \(sameList)")
+            XCTAssertTrue(s.exists("a/x.txt"), "same list: \(sameList)")
+        }
     }
 }

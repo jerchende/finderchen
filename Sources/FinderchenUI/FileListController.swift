@@ -615,10 +615,17 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     // MARK: - Dragging out
 
-    /// The one drag out that is under way in the app: its list and what puts its items into the Trash, bound at
-    /// its start. It holds the window, so it is kept here and not in the list: a drag whose end AppKit never
-    /// reports holds the window only until the next drag starts, in any window.
-    private static var draggedOut: (list: ObjectIdentifier, trash: () -> Void)?
+    /// One drag out: its session and what puts its items into the Trash, bound at its start.
+    private struct DragOut {
+        /// Weak: a session that is gone never matches a new one at the same address.
+        weak var session: AnyObject?
+        let trash: (() -> Void)?
+    }
+
+    /// The drags out that have begun and not ended, oldest first, in all windows. A late end finds its own drag by
+    /// its session, never another one. A binding holds its window, so it is kept here and not in the list: a drag
+    /// whose end AppKit never reports is let go of when a drag that began after it has ended.
+    private static var draggedOut: [DragOut] = []
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
         guard row < items.count else { return nil }
@@ -634,30 +641,33 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         _ tableView: NSTableView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint,
         forRowIndexes rowIndexes: IndexSet
     ) {
-        beginDragOut(rows: rowIndexes)
+        beginDragOut(rows: rowIndexes, session: session)
     }
 
     func tableView(
         _ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint,
         operation: NSDragOperation
     ) {
-        endDragOut(operation: operation)
+        endDragOut(session: session, operation: operation)
     }
 
-    /// The rows that were written for the drag, as they are at its start.
-    func beginDragOut(rows: IndexSet) {
+    /// The rows that were written for the drag of `session`, as they are at its start.
+    func beginDragOut(rows: IndexSet, session: AnyObject) {
         let folder = model.folder
         let dragged = rows.compactMap { $0 < items.count ? items[$0] : nil }.filter { address(of: $0, in: folder) != nil }
         let trash = dragged.isEmpty ? nil : trashAfterDrag?(dragged, folder)
-        Self.draggedOut = trash.map { (ObjectIdentifier(self), $0) }
+        Self.draggedOut.removeAll { $0.session == nil || $0.session === session }
+        Self.draggedOut.append(DragOut(session: session, trash: trash))
     }
 
-    /// Ended on the Trash in the Dock: exactly the items of this drag go to the Trash, once. Anything else ended
-    /// elsewhere or did its work there; the watcher shows what changed.
-    func endDragOut(operation: NSDragOperation) {
-        guard let drag = Self.draggedOut, drag.list == ObjectIdentifier(self) else { return }
-        Self.draggedOut = nil
-        if operation.contains(.delete) { drag.trash() }
+    /// The drag of `session` ended. On the Trash in the Dock exactly its items go to the Trash, once. Anything else
+    /// ended elsewhere or did its work there; the watcher shows what changed. Drags that began before it and have not
+    /// ended are let go of.
+    func endDragOut(session: AnyObject, operation: NSDragOperation) {
+        guard let index = Self.draggedOut.firstIndex(where: { $0.session === session }) else { return }
+        let drag = Self.draggedOut[index]
+        Self.draggedOut.removeSubrange(...index)
+        if operation.contains(.delete) { drag.trash?() }
     }
 
     // MARK: - Dropping
