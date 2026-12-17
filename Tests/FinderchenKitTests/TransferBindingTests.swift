@@ -100,4 +100,44 @@ final class TransferBindingTests: XCTestCase {
             XCTAssertEqual(try String(contentsOf: image.mountPoint.appendingPathComponent("A.txt"), encoding: .utf8), "a")
         }
     }
+
+    func testSourceSwappedBeforeTakingTheTrashedNameIsNotMoved() throws {
+        let f = try TransferFixture()
+        try f.write("new", "src/A.txt")
+        try f.write("old", "dst/A.txt")
+        let decider = ScriptedDecider([(.replace, false), (.skip, false)])
+        let transfer = f.transfer(.move, ["src/A.txt"], to: "dst", decider: decider)
+        transfer.beforeTakingOldName = { _ in
+            try? FileManager.default.removeItem(at: f.url("src/A.txt"))
+            try? Data("foreign".utf8).write(to: f.url("src/A.txt"))
+        }
+        try transfer.prepare()
+
+        let outcome = transfer.run()
+
+        XCTAssertEqual(f.text("src/A.txt"), "foreign")
+        XCTAssertEqual(f.text("dst/A.txt"), "old", "the old item came back from the Trash")
+        XCTAssertEqual(names(f, "Trash"), [])
+        XCTAssertEqual(decider.conflicts.count, 2)
+        XCTAssertEqual(outcome.skipped, [f.url("src/A.txt")])
+        XCTAssertEqual(outcome.undo, [])
+    }
+
+    func testMoveIntoAFolderThatCannotBeReadRemovesTheOriginal() throws {
+        let f = try TransferFixture()
+        f.isSameVolume = { _, _ in false }
+        try f.write("a", "src/A.txt")
+        let folder = try f.temp.folder("dst")
+        XCTAssertEqual(chmod(folder.path, 0o300), 0)  // writable, not readable
+        addTeardownBlock { chmod(folder.path, 0o700) }
+        let decider = ScriptedDecider(onFailure: { _ in .skip })
+
+        let outcome = try f.run(.move, ["src/A.txt"], to: "dst", decider: decider)
+
+        XCTAssertEqual(decider.failures, [])
+        XCTAssertEqual(outcome.keptOriginals, [])
+        XCTAssertFalse(f.exists("src/A.txt"))
+        XCTAssertEqual(chmod(folder.path, 0o700), 0)
+        XCTAssertEqual(f.text("dst/A.txt"), "a")
+    }
 }

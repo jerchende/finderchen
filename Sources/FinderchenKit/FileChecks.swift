@@ -148,14 +148,12 @@ enum FileChecks {
         return total
     }
 
-    /// The volume of a folder as the user chose it: a link to a folder is followed, and the device is read
-    /// from the folder opened, not from its path a second time.
+    /// The volume of a folder as the user chose it: `stat` follows a link and needs no read permission (a
+    /// target folder may be writable only). A swap after the look only syncs another path; the copy's own
+    /// device is compared anyway.
     static func folderDevice(_ path: String) -> Int32? {
-        let descriptor = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard descriptor >= 0 else { return nil }
-        defer { close(descriptor) }
         var info = stat()
-        return fstat(descriptor, &info) == 0 ? info.st_dev : nil
+        return stat(path, &info) == 0 ? info.st_dev : nil
     }
 
     /// Throws unless new items can be created in `folder` (`url` is the item named in the failure).

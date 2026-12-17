@@ -78,6 +78,10 @@ extension Transfer {
                     } else {
                         placement = try put(current, item, choice, group: group, hold: &hold)
                     }
+                } catch is SourceChanged {
+                    // The original changed after the last look: it is never renamed under this answer.
+                    ready = nil
+                    return try transferAfresh(item, isTop: isTop)
                 } catch let failure as FileFailure {
                     if case .original = current, failure.reason == .other(EXDEV) {
                         forceCopy = true  // another volume after all: copy and remove instead
@@ -186,19 +190,34 @@ extension Transfer {
             return try replace(item, expected: expected, with: ready, group: group, hold: &hold)
         case .keepBoth:
             let name = FileNames.numberedName(of: item.name, isFolder: isFolder, isTaken: isTaken)
-            return try move(ready.item, to: item.folder.child(name), renumber: true)
+            return try move(ready, item, to: item.folder.child(name), renumber: true)
         case .plain:
             if case .copyBeside = item.decision {
                 let name = FileNames.copyName(of: item.name, isFolder: isFolder, isTaken: isTaken)
-                return try move(ready.item, to: item.folder.child(name), renumber: true)
+                return try move(ready, item, to: item.folder.child(name), renumber: true)
             }
-            return try move(ready.item, to: item.target, renumber: false)
+            return try move(ready, item, to: item.target, renumber: false)
         }
     }
 
-    private func move(_ from: ItemPath, to target: ItemPath, renumber: Bool) throws -> Placement {
+    /// The only rename that gives the new item its final name. A move within a volume renames the user's
+    /// original, so what lies at its path is compared with the planned item directly before; another item
+    /// throws `SourceChanged`, which `place` answers by looking at it afresh. A copy is our partial: its name
+    /// comes from `PartialNames` and only this transfer writes there.
+    func takeName(_ ready: Ready, of item: PlannedItem, at target: String) throws {
+        try requireSource(ready, of: item)
+        try FileMover.move(path: ready.item.path, to: target)
+    }
+
+    /// For a move within a volume: the original must still be the planned item.
+    func requireSource(_ ready: Ready, of item: PlannedItem) throws {
+        guard case .original = ready, Identity(path: item.source.path) != item.identity else { return }
+        throw SourceChanged()
+    }
+
+    private func move(_ ready: Ready, _ item: PlannedItem, to target: ItemPath, renumber: Bool) throws -> Placement {
         do {
-            try FileMover.move(path: from.path, to: target.path)
+            try takeName(ready, of: item, at: target.path)
             return .placed(target)
         } catch let failure as FileFailure where failure.reason == .taken {
             guard !renumber, let info = FileChecks.info(target.path) else { return .retryName }
@@ -228,9 +247,10 @@ extension Transfer {
         let oldStamp = try? FileStamp.read(trashed)
         beforeTakingOldName?(old.url)
         do {
-            try FileMover.move(path: ready.item.path, to: old.path)
+            try takeName(ready, of: item, at: old.path)
         } catch {
-            // Still in the Trash when it cannot come back: then undo can bring it.
+            // Still in the Trash when it cannot come back: then undo can bring it. Own: it just came out of
+            // the Trash, and RENAME_EXCL keeps anything that took the name meanwhile.
             if (try? FileMover.move(path: trashed.path, to: old.path)) == nil, let oldStamp {
                 undoGroups[group].append(.moveBack(now: trashed, original: old.url, stamp: oldStamp))
             }

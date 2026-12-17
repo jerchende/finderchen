@@ -64,7 +64,12 @@ final class TransferDeletionTests: XCTestCase {
             return .retry
         })
         let transfer = f.transfer(.move, ["src/A.txt"], to: "dst", decider: decider)
-        transfer.beforeTakingOldName = { _ in try? Data("foreign".utf8).write(to: f.url("dst/A.txt")) }
+        var blocked = false
+        transfer.beforeTakingOldName = { _ in
+            guard !blocked else { return }
+            blocked = true
+            try? Data("foreign".utf8).write(to: f.url("dst/A.txt"))
+        }
         try transfer.prepare()
 
         let outcome = transfer.run()
@@ -110,5 +115,74 @@ final class TransferDeletionTests: XCTestCase {
         XCTAssertEqual(f.text("dst/A.txt"), "new", "the placement stands")
         XCTAssertEqual(f.text("dst/A 2.txt"), "edited")
         XCTAssertEqual(outcome.placed, [f.url("dst/A.txt")])
+    }
+
+    // MARK: - The original changes while the old item waits
+
+    /// The moved item is swapped for another one at its path.
+    private func swapSource(_ f: TransferFixture) {
+        try? FileManager.default.removeItem(at: f.url("src/A.txt"))
+        try? Data("foreign".utf8).write(to: f.url("src/A.txt"))
+    }
+
+    private func assertNothingTaken(_ f: TransferFixture, _ decider: ScriptedDecider, _ outcome: OperationOutcome) {
+        XCTAssertEqual(f.text("src/A.txt"), "foreign", "the foreign item stays where it is")
+        XCTAssertEqual(f.text("dst/A.txt"), "old", "the old item keeps its place")
+        XCTAssertEqual(names(f, "dst"), ["A.txt"])
+        XCTAssertEqual(decider.conflicts.count, 2, "the foreign item is a new conflict")
+        XCTAssertEqual(decider.conflicts.last?.source.size, 7)
+        XCTAssertEqual(outcome.skipped, [f.url("src/A.txt")])
+        XCTAssertEqual(outcome.moved.count, 0)
+        XCTAssertEqual(f.partialLeftovers, [])
+    }
+
+    func testSourceSwappedWhileTheDialogIsOpenIsNotMoved() throws {
+        let f = try fixture()
+        let decider = ScriptedDecider([(.replace, false), (.skip, false)], allowsDeletion: true, onDeletion: { _ in
+            // The chosen file goes elsewhere and another one is written at its path.
+            try? FileManager.default.moveItem(at: f.url("src/A.txt"), to: f.url("src/B.txt"))
+            try? Data("foreign".utf8).write(to: f.url("src/A.txt"))
+        })
+
+        let outcome = try f.run(.move, ["src/A.txt"], to: "dst", decider: decider)
+
+        assertNothingTaken(f, decider, outcome)
+        XCTAssertEqual(f.text("src/B.txt"), "new")
+        XCTAssertEqual(decider.deletionRequests.count, 1)
+    }
+
+    func testSourceSwappedBetweenHoldAndPlaceBringsTheOldItemBack() throws {
+        let f = try fixture()
+        let decider = ScriptedDecider([(.replace, false), (.skip, false)], allowsDeletion: true)
+        let transfer = f.transfer(.move, ["src/A.txt"], to: "dst", decider: decider)
+        transfer.beforeTakingOldName = { _ in self.swapSource(f) }
+        try transfer.prepare()
+
+        let outcome = transfer.run()
+
+        assertNothingTaken(f, decider, outcome)
+        XCTAssertEqual(decider.failures, [])
+    }
+
+    func testSourceSwappedBeforeTheHeldReplacementFinishesBringsTheOldItemBack() throws {
+        let f = try fixture()
+        let decider = ScriptedDecider([(.replace, false), (.skip, false)], allowsDeletion: true, onFailure: { _ in
+            try? FileManager.default.removeItem(at: f.url("dst/A.txt"))  // the user clears the name
+            return .retry
+        })
+        let transfer = f.transfer(.move, ["src/A.txt"], to: "dst", decider: decider)
+        var calls = 0
+        transfer.beforeTakingOldName = { _ in
+            calls += 1
+            // First someone takes the name, so the old item waits under its hold; then the source is swapped.
+            if calls == 1 { try? Data("blocker".utf8).write(to: f.url("dst/A.txt")) } else { self.swapSource(f) }
+        }
+        try transfer.prepare()
+
+        let outcome = transfer.run()
+
+        XCTAssertEqual(calls, 2, "the held replacement was tried again")
+        XCTAssertEqual(decider.failures.map(\.url), [f.url("dst/A 2.txt")])
+        assertNothingTaken(f, decider, outcome)
     }
 }

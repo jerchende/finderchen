@@ -40,7 +40,9 @@ extension Transfer {
         let old = item.target
         guard let agreed = AgreedItem(old), agreed.identity == expected else { return lookAgain(old) }
         guard decider.confirmPermanentDeletion(of: [old.url]) else { return .skipped }
-        // The dialog took its time: only what was shown may go. Anything else is a new conflict.
+        // The dialog took its time. First the new item: another one at its path is looked at afresh, and the
+        // old item is neither held nor deleted for it. Then the old one: only what was shown may go.
+        try requireSource(ready, of: item)
         guard agreed.matches(old, sameIdentity: true) else { return lookAgain(old) }
 
         let isFolder = agreed.isFolder
@@ -48,6 +50,7 @@ extension Transfer {
             FileChecks.info(item.folder.child($0).path) != nil
         }
         let place = item.folder.child(holdName)
+        // The agreed item, looked at just above with no question since; its contents are compared again below.
         try FileMover.move(path: old.path, to: place.path)
         // Whatever lies there now stays visible unless it is still the agreed item.
         guard let identity = Identity(path: place.path), agreed.matches(place, sameIdentity: false) else {
@@ -56,12 +59,13 @@ extension Transfer {
         let held = Hold(item: place, identity: identity, agreed: agreed)
         beforeTakingOldName?(old.url)
         do {
-            try FileMover.move(path: ready.item.path, to: old.path)
+            try takeName(ready, of: item, at: old.path)
         } catch {
-            if (try? FileMover.move(path: place.path, to: old.path)) != nil { throw error }
+            // Also when the source changed: the old item goes back to its name.
+            if bringBack(held, to: old) { throw error }
             // A retry finishes the replacement with it while it is unchanged. The failure says where it lies.
             hold = held
-            throw FileFailure(url: place.url, reason: (error as? FileFailure)?.reason ?? .other(0))
+            throw FileFailure(url: place.url, reason: (error as? FileFailure)?.reason ?? .changed)
         }
         deleteHeld(held)
         return .placed(old)
@@ -73,8 +77,14 @@ extension Transfer {
         guard Identity(path: held.item.path) == held.identity, held.agreed.matches(held.item, sameIdentity: false) else {
             return nil
         }
+        beforeTakingOldName?(item.target.url)
         do {
-            try FileMover.move(path: ready.item.path, to: item.target.path)
+            try takeName(ready, of: item, at: item.target.path)
+        } catch is SourceChanged {
+            // Another item at the source: the old item goes back to its name, or stays visible where it is.
+            if bringBack(held, to: item.target) { throw SourceChanged() }
+            hold = held
+            throw FileFailure(url: held.item.url, reason: .changed)
         } catch {
             hold = held
             throw FileFailure(url: held.item.url, reason: (error as? FileFailure)?.reason ?? .other(0))
@@ -95,6 +105,13 @@ extension Transfer {
             return
         }
         FileChecks.removeOwn(held.item.path, identity: held.identity)
+    }
+
+    /// Moves the held item back to its old name while it is still the one moved to the hold. Own: RENAME_EXCL
+    /// keeps anything that took the name meanwhile.
+    private func bringBack(_ held: Hold, to name: ItemPath) -> Bool {
+        guard Identity(path: held.item.path) == held.identity else { return false }
+        return (try? FileMover.move(path: held.item.path, to: name.path)) != nil
     }
 
     private func lookAgain(_ old: ItemPath) -> Placement {
