@@ -121,10 +121,13 @@ extension OperationCenter {
         }
     }
 
-    /// After an undo ran: a failure counts towards giving the entry up, a cancel by the user does not. The
-    /// entry is given up when it failed again in the same way without taking anything back.
+    /// After an undo ran: a failure counts towards giving the entry up, a cancel by the user does not. Taking
+    /// back a step starts the count again, also when the undo was then cancelled. The entry is given up when it
+    /// failed again in the same way without taking anything back.
     nonisolated static func count(_ report: inout JobReport, _ outcome: inout OperationOutcome, undone: Int) {
-        guard report.entry != nil, let failure = outcome.failure, !outcome.isCancelled else { return }
+        guard report.entry != nil else { return }
+        if undone > 0 { report.lastFailure = nil }
+        guard let failure = outcome.failure, !outcome.isCancelled else { return }
         report.failed = true
         if undone == 0, failure == report.lastFailure {
             report.entry = nil
@@ -134,20 +137,20 @@ extension OperationCenter {
         }
     }
 
-    /// An undo ended. When it left something behind, the undos waiting behind it end untouched and their
-    /// entries go back to their places; else the next one starts.
-    private func undoEnded(_ record: JobRecord, leftBehind: Bool) {
+    /// The undos waiting behind `record` as its end begins. Undos asked for later, also from its own callbacks,
+    /// are not among them: they took their entry after it ended and run after it.
+    private func undosBehind(_ record: JobRecord) -> [JobRecord] {
+        if runningUndo == record.id { return undoLine }
+        guard let position = undoLine.firstIndex(where: { $0 === record }) else { return [] }
+        return Array(undoLine[(position + 1)...])
+    }
+
+    /// An undo ended. When it left something behind, the undos that waited behind it as its end began end
+    /// untouched and their entries go back to their places; else the next one starts.
+    private func undoEnded(_ record: JobRecord, leftBehind: Bool, behind: [JobRecord]) {
         record.launch = nil
-        let behind: [JobRecord]
-        if runningUndo == record.id {
-            runningUndo = nil
-            behind = undoLine
-        } else if let position = undoLine.firstIndex(where: { $0 === record }) {
-            undoLine.remove(at: position)
-            behind = Array(undoLine[position...])
-        } else {
-            behind = []
-        }
+        if runningUndo == record.id { runningUndo = nil }
+        undoLine.removeAll { $0 === record }
         if leftBehind && !behind.isEmpty {
             undoLine.removeAll { candidate in behind.contains { $0 === candidate } }
             for waiting in behind where records[waiting.id] != nil {
@@ -246,6 +249,8 @@ extension OperationCenter {
     private func end(_ record: JobRecord, report: JobReport, resume: () -> Void) {
         // From here on cancel, pause and resume leave it alone, also from the notices below.
         record.isEnding = true
+        // Fixed before any callback: an undo asked for from one of them is not waiting behind this one.
+        let behind = record.kind == .undo ? undosBehind(record) : []
         if let latest = record.progressGate.latest, latest != record.progress {
             record.progress = latest
             notify()
@@ -265,7 +270,7 @@ extension OperationCenter {
         for move in moves { onMoved?(move.from, move.to) }
         onFoldersChanged?(JobReport.unique(report.folders))
         resume()
-        if record.kind == .undo { undoEnded(record, leftBehind: report.entry != nil || report.failed) }
+        if record.kind == .undo { undoEnded(record, leftBehind: report.entry != nil || report.failed, behind: behind) }
         if records.isEmpty {
             let waiters = idleWaiters
             idleWaiters = []

@@ -16,8 +16,10 @@ final class OperationCenterUndoTests: XCTestCase {
         try f.files.write("r", "r")
         _ = await f.center.rename(f.url("r"), to: "s")
         _ = await f.center.trash([f.url("s")], decider: ScriptedDecider())
-        let first = Task { await f.center.undo(decider: ScriptedDecider()) }
-        let second = Task { await f.center.undo(decider: ScriptedDecider()) }
+        // `Task.immediate` makes each call take its entry right here, in this order.
+        let first = Task.immediate { await f.center.undo(decider: ScriptedDecider()) }
+        let second = Task.immediate { await f.center.undo(decider: ScriptedDecider()) }
+        XCTAssertEqual(f.center.jobs.map(\.action), [.trash(1), .rename])
         let outcomes = await within("both undone") { [await first.value, await second.value] }
         XCTAssertEqual(outcomes?.map { $0?.failure }, [nil, nil])
         XCTAssertEqual(names(f), ["r"])
@@ -52,7 +54,8 @@ final class OperationCenterUndoTests: XCTestCase {
         for name in ["a", "b", "c"] { try f.files.write(name, name) }
         for name in ["a", "b", "c"] { _ = await f.center.rename(f.url(name), to: name + "2") }
         try f.files.write("in the way", "c")
-        let calls = (0..<3).map { _ in Task { await f.center.undo(decider: ScriptedDecider()) } }
+        let calls = (0..<3).map { _ in Task.immediate { await f.center.undo(decider: ScriptedDecider()) } }
+        XCTAssertEqual(f.center.jobs.map(\.id), [4, 5, 6], "called in this order")
         var outcomes: [OperationOutcome?] = []
         for call in calls { outcomes.append(await within("undo ended") { await call.value } ?? nil) }
         XCTAssertEqual(outcomes.map { $0?.failure?.reason }, [.taken, nil, nil])
@@ -75,8 +78,9 @@ final class OperationCenterUndoTests: XCTestCase {
         let request = TransferRequest(kind: .move, sources: [f.url("x")], folder: f.url("N"))
         let moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
         XCTAssertNil(moved.failure)
-        let first = Task { await f.center.undo(decider: ScriptedDecider()) }
-        let second = Task { await f.center.undo(decider: ScriptedDecider()) }
+        let first = Task.immediate { await f.center.undo(decider: ScriptedDecider()) }
+        let second = Task.immediate { await f.center.undo(decider: ScriptedDecider()) }
+        XCTAssertEqual(f.center.jobs.map(\.action), [.move(1), .newFolder])
         let outcomes = await within("both undone") { [await first.value, await second.value] }
         XCTAssertEqual(outcomes?.map { $0?.failure }, [nil, nil])
         XCTAssertEqual(names(f), ["x"])
@@ -109,8 +113,8 @@ final class OperationCenterUndoTests: XCTestCase {
         XCTAssertEqual(first??.failure?.reason, .taken)
         XCTAssertEqual(first??.undoGivenUp, false)
         // The second try, and an undo called right behind it: a given-up entry still holds back what waits.
-        let second = Task { await f.center.undo(decider: ScriptedDecider()) }
-        let behind = Task { await f.center.undo(decider: ScriptedDecider()) }
+        let second = Task.immediate { await f.center.undo(decider: ScriptedDecider()) }
+        let behind = Task.immediate { await f.center.undo(decider: ScriptedDecider()) }
         let tries = await within("second try") { [await second.value, await behind.value] }
         XCTAssertEqual(tries?.map { $0?.failure?.reason }, [.taken, nil])
         XCTAssertEqual(tries?.map { $0?.undoGivenUp }, [true, false])
@@ -156,5 +160,85 @@ final class OperationCenterUndoTests: XCTestCase {
         let outcome = await within("undone") { await f.center.undo(decider: ScriptedDecider()) }
         XCTAssertNil(try XCTUnwrap(outcome ?? nil).failure)
         XCTAssertEqual(names(f), ["a"])
+    }
+
+    // MARK: - Counting failures
+
+    /// Holds the undo that runs next until the test cancelled it, at `items` steps taken back.
+    private func cancelUndo(_ f: CenterFixture, atItems items: Int) async throws -> OperationOutcome? {
+        let hold = Hold(expectation(description: "undo at \(items) steps"))
+        let waited = Log<Bool>()
+        if items == 0 {
+            f.center.hooks.beforeRun = { _ in hold.wait() }
+        } else {
+            f.center.hooks.progressOffered = { _, progress in
+                guard progress.items == items, waited.items.isEmpty else { return }
+                waited.append(true)
+                hold.wait()
+            }
+        }
+        let undo = Task.immediate { await f.center.undo(decider: ScriptedDecider()) }
+        await fulfillment(of: [hold.reached], timeout: 30)
+        f.center.cancel(try XCTUnwrap(f.center.jobs.first).id)
+        hold.release()
+        let outcome = await within("cancelled undo ended") { await undo.value } ?? nil
+        f.center.hooks.beforeRun = nil
+        f.center.hooks.progressOffered = nil
+        XCTAssertEqual(outcome?.isCancelled, true)
+        return outcome
+    }
+
+    func testProgressBeforeACancelStartsTheCountAgain() async throws {
+        let f = try CenterFixture()
+        for name in ["a", "b"] { try f.files.write(name, name) }
+        try f.files.temp.folder("D")
+        let request = TransferRequest(kind: .move, sources: [f.url("a"), f.url("b")], folder: f.url("D"))
+        _ = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
+        try f.files.write("in the way", "a")
+        let first = await within("first failure") { await f.center.undo(decider: ScriptedDecider()) }
+        XCTAssertEqual(first??.failure?.reason, .taken)
+        try FileManager.default.removeItem(at: f.url("a"))
+        _ = try await cancelUndo(f, atItems: 1)
+        XCTAssertEqual(names(f), ["D", "b"], "one step was taken back")
+        try f.files.write("in the way", "a")
+        let again = await within("same failure") { await f.center.undo(decider: ScriptedDecider()) }
+        XCTAssertEqual(again??.failure?.reason, .taken)
+        XCTAssertEqual(again??.undoGivenUp, false)
+        XCTAssertEqual(f.center.undoAction, .move(2))
+    }
+
+    func testACancelWithoutProgressNeitherCountsNorResets() async throws {
+        let f = try CenterFixture()
+        try f.files.write("a", "a")
+        _ = await f.center.rename(f.url("a"), to: "a2")
+        try f.files.write("in the way", "a")
+        let first = await within("first failure") { await f.center.undo(decider: ScriptedDecider()) }
+        XCTAssertEqual(first??.failure?.reason, .taken)
+        _ = try await cancelUndo(f, atItems: 0)
+        XCTAssertEqual(f.center.undoAction, .rename)
+        let again = await within("same failure") { await f.center.undo(decider: ScriptedDecider()) }
+        XCTAssertEqual(again??.undoGivenUp, true)
+        XCTAssertNil(f.center.undoAction)
+    }
+
+    /// An undo called from a callback of an undo that ends is not waiting behind it: it runs afterwards.
+    func testAnUndoAskedForWhileOneEndsRunsAfterIt() async throws {
+        let f = try CenterFixture()
+        for name in ["a", "b"] { try f.files.write(name, name) }
+        for name in ["a", "b"] { _ = await f.center.rename(f.url(name), to: name + "2") }
+        try f.files.write("in the way", "b")
+        var fromCallback: Task<OperationOutcome?, Never>?
+        f.center.onFoldersChanged = { _ in
+            guard fromCallback == nil else { return }
+            try? FileManager.default.removeItem(at: f.url("b"))
+            fromCallback = Task.immediate { await f.center.undo(decider: ScriptedDecider()) }
+        }
+        let failing = await within("failing undo") { await f.center.undo(decider: ScriptedDecider()) }
+        XCTAssertEqual(failing??.failure?.reason, .taken)
+        let called = try XCTUnwrap(fromCallback)
+        let outcome = await within("undo from the callback") { await called.value }
+        XCTAssertEqual(outcome??.isCancelled, false)
+        XCTAssertNil(outcome??.failure)
+        XCTAssertEqual(names(f), ["a2", "b"], "it took the newest entry, the one that had failed")
     }
 }
