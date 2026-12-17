@@ -1,0 +1,254 @@
+import AppKit
+import FinderchenKit
+
+extension BrowserWindowController {
+    // MARK: - Navigation
+
+    /// The only way to change folders. The history takes its step when the folder is shown.
+    func go(to folder: URL, select: Set<String> = []) {
+        let target = folder.standardizedFileURL
+        guard !refusesBecauseEjecting(target) else { return }
+        closePathField()
+        if target.isSamePlace(as: model.folder), target.isSamePlace(as: model.requestedFolder), pending == nil {
+            // Already there and nothing is going on: only the selection changes.
+            model.filter = ""
+            list.showSelection(select)
+            return
+        }
+        begin(target, kind: .visit, select: select, scrollY: nil)
+    }
+
+    func begin(_ folder: URL, kind: Pending.Kind, select: Set<String>, scrollY: Double?) {
+        if kind != .step {
+            // A new destination of the user replaces Back and Forward presses that wait.
+            stepQueue.removeAll()
+            stepGeneration += 1
+            isStepping = false
+        }
+        closePathField()
+        list.statusBar.clearMessage()
+        var next = Pending(kind: kind, folder: folder, select: select, scrollY: scrollY, leaving: leavingEntry())
+        next.awaitsFirstChange = kind == .initial && folder.isSamePlace(as: model.folder)
+        pending = next
+        model.open(folder, sort: services.sorts.value.order(for: folder))
+        if kind != .initial, folder.isSamePlace(as: model.folder) {
+            // The rows of this folder are on screen already: nothing will be reported.
+            arrive()
+            applyPending()
+        }
+        refreshPathBar()
+        refreshNavigationControls()
+        onStateChange?(self)
+    }
+
+    /// The state of the folder that is left, for the history.
+    private func leavingEntry() -> NavigationHistory.Entry {
+        if let pending, !pending.arrived, pending.kind == .step {
+            return NavigationHistory.Entry(folder: pending.folder, selection: pending.select, scrollY: pending.scrollY ?? 0)
+        }
+        if model.folder.isSamePlace(as: history.current) {
+            return NavigationHistory.Entry(folder: history.current, selection: model.selection, scrollY: list.scrollY)
+        }
+        return NavigationHistory.Entry(folder: history.current, selection: [], scrollY: 0)
+    }
+
+    func modelChanged(_ change: FolderModel.Change) {
+        preview.selectionChanged()
+        let first = pending?.awaitsFirstChange == true
+        if first { pending?.awaitsFirstChange = false }
+        if change == .replaced || first {
+            arrive()
+            updateTitle()
+            refreshFreeSpace()
+            onStateChange?(self)
+        }
+        applyPending()
+        refreshPathBar()
+        refreshNavigationControls()
+    }
+
+    /// The rows shown now belong to another folder: update the history.
+    private func arrive() {
+        let shown = model.folder
+        if var current = pending, !current.arrived {
+            switch current.kind {
+            case .visit: history.visit(shown, leaving: current.leaving)
+            case .initial, .step: history.replaceCurrent(with: shown)
+            }
+            current.arrived = true
+            current.folder = shown
+            pending = current
+        } else {
+            // The folder vanished and the model moved up by itself.
+            history.replaceCurrent(with: shown)
+        }
+    }
+
+    /// Selection and scroll position, once the rows are there. A filter typed meanwhile wins.
+    private func applyPending() {
+        guard let current = pending, current.arrived, model.state != .loading else { return }
+        pending = nil
+        guard model.state == .loaded, model.filter.isEmpty else { return }
+        list.showSelection(current.select)
+        if let scrollY = current.scrollY { list.scrollY = scrollY }
+    }
+
+    enum Direction { case back, forward }
+
+    /// Presses are counted: each one goes one step, one after the other, every time from the
+    /// history as it is then.
+    func step(_ direction: Direction) {
+        stepQueue.append(direction)
+        if !isStepping { runNextStep() }
+    }
+
+    /// A visit that has not arrived yet counts as made when Back or Forward is pressed: Back then
+    /// returns to the folder that is shown, with its selection and scroll position, and the
+    /// folder that was loading is available through Forward.
+    private func commitPendingVisit() {
+        guard var current = pending, !current.arrived, current.kind == .visit else { return }
+        history.visit(current.folder.standardizedFileURL, leaving: current.leaving)
+        current.kind = .step
+        pending = current
+    }
+
+    private func runNextStep() {
+        guard let direction = stepQueue.first else {
+            isStepping = false
+            return
+        }
+        isStepping = true
+        commitPendingVisit()
+        let candidates = direction == .back ? history.backFolders : history.forwardFolders
+        guard !candidates.isEmpty else {
+            stepQueue.removeFirst()
+            runNextStep()
+            return
+        }
+        let generation = stepGeneration
+        let version = historyVersion
+        let current = history.current
+        let exists = services.folderExists
+        let timeout = services.checkTimeout
+        let checks = services.folderChecks
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            // Entries known to be gone are dropped; entries that could not be checked in time are
+            // passed but stay in the history. After a timeout the rest of that volume is skipped.
+            var keeping: [Bool] = []
+            var found = false
+            var slowVolumes: Set<String> = []
+            var slowFolders: [URL] = []
+            for candidate in candidates {
+                if candidate.isSamePlace(as: current) {
+                    keeping.append(false)
+                    continue
+                }
+                // Only the same /Volumes/X, or the folder that hung and what is below it, is skipped.
+                let volume = candidate.mountedVolume
+                if volume.map(slowVolumes.contains) == true || slowFolders.contains(where: { $0.contains(candidate) }) {
+                    keeping.append(true)
+                    continue
+                }
+                switch Self.check(candidate, exists, timeout, checks) {
+                case .exists: found = true
+                case .gone: keeping.append(false)
+                case .timedOut:
+                    if let volume { slowVolumes.insert(volume) } else { slowFolders.append(candidate) }
+                    keeping.append(true)
+                }
+                if found { break }
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, generation == self.stepGeneration else { return }
+                    if version != self.historyVersion {
+                        // The history changed while we looked: look again, never apply an old answer.
+                        self.runNextStep()
+                        return
+                    }
+                    self.stepQueue.removeFirst()
+                    if found { self.takeStep(direction, keeping: keeping) }
+                    self.runNextStep()
+                }
+            }
+        }
+    }
+
+    private func takeStep(_ direction: Direction, keeping: [Bool]) {
+        let ahead = direction == .back ? history.backFolders : history.forwardFolders
+        // The entries before the target were dropped or skipped; the target is the next one.
+        if ahead.indices.contains(keeping.count), refusesBecauseEjecting(ahead[keeping.count]) { return }
+        let leaving = leavingEntry()
+        let entry = direction == .back
+            ? history.back(leaving: leaving, keeping: keeping)
+            : history.forward(leaving: leaving, keeping: keeping)
+        guard let entry else { return }
+        begin(entry.folder, kind: .step, select: entry.selection, scrollY: entry.scrollY)
+    }
+
+    private enum Existence { case exists, gone, timedOut }
+
+    private final class Box: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored = Existence.timedOut
+        var value: Existence {
+            get { lock.lock(); defer { lock.unlock() }; return stored }
+            set { lock.lock(); stored = newValue; lock.unlock() }
+        }
+    }
+
+    /// Joins a check another window may be running already; only this caller's own timeout makes
+    /// the folder "slow".
+    private nonisolated static func check(
+        _ url: URL, _ exists: @escaping @Sendable (URL) -> Bool, _ timeout: TimeInterval, _ checks: Lookups<Bool>
+    ) -> Existence {
+        let box = Box()
+        let done = DispatchSemaphore(value: 0)
+        checks.request("folder:" + url.standardizedFileURL.path, timeout: timeout, work: { exists(url) }) { outcome in
+            if case let .value(found) = outcome { box.value = found ? .exists : .gone }
+            done.signal()
+        }
+        done.wait()
+        return box.value
+    }
+
+    // MARK: - Path text field
+
+    func submitPath(_ text: String) {
+        pathToken += 1
+        let token = pathToken
+        let relative = model.folder
+        let home = services.home
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let target = PathInput.resolve(text, relativeTo: relative, home: home)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.finishPath(target, token: token) }
+            }
+        }
+    }
+
+    private func finishPath(_ target: PathInput.Target, token: Int) {
+        // A late answer after Esc finds a closed field and a newer token.
+        guard token == pathToken, pathBar.isEditing else { return }
+        switch target {
+        case let .folder(url):
+            go(to: url)
+        case let .file(url):
+            go(to: url.deletingLastPathComponent(), select: [url.lastPathComponent])
+        case .notFound:
+            pathBar.showError()
+        }
+    }
+
+    private func closePathField() {
+        pathToken += 1
+        guard pathBar.isEditing else { return }
+        pathBar.endEditing()
+        window?.makeFirstResponder(list.table)
+    }
+
+    func pathEditingEnded() {
+        pathToken += 1
+        window?.makeFirstResponder(list.table)
+    }
+}
