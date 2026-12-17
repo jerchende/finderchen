@@ -42,4 +42,18 @@ final class SystemTrasherTests: XCTestCase {
         defer { _ = chflags(temp.url.path, 0) }
         XCTAssertEqual(SystemTrasher.failure(for: NSError(domain: "Other", code: 1), url: item).reason, .locked)
     }
+
+    func testPosixPermissionErrorOnLockedItemIsLocked() throws {
+        let temp = try TempFolder()
+        try temp.file("locked")
+        try temp.file("free")
+        let locked = temp.url.appendingPathComponent("locked")
+        let free = temp.url.appendingPathComponent("free")
+        let posix = NSError(domain: NSPOSIXErrorDomain, code: Int(EPERM))
+        let error = NSError(domain: NSCocoaErrorDomain, code: 1, userInfo: [NSUnderlyingErrorKey: posix])
+        XCTAssertEqual(chflags(locked.path, UInt32(UF_IMMUTABLE)), 0)
+        defer { _ = chflags(locked.path, 0) }
+        XCTAssertEqual(SystemTrasher.failure(for: error, url: locked).reason, .locked)
+        XCTAssertEqual(SystemTrasher.failure(for: error, url: free).reason, .noPermission)
+    }
 }

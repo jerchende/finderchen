@@ -165,7 +165,10 @@ final class FileStampTests: XCTestCase {
         var limits = rlimit()
         getrlimit(RLIMIT_NOFILE, &limits)
         let before = limits
-        limits.rlim_cur = 40 + 20  // fewer than the depth would need if folders stayed open
+        // Relative to what this process holds right now, so other tests' open files cannot matter. The margin is
+        // smaller than the depth, so keeping every folder open during the descent would run out of descriptors.
+        let open = (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? 0
+        limits.rlim_cur = rlim_t(open + 20)
         // Lowering the soft limit cannot be undone for other tests in a crash, so restore it directly.
         XCTAssertEqual(setrlimit(RLIMIT_NOFILE, &limits), 0)
         defer { var restore = before; setrlimit(RLIMIT_NOFILE, &restore) }

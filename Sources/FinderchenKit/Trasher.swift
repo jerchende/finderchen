@@ -31,7 +31,11 @@ public struct SystemTrasher: Trasher {
         }
         let reason: FileFailure.Reason
         if let posix = error.userInfo[NSUnderlyingErrorKey] as? NSError, posix.domain == NSPOSIXErrorDomain {
-            return FileFailure(url: url, errno: Int32(clamping: posix.code))
+            let code = Int32(clamping: posix.code)
+            if code == EPERM || code == EACCES, FileMover.isLockedOrInLockedFolder(url) {
+                return FileFailure(url: url, reason: .locked)
+            }
+            return FileFailure(url: url, errno: code)
         }
         switch error.code {
         case NSFileNoSuchFileError, NSFileReadNoSuchFileError: return FileFailure(url: url, reason: .gone)
