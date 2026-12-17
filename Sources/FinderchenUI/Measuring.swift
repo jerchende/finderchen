@@ -49,6 +49,14 @@ extension BrowserWindowController {
 /// "Drawn" means: the rows are laid out and displayed, and the transaction is committed to the
 /// render server (`CATransaction.flush()`). Not measured: the time the GPU and the display take
 /// after that, which no code in the process can see.
+///
+/// Conditions of the numbers:
+/// - Opens are measured with a warm file system cache: the folders were just created and are read
+///   several times. A folder not read since the Mac started takes longer.
+/// - Type and folder icons are cached; the real icons of folders and packages may arrive later
+///   (a placeholder is drawn first), so they are not in the time.
+/// - A filter time starts when the text arrives in the app (the call of the list), not at the key
+///   press: the system's event delivery before that is not included.
 @_spi(Measure)
 @MainActor
 public final class MeasuredBrowser {

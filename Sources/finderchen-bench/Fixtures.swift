@@ -45,8 +45,15 @@ enum Fixtures {
         JSONStore(file: support.appendingPathComponent("windows.json"), default: [SavedWindow]()).setAndFlush([
             SavedWindow(folder: folder(base, count: 700, second: false), frame: "100 100 960 600 0 0 1920 1080 ")
         ])
+        // Three invented favorites, so that the sidebar does its real work at the start.
+        var favorites: [URL] = []
+        for name in ["Beispiel A", "Beispiel B", "Beispiel C"] {
+            let folder = base.appendingPathComponent("favorites/\(name)", isDirectory: true)
+            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+            favorites.append(folder)
+        }
         JSONStore(file: support.appendingPathComponent("favorites.json"), default: Favorites(folders: [])).setAndFlush(
-            Favorites(folders: []))
+            Favorites(folders: favorites))
         JSONStore(file: support.appendingPathComponent("view.json"), default: ViewSettings()).setAndFlush(
             ViewSettings(showHidden: false, accessHintDismissed: true))
     }

@@ -14,6 +14,10 @@ final class AppRun {
 
     /// Process id of the running app, for the signal handlers; 0 when none runs.
     nonisolated(unsafe) static var current: pid_t = 0
+    /// Set while the app is being started: a signal in that gap cannot name the process yet, so
+    /// the handler only notes it in `signalled` and the start code deals with it.
+    nonisolated(unsafe) static var launching = false
+    nonisolated(unsafe) static var signalled: Int32 = 0
 
     private let process = Process()
     private var buffer = Data()
@@ -38,8 +42,19 @@ final class AppRun {
             DispatchQueue.main.async { self?.read(data) }
         }
         spawned = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-        do { try process.run() } catch { return nil }
+        Self.launching = true
+        do { try process.run() } catch {
+            Self.launching = false
+            return nil
+        }
         Self.current = process.processIdentifier
+        Self.launching = false
+        if Self.signalled != 0 {
+            // Ctrl-C or kill came while the process was starting: stop it and leave.
+            kill(Self.current, SIGTERM)
+            process.waitUntilExit()
+            _exit(128 + Self.signalled)
+        }
         let deadline = Date().addingTimeInterval(timeout)
         while marks["first-window-drawn"] == nil, Date() < deadline, process.isRunning {
             RunLoop.current.run(mode: .default, before: deadline)

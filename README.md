@@ -12,7 +12,7 @@ Nicht gedacht sind Tabs, Spalten- und Symbolansicht, Inhaltssuche, ein Suchindex
 
 ## Stand
 
-Stufe 1 ist fertig, finderchen kann bisher nur ansehen. Es verändert keine Dateien.
+Stufe 1 ist gebaut, die Messung und der Test von Hand stehen noch aus. finderchen kann bisher nur ansehen. Es verändert keine Dateien.
 
 Das geht jetzt:
 
@@ -35,7 +35,7 @@ Der ganze Entwurf steht in `docs/superpowers/specs/2026-12-16-finderchen-design.
 
 ## Bauen
 
-Nötig sind die Xcode Command Line Tools (`xcode-select --install`) und [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`; das Skript installiert es bei Bedarf selbst).
+Nötig sind das vollständige Xcode (die Command Line Tools allein reichen nicht, denn `xcodebuild` baut die App und liegt nur in Xcode; `xcode-select -p` muss auf `…/Xcode.app/Contents/Developer` zeigen, sonst `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`) und [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`; das Skript installiert es bei Bedarf selbst).
 
 ```
 scripts/build.sh
@@ -76,11 +76,14 @@ Diese Kürzel gelten in Stufe 1, so wie sie im Hauptmenü stehen:
 | ⇧⌘. | Versteckte Dateien zeigen oder verbergen |
 | Tippen | Ordner filtern; Rücktaste kürzt, Esc löscht den Filter |
 | Pos1, Ende | Erste und letzte Zeile |
+| ⌘A | Alles auswählen |
 | ⌘H, ⌥⌘H, ⌘Q | Ausblenden, Andere ausblenden, Beenden |
 
 ## Messwerte
 
-`scripts/measure.sh` prüft die Geschwindigkeitsziele mit dem Release-Build in einem echten Fenster. Es legt dafür Ordner mit erfundenen, leeren Dateien in einem eigenen Ordner unter `$TMPDIR` an und räumt sie danach weg. Die Einstellungen des Nutzers bleiben unberührt. Die Fenster erscheinen kurz auf dem Bildschirm, weil sich Bildzeiten ohne sichtbares Fenster nicht messen lassen. Bei gesperrtem oder schlafendem Bildschirm meldet das Skript das und gibt keine Zahlen aus.
+`scripts/measure.sh` prüft die Geschwindigkeitsziele mit dem Release-Build in einem echten Fenster. Es legt dafür Ordner mit erfundenen, leeren Dateien in einem eigenen Ordner unter `$TMPDIR` an und räumt sie danach weg. Die Einstellungen des Nutzers bleiben unberührt. Die Fenster erscheinen kurz auf dem Bildschirm, weil sich Bildzeiten ohne sichtbares Fenster nicht messen lassen. Bei gesperrtem oder schlafendem Bildschirm meldet das Skript das und gibt keine Zahlen aus, auch wenn der Bildschirm erst mitten in der Messung sperrt. Das Skript braucht eine gesetzte `TMPDIR`. Exitcode: 0 alle Ziele erreicht, 1 ein Median verfehlt sein Ziel, 2 Bildschirm nicht nutzbar, 3 Fehler (auch ein fehlgeschlagener Bau).
+
+Bedingungen: Alle Ordner liegen warm im Dateisystem-Cache (eben angelegt und mehrfach gelesen); ein Ordner, der seit dem Start des Macs nicht gelesen wurde, braucht länger. Typ- und Ordner-Symbole sind im Cache, die echten Symbole von Ordnern und Paketen können später nachkommen (erst ein Platzhalter) und sind in der Zeit nicht enthalten. Die Filterzeit beginnt, wenn der Text in der App ankommt, nicht beim Tastendruck. Der App-Start misst den direkten Aufruf des Programms, ohne LaunchServices, mit drei erfundenen Favoriten in der Seitenleiste.
 
 Gemessen heißt: Zeilen angeordnet, dargestellt und an den Render-Server übergeben. Was GPU und Bildschirm danach brauchen, ist nicht enthalten.
 

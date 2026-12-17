@@ -26,6 +26,22 @@ struct Row {
 
     var missed: Bool {
         guard let target else { return false }
-        return !(series.median <= target)
+        // Targets read "under": a median exactly at the target misses it. No values never pass.
+        return !(series.median < target)
+    }
+}
+
+/// Exit codes of the tool, kept apart so that an error is never taken for a missed target.
+enum ExitCode {
+    static let allMet: Int32 = 0
+    static let missedTarget: Int32 = 1
+    static let screenUnusable: Int32 = 2
+    static let failure: Int32 = 3
+
+    /// A row with a target but without any value is an error (3), not a missed target.
+    static func of(rows: [Row], screenWasUnusable: Bool) -> Int32 {
+        if screenWasUnusable { return screenUnusable }
+        if rows.contains(where: { $0.target != nil && $0.series.values.isEmpty }) { return failure }
+        return rows.contains(where: \.missed) ? missedTarget : allMet
     }
 }

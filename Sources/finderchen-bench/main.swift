@@ -38,6 +38,15 @@ func screenProblem() -> String? {
     return nil
 }
 
+/// Called between the individual measurements: a screen that locks or sleeps in the middle of a
+/// run makes everything measured so far meaningless, so no numbers are reported then.
+func ensureScreen() {
+    if let problem = screenProblem() {
+        say("Keine Messung: \(problem) Der Bildschirm war während der Messung nicht nutzbar, die Zahlen sind nicht gültig.")
+        exit(ExitCode.screenUnusable)
+    }
+}
+
 func format(_ value: Double) -> String {
     String(format: "%.1f", value).replacingOccurrences(of: ".", with: ",")
 }
@@ -63,10 +72,12 @@ if let problem = screenProblem() {
 
 // Ctrl-C or kill: the app we started must not stay behind.
 signal(SIGINT) { _ in
+    if AppRun.launching { AppRun.signalled = SIGINT; return }
     if AppRun.current > 0 { kill(AppRun.current, SIGTERM) }
     _exit(130)
 }
 signal(SIGTERM) { _ in
+    if AppRun.launching { AppRun.signalled = SIGTERM; return }
     if AppRun.current > 0 { kill(AppRun.current, SIGTERM) }
     _exit(143)
 }
@@ -74,9 +85,9 @@ signal(SIGTERM) { _ in
 let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
 application.finishLaunching()
-// A window that is not in front must not be slowed down by App Nap.
+// A window that is not in front must not be slowed down by App Nap, and the display stays awake.
 let activity = ProcessInfo.processInfo.beginActivity(
-    options: [.userInitiated, .latencyCritical], reason: "finderchen speed measurement")
+    options: [.userInitiated, .latencyCritical, .idleDisplaySleepDisabled], reason: "finderchen speed measurement")
 _ = activity
 
 @MainActor
@@ -97,6 +108,7 @@ func measureWindow() -> [Row] {
         let second = Fixtures.folder(base, count: count, second: true)
         var series = Series()
         for index in 0..<(3 + runs) {
+            ensureScreen()
             browser.settle(0.1)
             // Alternating between two folders of the same size: every open shows new rows.
             guard let time = browser.open(index % 2 == 0 ? first : second) else { fail("Ordner öffnet nicht") }
@@ -111,6 +123,7 @@ func measureWindow() -> [Row] {
         let characters = ["7", "3", "9", "1"]
         var series = Series()
         for index in 0..<(3 + runs) {
+            ensureScreen()
             browser.settle(0.05)
             let time = browser.type(characters[index % characters.count])
             if index >= 3 { series.add(time) }
@@ -129,6 +142,7 @@ func measureWindow() -> [Row] {
             browser.scrollToTop()
             browser.settle(0.05)
             for _ in 0..<100 {
+                ensureScreen()
                 let time = browser.pageDown()
                 if index >= 1 { series.add(time) }
             }
@@ -161,6 +175,7 @@ func measureApp() -> [Row] {
     var beforeMain = Series()
     // The first start is a warm-up for the system's caches and is dropped below.
     for _ in 0..<(1 + startRuns) {
+        ensureScreen()
         guard let run = AppRun(app: appURL, supportDirectory: support), let result = run.result else {
             fail("Die App startet nicht oder meldet kein gezeichnetes Fenster.")
         }
@@ -173,6 +188,7 @@ func measureApp() -> [Row] {
 
     // Idle: after the start settles, the CPU time the process uses over ten seconds.
     var idle = Series()
+    ensureScreen()
     if let run = AppRun(app: appURL, supportDirectory: support) {
         let settled = Date().addingTimeInterval(3)
         while Date() < settled { RunLoop.current.run(mode: .default, before: settled) }
@@ -182,6 +198,7 @@ func measureApp() -> [Row] {
         if let before, let after = run.cpuSeconds { idle.add(after - before) }
         run.stop()
     }
+    if idle.values.isEmpty { fail("Leerlauf: kein CPU-Wert (App startet nicht oder Prozess nicht lesbar).") }
     return [
         Row(name: "App-Start bis Fenster mit Liste", target: 500, targetText: "< 500 ms", unit: "ms", series: start, runs: startRuns),
         Row(name: "  davon bis main (vor dem Code der App)", target: nil, targetText: "Information", unit: "ms", series: beforeMain, runs: startRuns),
@@ -191,10 +208,7 @@ func measureApp() -> [Row] {
 
 let rows = MainActor.assumeIsolated { measureWindow() + measureApp() }
 
-if let problem = screenProblem() {
-    say("Keine Messung: \(problem) Die Zahlen sind nicht gültig.")
-    exit(2)
-}
+ensureScreen()
 
 func pad(_ text: String, _ width: Int, right: Bool = false) -> String {
     let fill = String(repeating: " ", count: max(width - text.count, 0))
@@ -204,7 +218,6 @@ func pad(_ text: String, _ width: Int, right: Bool = false) -> String {
 say("")
 if lockWasIgnored { say("UNGÜLTIG: Messung ohne Prüfung des Bildschirms (nur ein Test des Werkzeugs).") }
 say(pad("Vorgang", 46) + pad("Ziel", 14) + pad("Median", 12, right: true) + pad("Maximum", 12, right: true) + pad("Läufe", 10, right: true))
-var missed = false
 for row in rows {
     let digits = row.unit == "s" ? 2 : 1
     func value(_ number: Double) -> String {
@@ -214,9 +227,11 @@ for row in rows {
     say(pad(row.name, 46) + pad(row.targetText, 14) + pad(value(row.series.median), 12, right: true)
         + pad(value(row.series.maximum), 12, right: true) + pad(runsText, 10, right: true)
         + (row.missed ? "  VERFEHLT" : ""))
-    if row.missed { missed = true }
 }
 say("")
+say("Bedingungen: Alle Ordner liegen warm im Dateisystem-Cache (eben angelegt und mehrfach gelesen); ein Ordner, der seit dem Start des Macs nicht gelesen wurde, braucht länger.")
+say("Typ- und Ordner-Symbole sind im Cache; echte Symbole von Ordnern und Paketen können später nachkommen. Die Filterzeit beginnt, wenn der Text in der App ankommt, nicht beim Tastendruck.")
+say("Der App-Start misst den direkten Aufruf des Programms, ohne LaunchServices, mit drei erfundenen Favoriten in der Seitenleiste.")
 say("Gezeichnet heißt: Zeilen angeordnet, dargestellt und die Transaktion abgeschickt. Nicht enthalten: GPU und Bildschirm.")
 say("Beim Scrollen gilt das Ziel dem mittleren Bild; das längste Bild steht unter Maximum, ohne Grenze.")
-exit(lockWasIgnored ? 2 : (missed ? 1 : 0))
+exit(ExitCode.of(rows: rows, screenWasUnusable: lockWasIgnored))
