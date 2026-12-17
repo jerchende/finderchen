@@ -310,6 +310,6 @@ final class JobRecord {
     var job: OperationCenter.Job {
         OperationCenter.Job(
             id: id, action: action, folder: folder, state: state, progress: progress, isCancelled: isCancelled,
-            places: places)
+            places: places, isQueued: isQueued)
     }
 }

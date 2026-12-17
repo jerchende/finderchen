@@ -24,6 +24,8 @@ public final class OperationCenter {
         public var isCancelled: Bool
         /// Every place it reads or writes: sources and target, the items of a trash, the places of an undo's entry.
         public var places: [URL] = []
+        /// Runs, or waits, in the one queue of work that spans volumes; the others run on a volume's lane.
+        public var isQueued = false
     }
 
     /// Where a job's work runs.

@@ -374,8 +374,8 @@ extension Strings {
     /// "Kopieren: Wartet".
     static func jobState(_ what: JobWhat, _ state: String) -> String { "\(jobNoun(what)): \(state)" }
 
-    /// "+ 2 wartend": the jobs behind the one shown.
-    static func jobsWaiting(_ count: Int) -> String { "+ \(count) wartend" }
+    /// "+ 2 weitere": the jobs behind the one shown, running, paused or waiting.
+    static func moreJobs(_ count: Int) -> String { "+ \(count) weitere" }
 
     /// For VoiceOver: "Kopiere 3 von 12, 25 Prozent".
     static func jobAccessibility(_ text: String, percent: Int?) -> String {

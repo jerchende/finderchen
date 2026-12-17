@@ -124,56 +124,79 @@ final class StatusBar: NSView {
         label.stringValue.isEmpty ? 0 : ceil(label.attributedStringValue.size().width) + 4
     }
 
+    /// Widths that fit into `room`: first each gives way down to its `soft` width, in proportion to what it can give;
+    /// when that is not enough, all of them down to nothing.
+    static func shrink(_ wanted: [(width: CGFloat, soft: CGFloat)], into room: CGFloat) -> [CGFloat] {
+        let total = wanted.reduce(0) { $0 + $1.width }
+        guard total > room else { return wanted.map(\.width) }
+        let softs = wanted.map { min($0.soft, $0.width) }
+        let softTotal = softs.reduce(0, +)
+        if softTotal <= room {
+            let giving = total - softTotal
+            let share = giving > 0 ? (room - softTotal) / giving : 0
+            return zip(wanted, softs).map { item, soft in (soft + (item.width - soft) * share).rounded(.down) }
+        }
+        let share = softTotal > 0 ? max(room, 0) / softTotal : 0
+        return softs.map { ($0 * share).rounded(.down) }
+    }
+
     override func layout() {
         super.layout()
         separator.frame = NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1)
         let margin: CGFloat = 12
         let gap: CGFloat = 12
-        var x = margin
-        if !chip.isHidden {
-            let size = chip.fittingSize
-            chip.frame = NSRect(x: x, y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height)
-            x = chip.frame.maxX + gap
-        }
         let right = bounds.width - margin
         let left = messageText == nil ? countLabel : messageLabel
         let leftWanted = Self.width(of: left)
-        let jobFixed = jobView.isHidden ? 0 : jobView.fixedWidth
+        let chipShown = !chip.isHidden
+        let chipWanted = chipShown ? chip.fittingSize.width : 0
+        let chipFixed = chipShown ? ChipView.fixedWidth + gap : 0
+        let jobFixed = jobView.isHidden ? 0 : jobView.fixedWidth + gap
         let jobText = jobView.isHidden ? 0 : jobView.textWidth
-        let jobGap: CGFloat = jobView.isHidden ? 0 : gap
         let freeWanted = freeBytes == nil || messageText != nil ? 0 : Self.width(of: freeLabel) + gap
-        // The free space goes first.
-        let room = right - x
-        let freeSpaceCrowded = freeWanted > 0 && leftWanted + freeWanted + jobGap + jobFixed + jobText > room
-        let freeWidth = freeWanted > 0 && !freeSpaceCrowded ? freeWanted : 0
-        freeLabel.isHidden = freeWanted == 0 || freeSpaceCrowded
-        // Then the counts; a message shares the room with the job's text.
-        let flexible = max(room - freeWidth - jobGap - jobFixed, 0)
-        var jobTextWidth = min(jobText, flexible)
-        var leftWidth = max(flexible - jobTextWidth, 0)
-        if messageText != nil, leftWidth < leftWanted, jobText > 0 {
-            let half = (flexible / 2).rounded(.down)
-            leftWidth = min(leftWanted, max(half, flexible - jobText))
-            jobTextWidth = min(jobText, flexible - leftWidth)
+        // Never given away: the margins, the chip's clear button and the job's buttons.
+        let room = max(right - margin - chipFixed - jobFixed, 0)
+        let chipText = max(chipWanted - ChipView.fixedWidth, 0)
+        // The free space goes first, then the counts; a message, the filter and the job's text share what is left,
+        // each down to a small width, then down to nothing.
+        let freeShown = freeWanted > 0 && chipText + leftWanted + freeWanted + jobText <= room
+        freeLabel.isHidden = !freeShown
+        let soft: CGFloat = 40
+        let available = room - (freeShown ? freeWanted : 0)
+        let widths: [CGFloat]
+        if messageText == nil {
+            let counts = min(leftWanted, max(available - chipText - jobText, 0))
+            let rest = Self.shrink([(chipText, soft), (jobText, soft)], into: available - counts)
+            widths = [rest[0], counts, rest[1]]
+        } else {
+            widths = Self.shrink([(chipText, soft), (leftWanted, soft), (jobText, soft)], into: available)
         }
-        leftWidth = min(leftWidth, leftWanted)
         let height: CGFloat = 16
         let y = ((bounds.height - height) / 2).rounded()
-        left.frame = NSRect(x: x, y: y, width: leftWidth, height: height)
-        (left === countLabel ? messageLabel : countLabel).frame = left.frame
-        if !jobView.isHidden {
-            let width = jobFixed + jobTextWidth
-            jobView.frame = NSRect(x: max(right - width, x + leftWidth + jobGap), y: 0, width: width, height: bounds.height)
+        var x = margin
+        if chipShown {
+            let width = ChipView.fixedWidth + widths[0]
+            chip.frame = NSRect(x: x, y: ((bounds.height - 20) / 2).rounded(), width: width, height: 20)
+            x = chip.frame.maxX + gap
         }
-        if freeWidth > 0 {
-            let width = freeWidth - gap
-            let end = jobView.isHidden ? right : jobView.frame.minX - gap
+        left.frame = NSRect(x: x, y: y, width: widths[1], height: height)
+        (left === countLabel ? messageLabel : countLabel).frame = left.frame
+        var end = right
+        if !jobView.isHidden {
+            let width = jobView.fixedWidth + widths[2]
+            jobView.frame = NSRect(x: right - width, y: 0, width: width, height: bounds.height)
+            end = jobView.frame.minX - gap
+        }
+        if freeShown {
+            let width = freeWanted - gap
             freeLabel.frame = NSRect(x: end - width, y: y, width: width, height: height)
         }
     }
 
     /// Frames of the parts, for tests.
     struct Frames {
+        var chip: NSRect?
+        var chipButton: NSRect?
         var left: NSRect
         var jobView: NSRect
         var jobText: NSRect
@@ -184,6 +207,8 @@ final class StatusBar: NSView {
     var frames: Frames {
         let left = messageText == nil ? countLabel : messageLabel
         return Frames(
+            chip: chip.isHidden ? nil : chip.frame,
+            chipButton: chip.isHidden ? nil : chip.convert(chip.clearButtonFrame, to: self),
             left: left.frame, jobView: jobView.frame, jobText: jobView.textFrame(in: self),
             buttons: jobView.buttonFrames(in: self), freeSpaceHidden: freeLabel.isHidden)
     }
@@ -205,7 +230,7 @@ private final class ChipView: NSView {
         layer?.cornerRadius = 6
         label.font = .systemFont(ofSize: 12)
         label.textColor = .white
-        label.lineBreakMode = .byTruncatingTail
+        label.lineBreakMode = .byTruncatingMiddle
         button.title = Strings.clearGlyph
         button.font = .systemFont(ofSize: 11)
         button.isBordered = false
@@ -221,9 +246,14 @@ private final class ChipView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    /// The inset before the text and the clear button: never given away.
+    static let fixedWidth: CGFloat = 9 + 22
+
     override var fittingSize: NSSize {
-        NSSize(width: 9 + min(ceil(label.attributedStringValue.size().width) + 4, 260) + 22, height: 20)
+        NSSize(width: Self.fixedWidth + min(ceil(label.attributedStringValue.size().width) + 4, 260), height: 20)
     }
+
+    var clearButtonFrame: NSRect { button.frame }
 
     override func updateLayer() {
         layer?.backgroundColor = NSColor.controlAccentColor.cgColor

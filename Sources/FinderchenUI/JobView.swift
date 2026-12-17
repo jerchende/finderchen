@@ -116,9 +116,10 @@ struct JobItem: Equatable {
         return job.state == .asking && !job.isCancelled
     }
 
-    var isRunning: Bool {
+    /// The job that runs in the queue of work that spans volumes: it leads in the status bar.
+    var runsInQueue: Bool {
         guard case let .job(job, _) = content else { return false }
-        return job.state == .running && !job.isCancelled
+        return job.isQueued && job.state == .running && !job.isCancelled
     }
 
     /// What VoiceOver reads: the job and how far it is.
@@ -130,8 +131,8 @@ struct JobItem: Equatable {
 // MARK: - The board
 
 /// Works out once for all windows which jobs and receptions the status bars show: each one after it has been there
-/// for half a second (one single shot each, no repeating timer), the leading one first: the running job, else the
-/// oldest that is shown. Main thread only.
+/// for half a second (one single shot each, no repeating timer), the leading one first: the job that runs in the
+/// queue, else the oldest that is shown. Main thread only.
 @MainActor
 final class JobBoard {
     static let delay: TimeInterval = 0.5
@@ -184,7 +185,7 @@ final class JobBoard {
             }
         }
         var shown = present.filter { due.contains($0.key) }.sorted { (seen[$0.key] ?? 0) < (seen[$1.key] ?? 0) }
-        if let leading = shown.firstIndex(where: \.isRunning), leading > 0 {
+        if let leading = shown.firstIndex(where: \.runsInQueue), leading > 0 {
             shown.insert(shown.remove(at: leading), at: 0)
         }
         guard shown != items else { return }
@@ -371,14 +372,37 @@ final class JobRow: NSView {
     }
 }
 
-/// The jobs behind the leading one, in the list that "+ 2 wartend" opens. Rows keep their job: a row never acts on
-/// another one, whatever the order becomes.
+/// The jobs behind the leading one, in the list that "+ 2 weitere" opens. Rows keep their job: a row never acts on
+/// another one, whatever the order becomes. The rows scroll; the list is at most `maximumRows` high and tells its new
+/// size while it is open.
 final class JobListView: NSView {
     static let width: CGFloat = 340
     static let rowHeight: CGFloat = 26
+    static let maximumRows = 10
+    static let inset: CGFloat = 6
 
     var perform: ((JobCommand, JobItem.Key) -> Void)?
+    /// After a change of the size; the popover follows.
+    var onSizeChange: ((NSSize) -> Void)?
     private(set) var rows: [JobRow] = []
+    let scrollView = NSScrollView()
+    private let content = FlippedView()
+
+    private final class FlippedView: NSView {
+        override var isFlipped: Bool { true }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.drawsBackground = false
+        scrollView.documentView = content
+        addSubview(scrollView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
 
     func update(_ items: [JobItem]) {
         var kept: [JobRow] = []
@@ -386,7 +410,7 @@ final class JobListView: NSView {
             let row = rows.first { $0.item?.key == item.key } ?? {
                 let made = JobRow(frame: .zero)
                 made.perform = { [weak self] in self?.perform?($0, $1) }
-                addSubview(made)
+                content.addSubview(made)
                 return made
             }()
             row.show(item)
@@ -395,7 +419,17 @@ final class JobListView: NSView {
         }
         for row in rows where !kept.contains(where: { $0 === row }) { row.removeFromSuperview() }
         rows = kept
-        setFrameSize(NSSize(width: Self.width, height: CGFloat(max(rows.count, 1)) * Self.rowHeight + 12))
+        let contentHeight = CGFloat(max(rows.count, 1)) * Self.rowHeight
+        content.frame = NSRect(x: 0, y: 0, width: Self.width - 2 * Self.inset, height: contentHeight)
+        for (index, row) in rows.enumerated() {
+            row.frame = NSRect(x: 4, y: CGFloat(index) * Self.rowHeight, width: content.frame.width - 8, height: Self.rowHeight)
+        }
+        let visible = CGFloat(min(max(rows.count, 1), Self.maximumRows)) * Self.rowHeight
+        let size = NSSize(width: Self.width, height: visible + 2 * Self.inset)
+        if frame.size != size {
+            setFrameSize(size)
+            onSizeChange?(size)
+        }
         needsLayout = true
     }
 
@@ -403,18 +437,17 @@ final class JobListView: NSView {
 
     func row(_ key: JobItem.Key) -> JobRow? { rows.first { $0.item?.key == key } }
 
-    override var isFlipped: Bool { true }
+    /// The height of all rows, also those scrolled out of view.
+    var contentHeight: CGFloat { content.frame.height }
 
     override func layout() {
         super.layout()
-        for (index, row) in rows.enumerated() {
-            row.frame = NSRect(x: 10, y: 6 + CGFloat(index) * Self.rowHeight, width: bounds.width - 20, height: Self.rowHeight)
-        }
+        scrollView.frame = bounds.insetBy(dx: Self.inset, dy: Self.inset)
     }
 }
 
 /// The jobs at the right of the status bar of every window: the leading one with its bar, pause and ✕, and
-/// "+ 2 wartend", which lists the others. VoiceOver can read job and percent at any time; changes are not announced.
+/// "+ 2 weitere", which lists the others. VoiceOver can read job and percent at any time; changes are not announced.
 final class JobView: NSView {
     var perform: ((JobCommand, JobItem.Key) -> Void)? {
         didSet {
@@ -480,7 +513,7 @@ final class JobView: NSView {
         row.show(leading)
         setAccessibilityLabel(leading.accessibilityText)
         let others = Array(items.dropFirst())
-        let title = others.isEmpty ? nil : Strings.jobsWaiting(others.count)
+        let title = others.isEmpty ? nil : Strings.moreJobs(others.count)
         if moreButton.title != title ?? "" || moreButton.isHidden != (title == nil) {
             moreButton.isHidden = title == nil
             moreButton.attributedTitle = NSAttributedString(string: title ?? "", attributes: [
@@ -543,6 +576,7 @@ final class JobView: NSView {
         popover.contentViewController = controller
         popover.contentSize = list.frame.size
         self.popover = popover
+        list.onSizeChange = { [weak popover] size in popover?.contentSize = size }
         NotificationCenter.default.addObserver(
             self, selector: #selector(popoverClosed(_:)), name: NSPopover.didCloseNotification, object: popover)
         popover.show(relativeTo: moreButton.bounds, of: moreButton, preferredEdge: .maxY)

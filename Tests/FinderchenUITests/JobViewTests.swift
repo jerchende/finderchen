@@ -9,12 +9,12 @@ final class JobViewTests: XCTestCase {
     private func job(
         _ id: Int, _ action: UndoEntry.Action = .copy(12), _ state: OperationCenter.State = .running,
         items: Int = 3, total totalItems: Int = 12, bytes: Int64 = 1_200_000_000, totalBytes: Int64 = 4_500_000_000,
-        cancelled: Bool = false
+        cancelled: Bool = false, queued: Bool = false
     ) -> OperationCenter.Job {
         OperationCenter.Job(
             id: id, action: action, folder: URL(fileURLWithPath: "/ziel"), state: state,
             progress: TransferProgress(items: items, totalItems: totalItems, bytes: bytes, totalBytes: totalBytes),
-            isCancelled: cancelled)
+            isCancelled: cancelled, isQueued: queued)
     }
 
     // MARK: - Texts
@@ -129,7 +129,7 @@ final class JobViewTests: XCTestCase {
         var done: [(JobCommand, JobItem.Key)] = []
         view.perform = { done.append(($0, $1)) }
         view.update([job(1), job(2, state: .waiting), job(3, .move(1), state: .waiting)])
-        XCTAssertEqual(view.waitingText, "+ 2 wartend")
+        XCTAssertEqual(view.waitingText, "+ 2 weitere")
         view.press(.more) {}
         XCTAssertEqual(presented, 1)
         XCTAssertTrue(view.isListOpen)
@@ -143,7 +143,7 @@ final class JobViewTests: XCTestCase {
         XCTAssertEqual(done.last?.0, .pause)
         XCTAssertEqual(done.last?.1, .job(2))
         view.update([job(1), job(2, state: .waiting)])
-        XCTAssertEqual(view.waitingText, "+ 1 wartend")
+        XCTAssertEqual(view.waitingText, "+ 1 weitere")
         XCTAssertEqual(view.list.texts, ["Kopieren: Wartet"])
         view.update([job(1)])
         XCTAssertNil(view.waitingText)
@@ -207,6 +207,43 @@ final class JobViewTests: XCTestCase {
         XCTAssertNotNil(bar.messageText)
     }
 
+    func testAtTheSmallestWidthWithALongFilterAMessageAndTwoJobsEveryButtonIsInReach() throws {
+        let width: CGFloat = 320  // the smallest width of the list
+        let bar = StatusBar(frame: NSRect(x: 0, y: 0, width: width, height: StatusBar.height))
+        bar.update(filter: "Urlaubsfotos Sommer am Meer mit allen Kindern", shown: 3, total: 20, selected: 0)
+        bar.freeBytes = 4_321_000
+        bar.messageDuration = 60
+        bar.showMessage("„Ein ziemlich langer Name.txt“ in den Papierkorb gelegt. ⌘Z holt es zurück.")
+        bar.jobView.update([job(1), job(2, state: .waiting)])
+        for current in [width, 400, 600, 900] {
+            bar.frame.size.width = current
+            bar.layoutSubtreeIfNeeded()
+            let f = bar.frames
+            let chip = try XCTUnwrap(f.chip)
+            let clear = try XCTUnwrap(f.chipButton)
+            var buttons = f.buttons
+            buttons.append(clear)
+            XCTAssertEqual(f.buttons.count, 3, "pause, ✕ and the others")
+            for button in buttons {
+                XCTAssertGreaterThanOrEqual(button.minX, 0, "\(current)")
+                XCTAssertLessThanOrEqual(button.maxX, current, "\(current)")
+                XCTAssertGreaterThanOrEqual(button.width, 18, "\(current): buttons keep their size")
+            }
+            XCTAssertLessThanOrEqual(chip.maxX, f.left.minX + 0.5, "\(current)")
+            XCTAssertLessThanOrEqual(f.left.maxX, f.jobView.minX + 0.5, "\(current)")
+            for (index, a) in buttons.enumerated() {
+                for b in buttons[(index + 1)...] { XCTAssertFalse(a.intersects(b), "\(current): \(a) \(b)") }
+            }
+        }
+        bar.frame.size.width = width
+        bar.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(bar.frames.chip?.width ?? 0, 31, "the chip keeps a little of its text")
+        bar.clearMessage()
+        bar.frame.size.width = 900
+        bar.layoutSubtreeIfNeeded()
+        XCTAssertEqual(bar.frames.jobText.width, bar.jobView.textWidth, accuracy: 1, "the counts give way before the job")
+    }
+
     // MARK: - The board
 
     private final class Clock {
@@ -259,19 +296,51 @@ final class JobViewTests: XCTestCase {
         XCTAssertTrue(clock.pending.isEmpty)
     }
 
-    func testTheRunningJobLeadsElseTheOldestShown() {
+    func testTheJobThatRunsInTheQueueLeadsElseTheOldestShown() {
         var jobs: [OperationCenter.Job] = []
         let clock = Clock()
-        let board = JobBoard(jobs: { jobs }, receptions: { [] }, kind: { $0 == 3 ? .undo : nil })
+        let board = JobBoard(jobs: { jobs }, receptions: { [] }, kind: { $0 == 4 ? .undo : nil })
         board.schedule = { clock.pending.append(($0, $1)) }
-        jobs = [job(1, state: .waiting), job(2, state: .paused), job(3, .copy(2), state: .running)]
+        jobs = [
+            job(1, state: .waiting), job(2, .move(1)), job(3, state: .paused),
+            job(4, .copy(2), .running, queued: true),
+        ]
         board.refresh()
         clock.fire()
-        XCTAssertEqual(board.items.map(\.key), [.job(3), .job(1), .job(2)])
+        XCTAssertEqual(board.items.map(\.key), [.job(4), .job(1), .job(2), .job(3)], "not the move on its lane")
         XCTAssertEqual(board.items.first?.text, "Nehme zurück 3 von 12 · 1,2 von 4,5 GB")
-        jobs = [job(1, state: .waiting), job(2, state: .paused)]
+        jobs = [job(1, state: .waiting), job(2, .move(1)), job(3, state: .paused)]
         board.refresh()
-        XCTAssertEqual(board.items.map(\.key), [.job(1), .job(2)])
+        XCTAssertEqual(board.items.map(\.key), [.job(1), .job(2), .job(3)], "nothing in the queue: the oldest")
+        jobs = [job(1, .copy(12), .waiting, queued: true), job(2, .move(1)), job(3, state: .paused)]
+        board.refresh()
+        XCTAssertEqual(board.items.map(\.key), [.job(1), .job(2), .job(3)], "only one that runs leads")
+        let view = JobView(frame: NSRect(x: 0, y: 0, width: 500, height: 30))
+        view.update(board.items)
+        XCTAssertEqual(view.waitingText, "+ 2 weitere", "running and paused ones are counted too")
+    }
+
+    func testTheListOfTheOthersScrollsAndFollowsWhileOpen() throws {
+        let view = JobView(frame: NSRect(x: 0, y: 0, width: 500, height: 30))
+        var sizes: [NSSize] = []
+        view.presentList = { list, _ in list.onSizeChange = { sizes.append($0) } }
+        view.closeList = {}
+        view.update([job(0)] + (1...3).map { job($0, state: .waiting) })
+        view.press(.more) {}
+        let small = view.list.frame.size
+        XCTAssertEqual(small.height, 3 * JobListView.rowHeight + 2 * JobListView.inset)
+        view.update([job(0)] + (1...40).map { job($0, state: .waiting) })
+        XCTAssertEqual(view.list.texts.count, 40)
+        let large = view.list.frame.size
+        XCTAssertEqual(large.height, CGFloat(JobListView.maximumRows) * JobListView.rowHeight + 2 * JobListView.inset)
+        XCTAssertEqual(sizes, [large], "the popover follows while open")
+        XCTAssertEqual(view.list.contentHeight, 40 * JobListView.rowHeight, "every row can be scrolled to")
+        XCTAssertTrue(view.list.scrollView.hasVerticalScroller)
+        let last = try XCTUnwrap(view.list.row(.job(40)))
+        XCTAssertGreaterThan(last.frame.maxY, large.height, "beyond the visible part")
+        XCTAssertTrue(last.isDescendant(of: view.list.scrollView))
+        view.update([job(0)] + (1...2).map { job($0, state: .waiting) })
+        XCTAssertEqual(sizes.last?.height, 2 * JobListView.rowHeight + 2 * JobListView.inset)
     }
 
     // MARK: - In the windows
@@ -294,7 +363,7 @@ final class JobViewTests: XCTestCase {
         XCTAssertEqual(services.recorded.open[0].broughtToFront, 1)
         view.press(.cancel) {}
         XCTAssertFalse(view.isCancelEnabled)
-        waitUntil { services.operations.jobs.isEmpty }
+        waitUntil { services.isSettled }
         waitUntil { view.text == nil }
         XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("x.txt")).count, 1, "nothing was copied")
     }
