@@ -39,6 +39,23 @@ final class WindowManagerTests: XCTestCase {
         manager.controllers[1].waitForRows(of: scratch.url)
     }
 
+    func testRestoredWindowWithMissingFolderUsesTheSortOrderOfTheNearestFolder() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        try scratch.file("a/small.txt", size: 10)
+        try scratch.file("a/large.txt", size: 9000)
+        let services = try testServices(scratch)
+        let bySize = SortOrder(key: .size, ascending: false)
+        services.sorts.value.set(bySize, for: a)
+        services.windows.value = [SavedWindow(folder: a.appendingPathComponent("gone", isDirectory: true), frame: "")]
+        let manager = WindowManager(services: services, showsWindows: false)
+        manager.restore()
+        let window = manager.controllers[0]
+        waitUntil { window.model.folder.isSamePlace(as: a) && window.model.state == .loaded }
+        XCTAssertEqual(window.model.sort, bySize)
+        XCTAssertEqual(window.model.rows.map(\.name), ["large.txt", "small.txt"])
+    }
+
     func testRestoreWithoutSavedWindowsOpensHome() throws {
         let scratch = try Scratch()
         let services = try testServices(scratch)

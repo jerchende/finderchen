@@ -43,6 +43,10 @@ public final class FolderModel {
         didSet { if !isOpening && !isTransitioning && sort != oldValue { recompute() } }
     }
 
+    /// The order a folder is shown in. Used when a folder vanished and its nearest existing
+    /// parent opens in its place; without it the current order carries over.
+    public var sortFor: ((URL) -> SortOrder)?
+
     /// File names. Changes made by the view are not reported.
     public var selection: Set<String> = []
     public var onChange: ((Change) -> Void)?
@@ -264,7 +268,7 @@ public final class FolderModel {
                 }
             } else {
                 isLoading = false
-                open(nearest)
+                open(nearest, sort: sortFor?(nearest))
             }
         }
     }

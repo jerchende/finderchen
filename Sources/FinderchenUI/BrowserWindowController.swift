@@ -99,6 +99,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         let model = FolderModel()
         self.model = model
         model.showHidden = services.view.value.showHidden
+        model.sortFor = { [sorts = services.sorts] folder in sorts.value.order(for: folder) }
         list = FileListController(model: model, icons: services.icons)
         history = NavigationHistory(start: folder)
 

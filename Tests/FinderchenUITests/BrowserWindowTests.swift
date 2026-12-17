@@ -174,6 +174,30 @@ final class BrowserWindowTests: XCTestCase {
         XCTAssertEqual(window.history.current, a)
     }
 
+    func testVanishedFolderOpensTheParentWithItsOwnSortOrder() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        let b = try scratch.folder("b")
+        try scratch.file("small.txt", size: 10)
+        try scratch.file("large.txt", size: 9000)
+        try scratch.file("middle.txt", size: 500)
+        let services = try testServices(scratch)
+        let parent = scratch.url
+        let bySize = SortOrder(key: .size, ascending: false)
+        services.sorts.value.set(bySize, for: parent)
+        let window = controller(at: a, services)
+        window.go(to: b)
+        window.waitForRows(of: b)
+        try FileManager.default.removeItem(at: b)
+        waitUntil { window.model.folder.isSamePlace(as: parent) && window.model.state == .loaded }
+        XCTAssertEqual(window.model.sort, bySize)
+        XCTAssertEqual(window.model.rows.filter { $0.kind == .file }.map(\.name), ["large.txt", "middle.txt", "small.txt"])
+        // A click on the header goes on from the order of the parent, not from the one of the lost folder.
+        window.list.onSort?(.size)
+        XCTAssertEqual(window.model.sort, SortOrder(key: .size, ascending: true))
+        XCTAssertEqual(services.sorts.value.order(for: parent), SortOrder(key: .size, ascending: true))
+    }
+
     func testSelectOnGoIsAppliedWhenRowsArrive() throws {
         let scratch = try Scratch()
         let a = try scratch.folder("a")

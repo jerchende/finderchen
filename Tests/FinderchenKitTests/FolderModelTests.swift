@@ -389,6 +389,21 @@ final class FolderModelTests: XCTestCase {
         XCTAssertEqual(names(model), ["keep.txt"])
     }
 
+    func testVanishedFolderOpensTheParentWithTheSortOrderOfTheParent() throws {
+        let temp = try TempFolder()
+        try temp.file("a.txt", size: 10)
+        try temp.file("b.txt", size: 9000)
+        try temp.file("c.txt", size: 500)
+        let (model, probe) = makeRealModel()
+        let bySize = SortOrder(key: .size, ascending: false)
+        let parent = temp.url
+        model.sortFor = { folder in folder.resolvingSymlinksInPathReal == parent.resolvingSymlinksInPathReal ? bySize : .byName }
+        model.open(temp.url.appendingPathComponent("gone", isDirectory: true))
+        wait(probe) { self.samePath(model.folder, temp.url) && model.state == .loaded }
+        XCTAssertEqual(model.sort, bySize)
+        XCTAssertEqual(names(model), ["b.txt", "c.txt", "a.txt"])
+    }
+
     func testNoPermission() throws {
         let temp = try TempFolder()
         let locked = try temp.folder("locked")
