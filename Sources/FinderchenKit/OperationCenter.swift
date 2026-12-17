@@ -3,10 +3,10 @@ import Foundation
 
 /// Runs every file operation of all windows and keeps their undo history. Rename and new folder, trash, and moves
 /// within a volume or copies that clone each start at once on their own serial lane of their volume, so a paused
-/// copy, an open question or a hanging drive holds up nothing else; other transfers wait in one serial queue. The
-/// questions before a transfer, and the first look of a trash, run at once on a work item of their own, while the
-/// user is still there. All state lives on the main actor; the work never waits for the main thread, it only
-/// posts to it.
+/// copy, an open question or a hanging drive holds up nothing else; other transfers wait in one serial queue, and
+/// undos in a lane of their own, in the order the user asked for them. The questions before a transfer, and the
+/// first look of a trash, run at once on a work item of their own, while the user is still there. All state lives
+/// on the main actor; the work never waits for the main thread, it only posts to it.
 @MainActor
 public final class OperationCenter {
     public enum State: Equatable, Sendable {
@@ -32,6 +32,8 @@ public final class OperationCenter {
         case trash(String)
         case transfers(String)
         case queue
+        /// Every undo, one after the other.
+        case undo
     }
 
     /// Test hooks; they run on the job's thread.
@@ -40,7 +42,7 @@ public final class OperationCenter {
         var beforeRun: (@Sendable (Int) -> Void)?
         /// After the questions before the start, once their result is posted to the main thread.
         var afterPrepare: (@Sendable (Int) -> Void)?
-        /// For every progress value the work reports, before the gate.
+        /// For every progress value the work reports, after the gate has it.
         var progressOffered: (@Sendable (Int, TransferProgress) -> Void)?
         var beforeCleaning: (@Sendable (URL) -> Void)?
         var afterCleaning: (@Sendable (URL) -> Void)?
@@ -71,6 +73,10 @@ public final class OperationCenter {
     var lanes: [String: DispatchQueue] = [:]
     /// One serial queue per volume for cleaning leftovers, apart from every lane.
     var cleaners: [String: DispatchQueue] = [:]
+    /// Undos not yet handed to their lane, in the order of the calls.
+    var undoLine: [JobRecord] = []
+    /// The undo on its lane, until it ends.
+    var runningUndo: Int?
     let queue = DispatchQueue(label: "net.erchen.finderchen.queue", qos: .userInitiated)
     /// Folders whose leftovers were cleaned since the start.
     var cleanedFolders: Set<String> = []
@@ -207,28 +213,39 @@ public final class OperationCenter {
         }
     }
 
-    /// Takes back the newest entry; `nil` when there is none. A second call takes the entry before it; what could
-    /// not be undone goes back on top.
+    /// Takes back the newest entry; `nil` when there is none. The entry is taken at the call, so a second call
+    /// takes the entry before it. Undos run one at a time in the order of the calls; what one could not take back
+    /// goes back to its place in the history, and the undos waiting behind it then end untouched.
     public func undo(decider: TransferDecider) async -> OperationOutcome? {
-        guard let entry = history.takeLast() else { return nil }
-        notify()
+        guard let taken = history.takeNewest() else { return nil }
         return await withCheckedContinuation { continuation in
+            let entry = taken.entry
             let places = Self.places(of: entry.steps)
-            let volumes = Set(places.map(\.volumeKey))
             let record = makeRecord(.undo, action: entry.action, folder: Self.folder(of: entry), places: places)
-            record.notStarted = (JobReport(entry: entry), { continuation.resume(returning: Self.cancelled) })
+            record.notStarted = (
+                JobReport(entry: entry, order: taken.order, lastFailure: taken.lastFailure),
+                { continuation.resume(returning: Self.cancelled) }
+            )
             let control = record.control
             let runner = UndoRunner(
                 environment: jobEnvironment(record), control: control, decider: jobDecider(record, decider),
                 progress: progressReporter(record))
-            start(record, on: Self.lane(forUndo: entry.action, volumes: volumes)) {
-                let (remaining, result) = runner.run(entry)
-                let outcome = Self.marked(result, control)
-                let undone = Array(entry.steps[(remaining?.steps.count ?? 0)...])
-                let report = JobReport(
-                    entry: remaining, moves: outcome.moved, folders: JobReport.folders(of: outcome, steps: undone))
-                return (report, { continuation.resume(returning: outcome) })
+            record.launch = { [unowned self] in
+                start(record, on: .undo) {
+                    let (remaining, result) = runner.run(entry)
+                    var outcome = Self.marked(result, control)
+                    let undone = Array(entry.steps[(remaining?.steps.count ?? 0)...])
+                    var report = JobReport(
+                        entry: remaining, order: taken.order, lastFailure: taken.lastFailure, moves: outcome.moved,
+                        folders: JobReport.folders(of: outcome, steps: undone))
+                    Self.count(&report, &outcome, undone: undone.count)
+                    let final = outcome
+                    return (report, { continuation.resume(returning: final) })
+                }
             }
+            undoLine.append(record)
+            notify()
+            launchNextUndo()
         }
     }
 

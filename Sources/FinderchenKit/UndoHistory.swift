@@ -16,23 +16,40 @@ public struct UndoEntry: Equatable, Sendable {
     }
 }
 
-/// The undo history of all windows together, until quit. Keeps the newest 100 entries.
+/// The undo history of all windows together, until quit. Keeps the newest 100 entries. Entries are ordered by
+/// when the user acted (`order`, the job's id), not by when the job ended; one put back returns to its place.
 public struct UndoHistory: Sendable {
     public static let limit = 100
-    private var entries: [UndoEntry] = []
+
+    struct Stored: Sendable {
+        var order: Int
+        var entry: UndoEntry
+        /// The failure of the last undo of this entry, while it counts towards giving it up.
+        var lastFailure: FileFailure?
+    }
+
+    private var entries: [Stored] = []
 
     public init() {}
 
-    /// An entry without steps has nothing to take back and is not stored.
+    /// Stores `entry` above everything stored so far.
     public mutating func push(_ entry: UndoEntry) {
+        push(entry, at: (entries.last?.order ?? 0) + 1)
+    }
+
+    /// An entry without steps has nothing to take back and is not stored.
+    mutating func push(_ entry: UndoEntry, at order: Int, lastFailure: FileFailure? = nil) {
         guard !entry.steps.isEmpty else { return }
-        entries.append(entry)
+        let place = entries.firstIndex { $0.order > order } ?? entries.endIndex
+        entries.insert(Stored(order: order, entry: entry, lastFailure: lastFailure), at: place)
         if entries.count > Self.limit { entries.removeFirst(entries.count - Self.limit) }
     }
 
-    public var last: UndoEntry? { entries.last }
+    public var last: UndoEntry? { entries.last?.entry }
 
-    public mutating func takeLast() -> UndoEntry? { entries.popLast() }
+    public mutating func takeLast() -> UndoEntry? { entries.popLast()?.entry }
+
+    mutating func takeNewest() -> Stored? { entries.popLast() }
 }
 
 /// Takes back one entry: first every step is checked as it will run, backwards, against the places as the

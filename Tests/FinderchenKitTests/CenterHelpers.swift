@@ -117,9 +117,10 @@ final class Hold: @unchecked Sendable {
         self.reached = reached
     }
 
+    /// Fails the test when it is not released in time, so no test passes by its timeout.
     func wait() {
         reached.fulfill()
-        gate.wait()
+        if gate.wait(timeout: .now() + 30) == .timedOut { XCTFail("held work was never released") }
     }
 
     func release() { gate.signal() }
@@ -212,7 +213,7 @@ final class BlockingDecider: TransferDecider, @unchecked Sendable {
         lock.unlock()
         reached.forEach { $0.fulfill() }
         asked.fulfill()
-        gate.wait()
+        if gate.wait(timeout: .now() + 30) == .timedOut { XCTFail("question \(question) was never answered") }
         lock.lock()
         answers += 1
         let waiter = answerWaiter

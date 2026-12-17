@@ -49,9 +49,9 @@ extension OperationCenter {
         let id = record.id
         let offered = hooks.progressOffered
         return { progress in
+            let delay = gate.offer(progress)
+            if let delay { self.scheduleProgress(id, gate: gate, after: delay) }
             offered?(id, progress)
-            guard let delay = gate.offer(progress) else { return }
-            self.scheduleProgress(id, gate: gate, after: delay)
         }
     }
 
@@ -86,6 +86,7 @@ extension OperationCenter {
         case .names(let volume): key = "names " + volume
         case .trash(let volume): key = "trash " + volume
         case .transfers(let volume): key = "transfers " + volume
+        case .undo: key = "undo"
         }
         if let existing = lanes[key] { return existing }
         let created = DispatchQueue(label: "net.erchen.finderchen.lane", qos: .userInitiated)
@@ -106,14 +107,56 @@ extension OperationCenter {
         return volumes.count == 1 ? .trash(volumes.first!) : .queue
     }
 
-    /// The lane of the operation the entry takes back, while it stays on one volume.
-    static func lane(forUndo action: UndoEntry.Action, volumes: Set<String>) -> Lane {
-        guard volumes.count == 1, let volume = volumes.first else { return .queue }
-        switch action {
-        case .rename, .newFolder: return .names(volume)
-        case .trash: return .trash(volume)
-        case .move, .copy: return .transfers(volume)
+    /// Hands the oldest waiting undo to the undo lane, unless one is there already. The next one starts only
+    /// after the one before has ended, so it can still be held back when that one left something behind.
+    func launchNextUndo() {
+        guard runningUndo == nil else { return }
+        while !undoLine.isEmpty {
+            let record = undoLine.removeFirst()
+            guard records[record.id] != nil, let launch = record.launch else { continue }
+            record.launch = nil
+            runningUndo = record.id
+            launch()
+            return
         }
+    }
+
+    /// After an undo ran: a failure counts towards giving the entry up, a cancel by the user does not. The
+    /// entry is given up when it failed again in the same way without taking anything back.
+    nonisolated static func count(_ report: inout JobReport, _ outcome: inout OperationOutcome, undone: Int) {
+        guard report.entry != nil, let failure = outcome.failure, !outcome.isCancelled else { return }
+        report.failed = true
+        if undone == 0, failure == report.lastFailure {
+            report.entry = nil
+            outcome.undoGivenUp = true
+        } else {
+            report.lastFailure = failure
+        }
+    }
+
+    /// An undo ended. When it left something behind, the undos waiting behind it end untouched and their
+    /// entries go back to their places; else the next one starts.
+    private func undoEnded(_ record: JobRecord, leftBehind: Bool) {
+        record.launch = nil
+        let behind: [JobRecord]
+        if runningUndo == record.id {
+            runningUndo = nil
+            behind = undoLine
+        } else if let position = undoLine.firstIndex(where: { $0 === record }) {
+            undoLine.remove(at: position)
+            behind = Array(undoLine[position...])
+        } else {
+            behind = []
+        }
+        if leftBehind && !behind.isEmpty {
+            undoLine.removeAll { candidate in behind.contains { $0 === candidate } }
+            for waiting in behind where records[waiting.id] != nil {
+                waiting.isCancelled = true
+                waiting.launch = nil
+                endNotStarted(waiting)
+            }
+        }
+        launchNextUndo()
     }
 
     /// After the questions: at once when it only renames or clones, else in the queue. Reads the disk.
@@ -215,11 +258,14 @@ extension OperationCenter {
             moves = moves.filter { !trashPlaces.contains($0.from) }
             trashPlaces.subtract(report.moves.map(\.from))
         }
-        if let entry = report.entry { history.push(entry) }
+        if let entry = report.entry {
+            history.push(entry, at: report.order ?? record.id, lastFailure: report.lastFailure)
+        }
         notify()
         for move in moves { onMoved?(move.from, move.to) }
         onFoldersChanged?(JobReport.unique(report.folders))
         resume()
+        if record.kind == .undo { undoEnded(record, leftBehind: report.entry != nil || report.failed) }
         if records.isEmpty {
             let waiters = idleWaiters
             idleWaiters = []

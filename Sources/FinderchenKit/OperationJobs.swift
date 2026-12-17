@@ -146,6 +146,12 @@ final class RecordingTrasher: Trasher, @unchecked Sendable {
 /// the folders whose contents changed.
 struct JobReport: @unchecked Sendable {
     var entry: UndoEntry?
+    /// The entry's place in the history; `nil` puts it at the job's id.
+    var order: Int?
+    /// Stored with the entry, see `UndoHistory.Stored.lastFailure`.
+    var lastFailure: FileFailure?
+    /// Undo only: it failed, so the undos waiting behind it must not start, also when its entry was given up.
+    var failed = false
     var moves: [(from: URL, to: URL)] = []
     var folders: [URL] = []
 
@@ -192,6 +198,8 @@ final class JobRecord {
     var isCancelled = false
     /// Set when its end begins: cancel, pause and resume no longer reach it.
     var isEnding = false
+    /// Undo only: hands the job to the undo lane once the undos before it have ended.
+    var launch: (() -> Void)?
     /// Open questions; more than one only for a moment, when the next starts before the end of the last arrived.
     var questions = 0
     var progress = TransferProgress(items: 0, totalItems: 0, bytes: 0, totalBytes: 0)

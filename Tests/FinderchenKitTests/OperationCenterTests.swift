@@ -16,7 +16,20 @@ final class OperationCenterTests: XCTestCase {
         try f.files.temp.folder("to2")
         var handled: Set<Int> = []
         var touched: [String] = []
+        // Each job waits after its first value until that value was shown, so on any machine the later values,
+        // the final one included, are held back until the end.
+        let firstShown = DispatchSemaphore(value: 0)
+        var shown: Set<Int> = []
+        let offered = Log<Int>()
+        f.center.hooks.progressOffered = { id, _ in
+            offered.append(id)
+            guard offered.items.filter({ $0 == id }).count == 1 else { return }
+            if firstShown.wait(timeout: .now() + 30) == .timedOut { XCTFail("first value of \(id) never shown") }
+        }
         f.onNotice = {
+            for job in f.center.jobs where job.progress.totalItems > 0 && shown.insert(job.id).inserted {
+                firstShown.signal()
+            }
             let finished = f.center.jobs.filter {
                 $0.progress.totalItems > 0 && $0.progress.items == $0.progress.totalItems
             }
@@ -84,7 +97,11 @@ final class OperationCenterTests: XCTestCase {
         let offered = Log<Int>()
         f.center.hooks.progressOffered = { _, progress in
             offered.append(progress.items)
-            if progress.items == 150 { _ = delivered.wait(timeout: .now() + 30) }
+            // Several values can carry 150 items (bytes of the next item); only the first one waits.
+            let isFirst = progress.items == 150 && offered.items.filter { $0 == 150 }.count == 1
+            if isFirst, delivered.wait(timeout: .now() + 30) == .timedOut {
+                XCTFail("no throttled delivery came")
+            }
         }
         let outcome = await f.copy(names, to: "to").value
         XCTAssertNil(outcome.failure)

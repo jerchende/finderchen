@@ -133,6 +133,9 @@ public struct OperationOutcome: Sendable {
     public var isCancelled = false
     /// The error that ended the transfer (answered with cancel); skipped errors are only in `skipped`.
     public var failure: FileFailure?
+    /// Undo only: the entry failed again in the same way without taking anything back, so it was dropped from
+    /// the history instead of blocking it.
+    public var undoGivenUp = false
 
     public init() {}
 }
