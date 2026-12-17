@@ -39,9 +39,7 @@ extension Transfer {
         // is asked about afresh.
         guard let current = try confirmSource(item) else { return skip(item.source.url) }
         guard current.identity == item.identity, current.isFolder == item.isFolder else {
-            var fresh = current
-            fresh.decision = .place
-            return try transfer(fresh, isTop: isTop)
+            return try transferAfresh(current, isTop: isTop)
         }
         switch found {
         case .free:
@@ -55,6 +53,17 @@ extension Transfer {
         case .chosen(.replace, let identity, _):
             try place(item, choice: .replace(identity), isTop: isTop)
         }
+    }
+
+    /// The source changed after a question: the item as it is now, looked at as if nothing was answered.
+    func transferAfresh(_ item: PlannedItem, isTop: Bool) throws {
+        var fresh = item
+        if let now = FileChecks.info(item.source.path) {
+            fresh.identity = Identity(now)
+            fresh.isFolder = FileChecks.isFolder(now)
+        }
+        if case .copyBeside = item.decision {} else { fresh.decision = .place }
+        try transfer(fresh, isTop: isTop)
     }
 
     enum Found {

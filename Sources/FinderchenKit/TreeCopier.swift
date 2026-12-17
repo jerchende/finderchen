@@ -33,6 +33,9 @@ public struct TreeCopier {
     let onFailure: (FileFailure) -> FailureChoice
     /// Off only in tests, to reach the progress of a real copy on one volume.
     var allowsCloning = true
+    /// The item the caller planned to copy. Another one at the source path is `.changed`; a retry that still
+    /// finds another one throws `SourceChanged`, so it is never copied under an answer given for the first.
+    var expectedRoot: Identity?
     /// Tests only: runs right before `copyfile` with the target, to stage a race.
     var beforeCopyfile: ((URL) -> Void)?
 
@@ -67,6 +70,9 @@ public struct TreeCopier {
 
 /// The root's name got taken after the start: nothing was created, so nothing may be removed.
 private struct TakenRoot: Error {}
+
+/// The source is no longer the item the caller planned, also after a retry: the caller looks at it afresh.
+struct SourceChanged: Error {}
 
 /// An item by URL, for results and messages, and by path, for the system calls. A URL turns names into their
 /// decomposed Unicode form, so paths of children are built from the names as the folder listed them.
@@ -187,9 +193,16 @@ private final class CopyRun {
     }
 
     private func copyItem(_ source: Place, to target: Place, isRoot: Bool) throws {
+        var askedChanged = false
         let done = try withAnswers {
             var info = stat()
             guard lstat(source.path, &info) == 0 else { throw FileFailure(url: source.url, errno: errno) }
+            // Checked against the very stat the copy uses, at the start and on every retry.
+            if isRoot, let expected = copier.expectedRoot, Identity(info) != expected {
+                if askedChanged { throw SourceChanged() }
+                askedChanged = true
+                throw FileFailure(url: source.url, reason: .changed)
+            }
             switch info.st_mode & S_IFMT {
             case S_IFDIR: try startFolder(source, to: target, info: info, isRoot: isRoot)
             case S_IFREG, S_IFLNK: try copyFile(source, to: target, info: info, isRoot: isRoot)

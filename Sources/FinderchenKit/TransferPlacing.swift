@@ -41,16 +41,18 @@ extension Transfer {
         var forceCopy = false
         /// An old item held for deletion whose replacement could not take its name yet.
         var hold: Hold?
-        /// The source a move renames; after a question it must still be this one.
-        var source = item.identity
         let group = openUndoGroup()
         do {
             for _ in 0..<1000 {
                 try control.checkpoint()
                 if ready == nil {
-                    guard let staged = try answering({ try stage(item, forceCopy: forceCopy) }), let staged else {
-                        return skip(item.source.url)
+                    let attempt: Ready??
+                    do {
+                        attempt = try answering({ try stage(item, forceCopy: forceCopy) })
+                    } catch is SourceChanged {
+                        return try transferAfresh(item, isTop: isTop)
                     }
+                    guard let staged = attempt, let staged else { return skip(item.source.url) }
                     ready = staged
                     if case .copy(let partial, _, _, _, _) = staged { afterStaging?(partial.url) }
                 }
@@ -58,12 +60,13 @@ extension Transfer {
                 try control.checkpoint()  // a cancel before the final name leaves nothing behind
                 if case .original = current {
                     let info = FileChecks.info(item.source.path)
-                    if info.map(Identity.init) != source {
+                    // The rename takes what lies there: only the planned item, never under its answer another.
+                    if info.map(Identity.init) != item.identity {
                         let failure = info == nil ? FileFailure(url: item.source.url, errno: errno)
                             : FileFailure(url: item.source.url, reason: .changed)
                         if case .skip = try ask(failure) { return discardAndSkip(item, ready: current) }
-                        if let now = FileChecks.info(item.source.path) { source = Identity(now) }  // as it is now
-                        continue
+                        ready = nil
+                        return try transferAfresh(item, isTop: isTop)
                     }
                 }
                 let placement: Placement
@@ -138,7 +141,7 @@ extension Transfer {
         let name = environment.partials.make()
         let partial = item.folder.child(name)
         var bytes: Int64 = 0
-        let copier = TreeCopier(
+        var copier = TreeCopier(
             control: control,
             onBytes: { amount in
                 bytes += amount
@@ -149,6 +152,7 @@ extension Transfer {
                 if case .cancel = choice { self.cancellingFailure = failure }
                 return choice
             })
+        copier.expectedRoot = item.identity
         let result: CopyResult
         do {
             result = try copier.copy(URL(fileURLWithPath: item.source.path), to: partial.url)

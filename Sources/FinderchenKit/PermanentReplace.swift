@@ -83,9 +83,15 @@ extension Transfer {
         return .placed(item.target)
     }
 
-    /// Deletes the held item only while it is still the one agreed to.
+    /// Deletes the held item only while it is still the one agreed to. Otherwise it stays visible and the user
+    /// is told where; the new item keeps its place whatever the answer.
     private func deleteHeld(_ held: Hold) {
         guard Identity(path: held.item.path) == held.identity, held.agreed.matches(held.item, sameIdentity: false) else {
+            let failure = FileFailure(url: held.item.url, reason: .changed)
+            if case .cancel = decider.handle(failure) {
+                cancellingFailure = failure
+                control.cancel()
+            }
             return
         }
         FileChecks.removeOwn(held.item.path, identity: held.identity)

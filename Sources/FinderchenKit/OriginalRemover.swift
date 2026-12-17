@@ -86,7 +86,7 @@ extension Transfer {
         guard isMove else { return appendTrashCreated(final.url, group: group) }
 
         beforeRemovingOriginals?(item.source.url)
-        let device = FileChecks.info(final.path)?.st_dev ?? FileChecks.info(item.folder.path)?.st_dev ?? -1
+        let device = FileChecks.info(final.path)?.st_dev ?? FileChecks.folderDevice(item.folder.path) ?? -1
         pendingRemovals.append(
             .original(
                 result: result, source: item.source.url, copy: final, identity: identity,
@@ -143,7 +143,7 @@ extension Transfer {
     private func sync(_ volume: PendingRemoval.Volume, asking: Bool, cancelled: inout Bool) -> Bool {
         // Only the volume the copies were placed on: anything mounted there since is another one.
         let attempt = {
-            FileChecks.info(volume.folder.path)?.st_dev == volume.device ? self.syncVolume(volume.folder.path) : ENODEV
+            FileChecks.folderDevice(volume.folder.path) == volume.device ? self.syncVolume(volume.folder.path) : ENODEV
         }
         var code = attempt()
         while asking, code != 0, code != ENOTSUP {

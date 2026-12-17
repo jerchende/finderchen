@@ -96,4 +96,19 @@ final class TransferDeletionTests: XCTestCase {
         XCTAssertEqual(f.text("dst/A 2.txt"), "changed", "it stays under its visible name")
         XCTAssertEqual(names(f, "dst"), ["A.txt", "A 2.txt"])
     }
+
+    func testHeldItemChangedBeforeItsDeletionIsReported() throws {
+        let f = try fixture()
+        let decider = ScriptedDecider([(.replace, false)], allowsDeletion: true)
+        let transfer = f.transfer(.copy, ["src/A.txt"], to: "dst", decider: decider)
+        transfer.beforeTakingOldName = { _ in try? Data("edited".utf8).write(to: f.url("dst/A 2.txt")) }
+        try transfer.prepare()
+
+        let outcome = transfer.run()
+
+        XCTAssertEqual(decider.failures, [FileFailure(url: f.url("dst/A 2.txt"), reason: .changed)])
+        XCTAssertEqual(f.text("dst/A.txt"), "new", "the placement stands")
+        XCTAssertEqual(f.text("dst/A 2.txt"), "edited")
+        XCTAssertEqual(outcome.placed, [f.url("dst/A.txt")])
+    }
 }
