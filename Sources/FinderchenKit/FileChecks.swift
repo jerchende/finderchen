@@ -133,10 +133,11 @@ enum FileChecks {
     }
 
     /// Data of the regular files in a tree, as `TreeCopier` reports it. Unreadable parts count nothing.
-    static func regularBytes(_ path: String) -> Int64 {
+    /// The bytes of the regular files at or below `path`; stops counting once past `limit`.
+    static func regularBytes(_ path: String, limit: Int64 = .max) -> Int64 {
         var total: Int64 = 0
         var pending = [path]
-        while let next = pending.popLast() {
+        while total <= limit, let next = pending.popLast() {
             guard let info = info(next) else { continue }
             switch info.st_mode & S_IFMT {
             case S_IFREG: total += Int64(info.st_size)

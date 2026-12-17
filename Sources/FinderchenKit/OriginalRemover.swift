@@ -8,25 +8,34 @@ enum OriginalRemover {
         case all, some, none
     }
 
-    /// `copy` is the placed copy with the identity it had right after it was placed; the volume is synced.
-    static func remove(_ result: CopyResult, copy: String, identity: Identity?) -> Removal {
+    /// `copy` is the placed copy of the original at `source` with the identity it had right after it was
+    /// placed; its volume is synced.
+    static func remove(_ result: CopyResult, source: URL, copy: ItemPath, identity: Identity?) -> Removal {
         // Something below was not copied: the whole original stays.
-        guard result.skipped.isEmpty, let identity, Identity(path: copy) == identity else { return .none }
+        guard result.skipped.isEmpty, let identity, Identity(path: copy.path) == identity else { return .none }
+        let root = Array(source.path.utf8)
         var removed = false
         var kept = false
         // Children before their folders. Folder dates change as children go, so `rmdir` is their only check.
         for entry in result.entries.reversed() {
-            let gone = entry.isFolder ? rmdir(entry.source.path) == 0 : unlinkIfUnchanged(entry)
+            errno = 0
+            let gone = entry.isFolder ? rmdir(entry.source.path) == 0 : unlinkIfCopied(entry, root: root, copy: copy)
             // Already gone counts as gone: on ExFAT a file takes its "._" companion with it.
             if gone || errno == ENOENT { removed = true } else { kept = true }
         }
         return !kept ? .all : removed ? .some : .none
     }
 
-    private static func unlinkIfUnchanged(_ entry: CopiedEntry) -> Bool {
-        guard let info = FileChecks.info(entry.source) else { return false }
-        guard FileStamp(info) == entry.stamp else {
-            errno = 0
+    /// Unlinks an original file that is unchanged and whose place in the copy still holds something of its
+    /// kind and size: a copy that lost a child since it was made keeps that child's original.
+    private static func unlinkIfCopied(_ entry: CopiedEntry, root: [UInt8], copy: ItemPath) -> Bool {
+        guard let info = FileChecks.info(entry.source) else { return false }  // ENOENT: gone already
+        let path = Array(entry.source.path.utf8)
+        guard FileStamp(info) == entry.stamp, path.starts(with: root),
+            let counterpart = FileChecks.info(copy.url.path + String(decoding: path[root.count...], as: UTF8.self)),
+            counterpart.st_mode & S_IFMT == info.st_mode & S_IFMT, counterpart.st_size == info.st_size
+        else {
+            errno = 0  // kept, whatever the look at the copy said
             return false
         }
         return unlink(entry.source.path) == 0
@@ -36,8 +45,17 @@ enum OriginalRemover {
 /// A finished item of a move across volumes, or an emptied folder, waiting for the next sync.
 enum PendingRemoval {
     case original(
-        result: CopyResult, source: URL, copy: ItemPath, identity: Identity?, stamp: FileStamp?, group: Int)
+        result: CopyResult, source: URL, copy: ItemPath, identity: Identity?, stamp: FileStamp?, group: Int,
+        volume: Volume)
     case emptiedFolder(ItemPath, group: Int)
+
+    /// Where a copy really lies: a merge into a mount point puts children on another volume than the
+    /// target folder of the request.
+    struct Volume {
+        let device: Int32
+        /// The folder the copy lies in; syncing it syncs its volume.
+        let folder: ItemPath
+    }
 }
 
 extension Transfer {
@@ -68,47 +86,80 @@ extension Transfer {
         guard isMove else { return appendTrashCreated(final.url, group: group) }
 
         beforeRemovingOriginals?(item.source.url)
+        let device = FileChecks.info(final.path)?.st_dev ?? FileChecks.info(item.folder.path)?.st_dev ?? -1
         pendingRemovals.append(
             .original(
                 result: result, source: item.source.url, copy: final, identity: identity,
-                stamp: try? FileStamp.read(final.url), group: group))
+                stamp: try? FileStamp.read(final.url), group: group,
+                volume: PendingRemoval.Volume(device: device, folder: item.folder)))
         // One sync for many items: a sync per file would make large moves crawl.
-        if Date().timeIntervalSince(lastSync) >= 1 { try removeOriginals(asking: true) }
+        if now().timeIntervalSince(lastSync) >= syncInterval { try removeOriginals(asking: true) }
     }
 
-    /// Syncs the target volume once and removes the originals of everything finished since the last time.
-    /// A failed sync keeps them; with `asking` it goes through the decider first.
+    /// Before an item is copied: what waits is synced and removed when a second has passed or this item is
+    /// large, so originals do not wait for the whole of a long copy.
+    func syncIfDue(before source: ItemPath) throws {
+        guard !pendingRemovals.isEmpty else { return }
+        if now().timeIntervalSince(lastSync) >= syncInterval
+            || FileChecks.regularBytes(source.path, limit: Self.largeCopy) > Self.largeCopy
+        {
+            try removeOriginals(asking: true)
+        }
+    }
+
+    /// Syncs every volume that copies of the batch lie on, once, and removes the originals of everything
+    /// finished since the last time. A failed sync keeps the originals on that volume; with `asking` it goes
+    /// through the decider first.
     func removeOriginals(asking: Bool) throws {
         guard !pendingRemovals.isEmpty else { return }
-        var code = syncVolume(request.folder.path)
-        var cancelled = false
-        // Network volumes cannot sync on request; they count as written.
-        while asking, code != 0, code != ENOTSUP {
-            let choice = decider.handle(FileFailure(url: request.folder, errno: code))
-            if case .retry = choice {
-                code = syncVolume(request.folder.path)
-                continue
-            }
-            if case .cancel = choice {
-                cancellingFailure = FileFailure(url: request.folder, errno: code)
-                cancelled = true
-            }
-            break
+        var volumes: [PendingRemoval.Volume] = []
+        for case .original(_, _, _, _, _, _, let volume) in pendingRemovals
+        where !volumes.contains(where: { $0.device == volume.device }) {
+            volumes.append(volume)
         }
-        let synced = code == 0 || code == ENOTSUP
+        var synced: Set<Int32> = []
+        var cancelled = false
+        for volume in volumes where !cancelled {
+            if sync(volume, asking: asking, cancelled: &cancelled) { synced.insert(volume.device) }
+        }
         let pending = pendingRemovals
         pendingRemovals = []
-        lastSync = Date()
+        lastSync = now()
         for entry in pending {
             switch entry {
-            case .original(let result, let source, let copy, let identity, let stamp, let group):
-                let removal = synced ? OriginalRemover.remove(result, copy: copy.path, identity: identity) : .none
+            case .original(let result, let source, let copy, let identity, let stamp, let group, let volume):
+                let removal =
+                    synced.contains(volume.device)
+                    ? OriginalRemover.remove(result, source: source, copy: copy, identity: identity) : .none
                 record(removal, source: source, copy: copy, stamp: stamp, group: group)
             case .emptiedFolder(let folder, let group):
                 removeEmptied(folder, group: group)
             }
         }
         if cancelled { throw Cancelled() }
+    }
+
+    /// Network volumes cannot sync on request; they count as written.
+    private func sync(_ volume: PendingRemoval.Volume, asking: Bool, cancelled: inout Bool) -> Bool {
+        // Only the volume the copies were placed on: anything mounted there since is another one.
+        let attempt = {
+            FileChecks.info(volume.folder.path)?.st_dev == volume.device ? self.syncVolume(volume.folder.path) : ENODEV
+        }
+        var code = attempt()
+        while asking, code != 0, code != ENOTSUP {
+            let failure = FileFailure(url: volume.folder.url, errno: code)
+            let choice = decider.handle(failure)
+            if case .retry = choice {
+                code = attempt()
+                continue
+            }
+            if case .cancel = choice {
+                cancellingFailure = failure
+                cancelled = true
+            }
+            break
+        }
+        return code == 0 || code == ENOTSUP
     }
 
     /// With the original complete, undo only takes the copy away; with nothing left of it, it moves the item

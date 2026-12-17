@@ -30,6 +30,11 @@ public final class Transfer: @unchecked Sendable {
     /// Moves across volumes whose originals wait for the next sync.
     var pendingRemovals: [PendingRemoval] = []
     var lastSync = Date()
+    /// The clock and the longest wait of an original for its sync; tests set them.
+    var now: () -> Date = Date.init
+    var syncInterval: TimeInterval = 1
+    /// An item with more to copy than this syncs what waits before it starts.
+    static let largeCopy: Int64 = 64 << 20
 
     /// Tests only: runs after an item moved across volumes was placed, before its originals wait for removal.
     var beforeRemovingOriginals: ((URL) -> Void)?
@@ -74,7 +79,7 @@ public final class Transfer: @unchecked Sendable {
         hasRun = true
         outcome.skipped = plan.skipped
         remainingTop = plan.items.count
-        lastSync = Date()
+        lastSync = now()
         do {
             for item in plan.items {
                 remainingTop -= 1

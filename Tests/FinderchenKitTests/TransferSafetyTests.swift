@@ -254,6 +254,28 @@ final class TransferSafetyTests: XCTestCase {
         XCTAssertEqual(f.partialLeftovers, [])
         XCTAssertEqual(outcome.skipped, [f.url("src/A.txt")])
     }
+
+    func testSourceSwappedDuringAQuestionIsNotActedOn() throws {
+        let f = try TransferFixture()
+        try f.write("new", "src/A.txt")
+        try f.temp.folder("dst")
+        let decider = ScriptedDecider([(.replace, false)], onConflict: { _ in
+            try? FileManager.default.removeItem(at: f.url("src/A.txt"))
+            try? Data("other".utf8).write(to: f.url("src/A.txt"))
+        }, onFailure: { _ in .skip })
+        let transfer = f.transfer(.move, ["src/A.txt"], to: "dst", decider: decider)
+        try transfer.prepare()
+        try f.write("old", "dst/A.txt")  // a conflict met on the way
+        let old = try FileStamp.read(f.url("dst/A.txt"))
+
+        let outcome = transfer.run()
+
+        XCTAssertEqual(decider.failures.map(\.reason), [.changed])
+        XCTAssertEqual(try FileStamp.read(f.url("dst/A.txt")), old, "the old item stays")
+        XCTAssertEqual(f.text("src/A.txt"), "other", "the swapped source stays")
+        XCTAssertEqual(names(f, "Trash"), [])
+        XCTAssertEqual(outcome.skipped, [f.url("src/A.txt")])
+    }
 }
 
 /// A Trash that remembers what it was given.

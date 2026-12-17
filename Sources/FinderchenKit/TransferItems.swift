@@ -34,18 +34,25 @@ extension Transfer {
             let choice = try askLater(source: item.source.url, sourceInfo: sourceInfo, target: target, targetInfo: info)
             return .chosen(choice, identity, [:])
         }
+        guard let found, !found.isSkip else { return skip(item.source.url) }
+        // The question may have taken a while: the source must still be the item the user saw. Another one
+        // is asked about afresh.
+        guard let current = try confirmSource(item) else { return skip(item.source.url) }
+        guard current.identity == item.identity, current.isFolder == item.isFolder else {
+            var fresh = current
+            fresh.decision = .place
+            return try transfer(fresh, isTop: isTop)
+        }
         switch found {
-        case nil:
-            skip(item.source.url)
-        case .free?:
+        case .free:
             try place(item, choice: .plain, isTop: isTop)
-        case .chosen(.skip, _, _)?:
+        case .chosen(.skip, _, _):
             skip(item.source.url)
-        case .chosen(.merge, let identity, let children)?:
+        case .chosen(.merge, let identity, let children):
             try merge(item, into: identity, children: children, isTop: isTop)
-        case .chosen(.keepBoth, _, _)?:
+        case .chosen(.keepBoth, _, _):
             try place(item, choice: .keepBoth, isTop: isTop)
-        case .chosen(.replace, let identity, _)?:
+        case .chosen(.replace, let identity, _):
             try place(item, choice: .replace(identity), isTop: isTop)
         }
     }
@@ -53,6 +60,11 @@ extension Transfer {
     enum Found {
         case free
         case chosen(ConflictChoice, Identity, [String: PlannedItem])
+
+        var isSkip: Bool {
+            if case .chosen(.skip, _, _) = self { return true }
+            return false
+        }
     }
 
     func skip(_ url: URL) {
