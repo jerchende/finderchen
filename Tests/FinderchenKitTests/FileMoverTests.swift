@@ -99,6 +99,17 @@ final class FileMoverTests: XCTestCase {
         assertFailure(.taken) { try FileMover.move(path: folder.path + "/other.txt", to: composed) }
     }
 
+    func testPathFormRejectsAZeroByteInTheName() throws {
+        let temp = try TempFolder()
+        let folder = temp.url.path
+        XCTAssertTrue(FileManager.default.createFile(atPath: folder + "/source.txt", contents: Data("x".utf8)))
+        let before = FileChecks.names(atPath: folder)
+
+        assertFailure(.invalidName) { try FileMover.move(path: folder + "/source.txt", to: folder + "/cut\u{0}off.txt") }
+        assertFailure(.invalidName) { try FileMover.move(path: folder + "/source.txt\u{0}more", to: folder + "/other.txt") }
+        XCTAssertEqual(FileChecks.names(atPath: folder), before)
+    }
+
     func testMissingSourceIsGone() throws {
         let temp = try TempFolder()
         assertFailure(.gone) {

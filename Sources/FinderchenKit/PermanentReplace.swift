@@ -1,0 +1,98 @@
+import Darwin
+import Foundation
+
+/// An old item as the user agreed to lose it: identity plus contents (kind, size and date of a file, the
+/// tree stamp of a folder), so that a swapped or edited item is never deleted in its place.
+struct AgreedItem {
+    let identity: Identity
+    let isFolder: Bool
+    let contents: Data
+
+    /// `nil` when it is not there or its contents cannot be read: then it cannot be checked, so it stays.
+    init?(_ item: ItemPath) {
+        guard let info = FileChecks.info(item.path), let stamp = try? TreeStamp.read(item.url) else { return nil }
+        identity = Identity(info)
+        isFolder = FileChecks.isFolder(info)
+        contents = stamp.digest
+    }
+
+    /// The same item at `item`. A rename may change the inode number on ExFAT, so after one only the
+    /// contents are compared.
+    func matches(_ item: ItemPath, sameIdentity: Bool) -> Bool {
+        guard let now = AgreedItem(item) else { return false }
+        return now.contents == contents && now.isFolder == isFolder && (!sameIdentity || now.identity == identity)
+    }
+}
+
+/// An old item held beside its name under a visible numbered name until the new item has its place.
+struct Hold {
+    let item: ItemPath
+    /// Read right after it was moved there.
+    let identity: Identity
+    let agreed: AgreedItem
+}
+
+/// Replacing on a volume without Trash: only with the user's consent, and only the very item they agreed to.
+extension Transfer {
+    /// The old item waits beside the target under a visible numbered name until the new one has its place, and
+    /// is deleted only then. Whatever stops halfway, nothing is hidden or left for a cleanup to take.
+    func replaceForGood(_ item: PlannedItem, expected: Identity, with ready: Ready, hold: inout Hold?) throws -> Placement {
+        let old = item.target
+        guard let agreed = AgreedItem(old), agreed.identity == expected else { return lookAgain(old) }
+        guard decider.confirmPermanentDeletion(of: [old.url]) else { return .skipped }
+        // The dialog took its time: only what was shown may go. Anything else is a new conflict.
+        guard agreed.matches(old, sameIdentity: true) else { return lookAgain(old) }
+
+        let isFolder = agreed.isFolder
+        let holdName = FileNames.numberedName(of: item.name, isFolder: isFolder) {
+            FileChecks.info(item.folder.child($0).path) != nil
+        }
+        let place = item.folder.child(holdName)
+        try FileMover.move(path: old.path, to: place.path)
+        // Whatever lies there now stays visible unless it is still the agreed item.
+        guard let identity = Identity(path: place.path), agreed.matches(place, sameIdentity: false) else {
+            throw FileFailure(url: place.url, reason: .changed)
+        }
+        let held = Hold(item: place, identity: identity, agreed: agreed)
+        beforeTakingOldName?(old.url)
+        do {
+            try FileMover.move(path: ready.item.path, to: old.path)
+        } catch {
+            if (try? FileMover.move(path: place.path, to: old.path)) != nil { throw error }
+            // A retry finishes the replacement with it while it is unchanged. The failure says where it lies.
+            hold = held
+            throw FileFailure(url: place.url, reason: (error as? FileFailure)?.reason ?? .other(0))
+        }
+        deleteHeld(held)
+        return .placed(old)
+    }
+
+    /// After a retry: places the new item and deletes the held one as agreed, while it is unchanged. `nil` when
+    /// it changed: it stays under its visible name and the item goes the normal way.
+    func finishHeld(_ held: Hold, with ready: Ready, item: PlannedItem, hold: inout Hold?) throws -> Placement? {
+        guard Identity(path: held.item.path) == held.identity, held.agreed.matches(held.item, sameIdentity: false) else {
+            return nil
+        }
+        do {
+            try FileMover.move(path: ready.item.path, to: item.target.path)
+        } catch {
+            hold = held
+            throw FileFailure(url: held.item.url, reason: (error as? FileFailure)?.reason ?? .other(0))
+        }
+        deleteHeld(held)
+        return .placed(item.target)
+    }
+
+    /// Deletes the held item only while it is still the one agreed to.
+    private func deleteHeld(_ held: Hold) {
+        guard Identity(path: held.item.path) == held.identity, held.agreed.matches(held.item, sameIdentity: false) else {
+            return
+        }
+        FileChecks.removeOwn(held.item.path, identity: held.identity)
+    }
+
+    private func lookAgain(_ old: ItemPath) -> Placement {
+        guard let info = FileChecks.info(old.path) else { return .free }
+        return .taken(old, info)
+    }
+}

@@ -39,6 +39,8 @@ extension Transfer {
         var choice = initial
         var ready: Ready?
         var forceCopy = false
+        /// An old item held for deletion whose replacement could not take its name yet.
+        var hold: Hold?
         let group = openUndoGroup()
         do {
             for _ in 0..<1000 {
@@ -54,7 +56,13 @@ extension Transfer {
                 try control.checkpoint()  // a cancel before the final name leaves nothing behind
                 let placement: Placement
                 do {
-                    placement = try put(current, item, choice, group: group)
+                    if let pending = hold {
+                        hold = nil
+                        placement = try finishHeld(pending, with: current, item: item, hold: &hold)
+                            ?? put(current, item, choice, group: group, hold: &hold)
+                    } else {
+                        placement = try put(current, item, choice, group: group, hold: &hold)
+                    }
                 } catch let failure as FileFailure {
                     if case .original = current, failure.reason == .other(EXDEV) {
                         forceCopy = true  // another volume after all: copy and remove instead
@@ -153,12 +161,12 @@ extension Transfer {
 
     // MARK: - Names
 
-    private func put(_ ready: Ready, _ item: PlannedItem, _ choice: Choice, group: Int) throws -> Placement {
+    private func put(_ ready: Ready, _ item: PlannedItem, _ choice: Choice, group: Int, hold: inout Hold?) throws -> Placement {
         let isFolder = FileChecks.info(ready.item.path).map { FileChecks.kind(named: item.name, info: $0) == .folder } ?? false
         let isTaken = { (name: String) in FileChecks.info(item.folder.child(name).path) != nil }
         switch choice {
         case .replace(let expected):
-            return try replace(item, expected: expected, with: ready, group: group)
+            return try replace(item, expected: expected, with: ready, group: group, hold: &hold)
         case .keepBoth:
             let name = FileNames.numberedName(of: item.name, isFolder: isFolder, isTaken: isTaken)
             return try move(ready.item, to: item.folder.child(name), renumber: true)
@@ -185,17 +193,20 @@ extension Transfer {
 
     /// The new item is complete; the old one goes to the Trash, then the new one takes its name. If that
     /// fails, the old one comes back before the failure is reported.
-    private func replace(_ item: PlannedItem, expected: Identity, with ready: Ready, group: Int) throws -> Placement {
+    private func replace(
+        _ item: PlannedItem, expected: Identity, with ready: Ready, group: Int, hold: inout Hold?
+    ) throws -> Placement {
         let old = item.target
         guard let info = FileChecks.info(old.path) else { return .free }
         // Only the very item the user agreed to replace, and never one this transfer placed.
         guard Identity(info) == expected, !isOwn(old, info: info) else { return .taken(old, info) }
         if containsSource(expected) { throw FileFailure(url: old.url, reason: .containsSource) }
+        // No question between the look above and the Trash: what goes there is what was looked at.
         let trashed: URL
         do {
             trashed = try environment.trasher.trash(old.url)
         } catch let failure as FileFailure where failure.reason == .noTrash {
-            return try replaceForGood(item, with: ready)
+            return try replaceForGood(item, expected: expected, with: ready, hold: &hold)
         }
         let oldStamp = try? FileStamp.read(trashed)
         beforeTakingOldName?(old.url)
@@ -209,33 +220,6 @@ extension Transfer {
             throw error
         }
         if let oldStamp { undoGroups[group].append(.moveBack(now: trashed, original: old.url, stamp: oldStamp)) }
-        return .placed(old)
-    }
-
-    /// A volume without Trash: only with the user's consent. The old item waits beside the target under a
-    /// visible numbered name until the new one has its place, and is deleted only then, so nothing that stops
-    /// halfway can hide it or let a cleanup take it.
-    private func replaceForGood(_ item: PlannedItem, with ready: Ready) throws -> Placement {
-        let old = item.target
-        guard decider.confirmPermanentDeletion(of: [old.url]) else { return .skipped }
-        let isFolder = FileChecks.info(old.path).map { FileChecks.kind(named: item.name, info: $0) == .folder } ?? false
-        let holdName = FileNames.numberedName(of: item.name, isFolder: isFolder) {
-            FileChecks.info(item.folder.child($0).path) != nil
-        }
-        let hold = item.folder.child(holdName)
-        try FileMover.move(path: old.path, to: hold.path)
-        let held = Identity(path: hold.path)
-        beforeTakingOldName?(old.url)
-        do {
-            try FileMover.move(path: ready.item.path, to: old.path)
-        } catch {
-            guard (try? FileMover.move(path: hold.path, to: old.path)) != nil else {
-                // The failure names where the old item lies now.
-                throw FileFailure(url: hold.url, reason: (error as? FileFailure)?.reason ?? .other(0))
-            }
-            throw error
-        }
-        if let held { FileChecks.removeOwn(hold.path, identity: held) }
         return .placed(old)
     }
 }

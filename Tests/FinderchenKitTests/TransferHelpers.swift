@@ -13,13 +13,16 @@ final class ScriptedDecider: TransferDecider, @unchecked Sendable {
     private let onConflict: (Conflict) -> Void
     private let onFailure: (FileFailure) -> FailureChoice
     private let allowsDeletion: Bool
+    private let onDeletion: ([URL]) -> Void
 
     /// `nil` in the script cancels. When the script runs out, the transfer is cancelled and the test fails.
     init(
         _ script: [(ConflictChoice, Bool)?] = [], allowsDeletion: Bool = false,
         onConflict: @escaping (Conflict) -> Void = { _ in },
-        onFailure: @escaping (FileFailure) -> FailureChoice = { _ in .skip }
+        onFailure: @escaping (FileFailure) -> FailureChoice = { _ in .skip },
+        onDeletion: @escaping ([URL]) -> Void = { _ in }
     ) {
+        self.onDeletion = onDeletion
         self.script = script
         self.allowsDeletion = allowsDeletion
         self.onConflict = onConflict
@@ -49,6 +52,7 @@ final class ScriptedDecider: TransferDecider, @unchecked Sendable {
 
     func confirmPermanentDeletion(of urls: [URL]) -> Bool {
         locked { deletions.append(urls) }
+        onDeletion(urls)
         return allowsDeletion
     }
 

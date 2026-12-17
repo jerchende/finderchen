@@ -17,6 +17,8 @@ public enum FileMover {
     }
 
     private static func move(_ from: String, to: String, naming source: URL, _ target: URL) throws {
+        // A C string ends at the first zero byte: such a name would reach the kernel cut short.
+        guard !from.utf8.contains(0), !to.utf8.contains(0) else { throw FileFailure(url: source, reason: .invalidName) }
         var result: Int32 = 0
         if renamex_np(from, to, UInt32(RENAME_EXCL)) != 0 {
             result = errno
