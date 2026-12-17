@@ -157,17 +157,34 @@ final class FileStampTests: XCTestCase {
         XCTAssertEqual(before, try TreeStamp.read(temp.url))
     }
 
+    /// The AppleDouble header (magic 0x00051607, big endian) and some made-up payload.
+    private func appleDouble(_ payload: String) -> Data { Data([0x00, 0x05, 0x16, 0x07]) + Data(payload.utf8) }
+
     func testAppleDoubleBesideItsFileIsIgnored() throws {
         let temp = try tree()
         try Data("a".utf8).write(to: temp.url.appendingPathComponent("doc.txt"))
-        try Data("tags".utf8).write(to: temp.url.appendingPathComponent("._doc.txt"))
-        try Data("lone".utf8).write(to: temp.url.appendingPathComponent("._alone"))
+        try appleDouble("tags").write(to: temp.url.appendingPathComponent("._doc.txt"))
+        try appleDouble("lone").write(to: temp.url.appendingPathComponent("._alone"))
         let before = try TreeStamp.read(temp.url)
         // Tagging on ExFAT rewrites only the companion file.
-        try Data("tags and more".utf8).write(to: temp.url.appendingPathComponent("._doc.txt"))
+        try appleDouble("tags and more").write(to: temp.url.appendingPathComponent("._doc.txt"))
         XCTAssertEqual(before, try TreeStamp.read(temp.url))
-        try Data("lone, edited".utf8).write(to: temp.url.appendingPathComponent("._alone"))
+        try appleDouble("lone, edited").write(to: temp.url.appendingPathComponent("._alone"))
         XCTAssertNotEqual(before, try TreeStamp.read(temp.url), "without its partner it is an ordinary file")
+    }
+
+    func testOnlyRealAppleDoubleFilesAreIgnored() throws {
+        let temp = try tree()
+        try Data("a".utf8).write(to: temp.url.appendingPathComponent("doc.txt"))
+        try Data("mine".utf8).write(to: temp.url.appendingPathComponent("._doc.txt"))
+        try temp.folder("Foo")
+        try temp.folder("._Foo")
+        let before = try TreeStamp.read(temp.url)
+        try Data("mine, edited".utf8).write(to: temp.url.appendingPathComponent("._doc.txt"))
+        XCTAssertNotEqual(before, try TreeStamp.read(temp.url), "a file without the magic is an ordinary file")
+        let edited = try TreeStamp.read(temp.url)
+        try Data("x".utf8).write(to: temp.url.appendingPathComponent("._Foo/inside.txt"))
+        XCTAssertNotEqual(edited, try TreeStamp.read(temp.url), "a folder named like a companion is an ordinary folder")
     }
 
     func testDeepTreeDoesNotKeepDescriptorsOpen() throws {

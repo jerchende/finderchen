@@ -40,9 +40,15 @@ public struct FileStamp: Equatable, Sendable {
     /// or a regular file on the same device whose creation date lies less than a millisecond apart. Most apps
     /// save a document by swapping in a new file, which keeps the creation date but not the inode. A missing
     /// creation date never matches; folders and links keep the inode rule.
+    /// A creation date counts only with a sub-second part on both sides: whole seconds are shared by many
+    /// files (HFS+ keeps nothing finer; on APFS setting the modification date before the creation date pulls
+    /// it back, as unpacking archives, `cp -p` or `rsync -t` do). Known limitation: on HFS+, and for documents
+    /// whose creation date is a whole second, a document saved by swapping is refused as changed.
     func isSameItem(_ info: stat) -> Bool {
         if info.st_dev == device, UInt64(info.st_ino) == inode { return true }
-        guard isRegularFile, info.st_mode & S_IFMT == S_IFREG, info.st_dev == device else { return false }
+        guard isRegularFile, info.st_mode & S_IFMT == S_IFREG, info.st_dev == device,
+            createdNanoseconds != 0, info.st_birthtimespec.tv_nsec != 0
+        else { return false }
         let created = Int64(createdSeconds) * 1_000_000_000 + Int64(createdNanoseconds)
         let now = Int64(info.st_birthtimespec.tv_sec) * 1_000_000_000 + Int64(info.st_birthtimespec.tv_nsec)
         guard created > 0, now > 0 else { return false }
@@ -91,6 +97,17 @@ public struct TreeStamp: Equatable, Sendable {
         var nanoseconds: Int
     }
 
+    /// A regular file that starts with the AppleDouble magic 0x00051607 (big endian). Unreadable: not one.
+    private static func isAppleDouble(_ path: String) -> Bool {
+        let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard descriptor >= 0 else { return false }
+        defer { close(descriptor) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return false }
+        var magic = [UInt8](repeating: 0, count: 4)
+        return Darwin.read(descriptor, &magic, 4) == 4 && magic == [0x00, 0x05, 0x16, 0x07]
+    }
+
     private static func collect(_ folder: URL, relativeTo prefix: String, into entries: inout [Entry]) throws {
         guard let directory = opendir(folder.path) else { throw FileFailure(url: folder, errno: errno) }
         var closed = false
@@ -110,9 +127,12 @@ public struct TreeStamp: Equatable, Sendable {
         closed = true
         if readError != 0 { throw FileFailure(url: folder, errno: readError) }
         // ExFAT, FAT and SMB keep tags and other attributes in "._name" beside the file: tagging or opening a
-        // file rewrites only that companion.
+        // file rewrites only that companion. Only a real one counts as such.
         let present = Set(names)
-        for name in names where !(name.hasPrefix("._") && present.contains(String(name.dropFirst(2)))) {
+        for name in names
+        where !(name.hasPrefix("._") && present.contains(String(name.dropFirst(2)))
+            && isAppleDouble(folder.appendingPathComponent(name).path))
+        {
             let url = folder.appendingPathComponent(name)
             var info = stat()
             guard lstat(url.path, &info) == 0 else { throw FileFailure(url: url, errno: errno) }

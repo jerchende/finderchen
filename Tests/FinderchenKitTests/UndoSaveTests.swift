@@ -100,6 +100,57 @@ final class UndoSaveTests: XCTestCase {
         XCTAssertEqual(treeSnapshot(f.root), before)
     }
 
+    func testWholeSecondCreationDatesIdentifyNothing() throws {
+        let f = try TransferFixture()
+        try f.write("a", "src/A.txt")
+        try f.temp.folder("dst")
+        let second = timespec(tv_sec: 1_700_000_000, tv_nsec: 0)  // as HFS+ or an unpacked archive leaves it
+        setBirthTime(f.url("src/A.txt"), second)
+        let entry = try f.entry(.move, ["src/A.txt"], to: "dst")
+        try FileManager.default.removeItem(at: f.url("dst/A.txt"))
+        try f.write("another file", "dst/A.txt")
+        setBirthTime(f.url("dst/A.txt"), second)
+        let before = treeSnapshot(f.root)
+
+        let (remaining, outcome) = f.undo(entry)
+
+        XCTAssertEqual(outcome.failure?.reason, .changed)
+        XCTAssertEqual(remaining?.steps, entry.steps)
+        XCTAssertEqual(treeSnapshot(f.root), before)
+    }
+
+    /// Known limitation: HFS+ keeps creation dates in whole seconds, so a document saved by swapping is refused.
+    func testSavedDocumentOnHFSIsRefused() throws {
+        try requireDiskTests()
+        try OwnImage.with(size: "10m", fileSystem: "HFS+") { image in
+            try image.assertOwn(try image.volume())
+            let work = image.mountPoint.appendingPathComponent("work")
+            for folder in ["src", "dst"] {
+                try FileManager.default.createDirectory(
+                    at: work.appendingPathComponent(folder), withIntermediateDirectories: true)
+            }
+            let source = work.appendingPathComponent("src/A.txt")
+            try Data("a".utf8).write(to: source)
+            let environment = OperationEnvironment(
+                trasher: FakeTrasher(folder: work), partials: PartialNames(installation: "0badc0de"))
+            let request = TransferRequest(kind: .move, sources: [source], folder: work.appendingPathComponent("dst"))
+            let transfer = Transfer(request, environment: environment, control: OperationControl(), decider: ScriptedDecider()) { _ in }
+            try transfer.prepare()
+            let entry = UndoEntry(action: .move(1), steps: transfer.run().undo)
+            let scratch = work.appendingPathComponent("scratch.txt")
+            try Data("saved".utf8).write(to: scratch)
+            _ = try FileManager.default.replaceItemAt(work.appendingPathComponent("dst/A.txt"), withItemAt: scratch)
+            let before = treeSnapshot(work)
+
+            let runner = UndoRunner(environment: environment, control: OperationControl(), decider: ScriptedDecider()) { _ in }
+            let (remaining, outcome) = runner.run(entry)
+
+            XCTAssertEqual(outcome.failure?.reason, .changed)
+            XCTAssertEqual(remaining?.steps, entry.steps)
+            XCTAssertEqual(treeSnapshot(work), before, "nothing changed")
+        }
+    }
+
     // MARK: - Without a Trash
 
     func testWithoutTrashAsksOnceAndRechecksEach() throws {
