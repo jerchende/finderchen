@@ -7,6 +7,8 @@ import QuickLookUI
 @MainActor
 protocol PreviewPanel: AnyObject {
     var isVisible: Bool { get }
+    /// Some controller has the panel (its data source is set).
+    var hasController: Bool { get }
     /// The data source of the panel is `owner`.
     func isControlled(by owner: AnyObject) -> Bool
     /// Shows the panel and lets the system search the responder chain for its controller; the
@@ -31,6 +33,7 @@ final class SystemPreviewPanel: PreviewPanel {
     }
 
     var isVisible: Bool { existing?.isVisible ?? false }
+    var hasController: Bool { existing?.dataSource != nil }
 
     func isControlled(by owner: AnyObject) -> Bool {
         existing.map { $0.dataSource === owner } ?? false
@@ -115,8 +118,9 @@ final class PreviewController: NSObject, QLPreviewPanelDataSource, QLPreviewPane
     /// Space and ⌘Y: opens the panel for the selection, or closes it. Without a selection nothing
     /// happens.
     func toggle() {
-        if isOpen {
-            panel.dismiss()
+        // A panel that is visible but was taken by nobody is closed, not presented again.
+        if isOpen || (panel.isVisible && !panel.hasController) {
+            closePanel()
             return
         }
         rebuild()
@@ -134,15 +138,23 @@ final class PreviewController: NSObject, QLPreviewPanelDataSource, QLPreviewPane
 
     /// The selection or the folder of the window changed. Only the window that controls the
     /// panel reloads or closes it.
+    /// Items from a menu are forgotten by any change, open panel or not.
     func selectionChanged() {
+        pinned = false
         guard isOpen else { return }
         guard rebuild() else { return }
-        if previewItems.isEmpty { panel.dismiss() } else { panel.reload() }
+        if previewItems.isEmpty { closePanel() } else { panel.reload() }
+    }
+
+    private func closePanel() {
+        pinned = false
+        panel.dismiss()
     }
 
     /// The window goes away: the panel lets go of it, and closes if it was this window's.
     func windowWillClose() {
         panel.release(self)
+        pinned = false
         previewItems = []
     }
 
@@ -200,10 +212,10 @@ final class PreviewController: NSObject, QLPreviewPanelDataSource, QLPreviewPane
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         switch event.keyCode {
         case 49 where modifiers.isEmpty:
-            panel.dismiss()
+            closePanel()
             return true
         case 16 where modifiers == .command:
-            panel.dismiss()
+            closePanel()
             return true
         case 125 where modifiers.isEmpty && previewItems.count == 1:
             moveSelection(1)

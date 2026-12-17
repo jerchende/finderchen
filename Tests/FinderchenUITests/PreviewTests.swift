@@ -14,13 +14,16 @@ final class FakePanel: PreviewPanel {
     private weak var current: PreviewController?
     var reloads = 0
     var shown = 0
+    /// False models a panel that nobody takes.
+    var callsBegin = true
+    var hasController: Bool { dataSourceID != nil }
 
     func isControlled(by owner: AnyObject) -> Bool { dataSourceID == ObjectIdentifier(owner) }
 
     func present(for owner: PreviewController) {
         isVisible = true
         shown += 1
-        handOver(to: owner, endFirst: true)
+        if callsBegin { handOver(to: owner, endFirst: true) }
     }
 
     /// The key window changed to the one of `next`: AppKit sends end to the old controller and
@@ -187,6 +190,70 @@ final class PreviewTests: XCTestCase {
             s.panel.handOver(to: s.b, endFirst: endFirst)
             XCTAssertFalse(s.panel.isVisible, "endFirst \(endFirst)")
         }
+    }
+
+    func testMenuItemsAreForgottenWhenTheSelectionChangesWhileClosed() {
+        let (controller, panel, state) = make()
+        state.selected = [file("a.txt")]
+        controller.show([file("m.txt")], in: URL(fileURLWithPath: "/tmp/other", isDirectory: true))
+        panel.dismiss()
+        state.selected = []
+        controller.selectionChanged()
+        XCTAssertFalse(controller.acceptsControl)
+        panel.isVisible = true
+        panel.handOver(to: controller, endFirst: true)
+        XCTAssertFalse(panel.isVisible)
+    }
+
+    func testMenuItemsGiveWayToTheSelectionAtHandover() {
+        let (controller, panel, state) = make()
+        state.selected = [file("a.txt")]
+        controller.show([file("m.txt")], in: URL(fileURLWithPath: "/tmp/other", isDirectory: true))
+        panel.dismiss()
+        state.selected = [file("z.txt")]
+        controller.selectionChanged()
+        panel.isVisible = true
+        panel.handOver(to: controller, endFirst: true)
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertEqual(controller.previewItemURLs.map(\.path), ["/tmp/demo/z.txt"])
+    }
+
+    func testMenuItemsAreForgottenWhileAnotherWindowControlsThePanel() {
+        let s = two()
+        s.stateA.selected = [file("a.txt")]
+        s.stateB.selected = [file("b.txt")]
+        s.a.show([file("m.txt")], in: URL(fileURLWithPath: "/tmp/other", isDirectory: true))
+        s.b.toggle()
+        let reloads = s.panel.reloads
+        s.stateA.selected = [file("z.txt")]
+        s.a.selectionChanged()
+        XCTAssertEqual(s.panel.reloads, reloads, "B's panel is left alone")
+        s.panel.handOver(to: s.a, endFirst: false)
+        XCTAssertEqual(s.a.previewItemURLs.map(\.path), ["/tmp/demo/z.txt"])
+    }
+
+    func testClosingThePanelAndTheWindowForgetTheMenuItems() {
+        let (controller, panel, state) = make()
+        state.selected = []
+        controller.show([file("m.txt")], in: URL(fileURLWithPath: "/tmp/other", isDirectory: true))
+        XCTAssertTrue(controller.handle(key(49)))
+        XCTAssertFalse(controller.acceptsControl)
+        controller.show([file("m.txt")], in: URL(fileURLWithPath: "/tmp/other", isDirectory: true))
+        controller.windowWillClose()
+        XCTAssertFalse(controller.acceptsControl)
+        XCTAssertFalse(panel.isVisible)
+    }
+
+    func testSecondSpaceClosesAPanelNobodyTook() {
+        let (controller, panel, state) = make()
+        panel.callsBegin = false
+        state.selected = [file("a.txt")]
+        controller.toggle()
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertFalse(panel.hasController)
+        controller.toggle()
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertEqual(panel.shown, 1)
     }
 
     func testEndOfControlNeverClosesOrReloadsThePanel() {
@@ -435,6 +502,7 @@ final class WindowPreviewTests: XCTestCase {
         let window = controller(at: a, try testServices(scratch))
         let panel = FakePanel()
         window.preview.panel = panel
+        window.bringToFront = {}
         window.list.table.selectRowIndexes([0], byExtendingSelection: false)
         window.togglePreview(nil)
         let menu = window.list.contextMenu(forRow: 1)
@@ -453,8 +521,11 @@ final class WindowPreviewTests: XCTestCase {
         let window = controller(at: a, try testServices(scratch))
         let panel = FakePanel()
         window.preview.panel = panel
+        var order: [String] = []
+        window.bringToFront = { order.append("front"); XCTAssertFalse(panel.isVisible) }
         let menu = window.list.contextMenu(forRow: 0)
         menu.fire(at: menu.numberOfItems - 2)
+        XCTAssertEqual(order, ["front"], "the window comes to the front before the panel opens")
         XCTAssertTrue(panel.isOpen)
         XCTAssertEqual(window.preview.previewItemURLs.map(\.lastPathComponent), ["one.txt"])
     }

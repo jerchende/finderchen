@@ -46,6 +46,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     var presentSheet: ((NSAlert) -> Void)?
     /// Asks before many items open at once and calls `proceed` on "Öffnen"; tests replace it.
     var confirmOpening: ((_ count: Int, _ proceed: @escaping () -> Void) -> Void)?
+    /// Brings the window to the front before the preview opens from its menu; tests replace it.
+    var bringToFront: (() -> Void)?
     let preview = PreviewController()
 
     /// A navigation that has not finished: from the request until the rows are shown and the
@@ -477,8 +479,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             self?.go(to: folder.appendingPathComponent(item.name, isDirectory: true))
         }
         actions.preview = { [weak self] folder, items in
-            // The window has to be key, or the system hands the panel to another window.
-            self?.window?.makeKey()
+            // The window has to be key and main, or the system hands the panel to another window.
+            if let self { (self.bringToFront ?? { self.window?.makeKeyAndOrderFront(nil) })() }
             self?.preview.show(items, in: folder)
         }
         actions.copyPath = { [weak self] folder, items in self?.copy(ContextMenu.pathText(for: items, in: folder)) }
