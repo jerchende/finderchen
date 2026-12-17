@@ -864,7 +864,7 @@ extension RenameTests {
         s.window.list.showSelection(["a.txt"])
         let one = s.window.list.contextMenu(forRow: 0)
         let titles = one.items.map(\.title)
-        XCTAssertEqual(titles, ["Öffnen", "", "Vorschau", "Umbenennen", "Pfad kopieren"])
+        XCTAssertEqual(titles, ["Öffnen", "", "Vorschau", "Umbenennen", "Pfad kopieren", "", "In den Papierkorb", "", "Neuer Ordner"])
         one.fire(at: try XCTUnwrap(titles.firstIndex(of: "Umbenennen")))
         XCTAssertEqual(s.window.renameSession?.item.name, "a.txt")
         escape(try XCTUnwrap(s.window.renameSession))

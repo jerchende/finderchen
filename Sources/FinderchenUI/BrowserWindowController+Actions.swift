@@ -55,6 +55,9 @@ extension BrowserWindowController {
             }
         }
         actions.copyPath = { [weak self] folder, items in self?.copy(ContextMenu.pathText(for: items, in: folder)) }
+        actions.trash = { [weak self] folder, items in self?.trashFromMenu(items, in: folder) }
+        actions.newFolder = { [weak self] folder, _ in self?.newFolderFromMenu(in: folder) }
+        actions.canChangeFiles = { [weak self] in self?.canChangeFiles ?? false }
         return actions
     }
 
@@ -204,6 +207,11 @@ extension BrowserWindowController {
             let volume = ejectableVolume
             item.title = volume.map { Strings.ejectNamed($0.name) } ?? Strings.eject
             return volume != nil
+        case #selector(BrowserActions.newFolder(_:)): return canChangeFiles
+        // In a text ⌘⌫ and ⌘Z belong to the text; the actions hand them on.
+        case #selector(BrowserActions.moveToTrash(_:)):
+            return window?.firstResponder is NSTextView || (canChangeFiles && !list.selectedItems.isEmpty)
+        case #selector(BrowserActions.undoOperation(_:)): return validateUndo(item)
         case #selector(BrowserActions.toggleHiddenFiles(_:)):
             item.state = services.view.value.showHidden ? .on : .off
             return true

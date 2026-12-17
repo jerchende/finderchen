@@ -215,6 +215,10 @@ final class PathBar: NSView, NSTextFieldDelegate {
         field.isHidden = true
         field.focusRingType = .default
         field.bezelStyle = .roundedBezel
+        // One line that scrolls: a long path must not wrap, or ⌘⌫ would delete only its last visual line.
+        field.usesSingleLineMode = true
+        field.cell?.wraps = false
+        field.cell?.isScrollable = true
         addSubview(field)
 
         errorLabel.font = .systemFont(ofSize: 12)

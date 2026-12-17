@@ -301,6 +301,12 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         renderedFilter = model.filter
     }
 
+    /// Clears the filter, as the ✕ of its chip does.
+    func clearFilter() {
+        typing = false
+        setFilter("")
+    }
+
     /// Typing does not always report a change (when the rows stay the same), so the list looks
     /// after the highlight and the status bar itself.
     private func setFilter(_ filter: String) {

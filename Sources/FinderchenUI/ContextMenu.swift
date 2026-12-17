@@ -13,6 +13,11 @@ enum ContextMenu {
         var copyPath: (URL, [FileItem]) -> Void = { _, _ in }
         /// Without it the menu has no "Umbenennen".
         var rename: ((URL, [FileItem]) -> Void)?
+        /// Without them the menu has no "In den Papierkorb" and no "Neuer Ordner".
+        var trash: ((URL, [FileItem]) -> Void)?
+        var newFolder: ((URL, [FileItem]) -> Void)?
+        /// The same rule as in the main menu: whether commands that change files are on.
+        var canChangeFiles: () -> Bool = { true }
     }
 
     /// No items stands for empty space: only the path of the shown folder can be copied.
@@ -21,9 +26,13 @@ enum ContextMenu {
     ) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        func add(_ title: String, _ run: @escaping (URL, [FileItem]) -> Void) {
-            menu.addItem(ActionItem(title) { run(folder, items) })
+        @discardableResult
+        func add(_ title: String, _ run: @escaping (URL, [FileItem]) -> Void) -> NSMenuItem {
+            let item = ActionItem(title) { run(folder, items) }
+            menu.addItem(item)
+            return item
         }
+        let canChange = actions.canChangeFiles()
         if !items.isEmpty {
             add(Strings.open, actions.open)
             if items.count == 1 {
@@ -37,7 +46,20 @@ enum ContextMenu {
             add(Strings.preview, actions.preview)
             if items.count == 1, let rename = actions.rename { add(Strings.rename, rename) }
         }
+        guard !items.isEmpty else {
+            if let newFolder = actions.newFolder { add(Strings.newFolder, newFolder).isEnabled = canChange }
+            add(Strings.copyPath, actions.copyPath)
+            return menu
+        }
         add(Strings.copyPath, actions.copyPath)
+        if let trash = actions.trash {
+            menu.addItem(.separator())
+            add(Strings.moveToTrash, trash).isEnabled = canChange
+        }
+        if let newFolder = actions.newFolder {
+            menu.addItem(.separator())
+            add(Strings.newFolder, newFolder).isEnabled = canChange
+        }
         return menu
     }
 

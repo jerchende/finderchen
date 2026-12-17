@@ -206,3 +206,221 @@ private extension FileItem {
         return copy
     }
 }
+
+// MARK: - New folder, Trash, undo
+
+extension BrowserWindowController {
+    /// Commands that change files act on the folder on screen. They are off while another folder is opening, while
+    /// the list shows an error, and while the volume is being ejected. The main menu and the context menu ask here.
+    var canChangeFiles: Bool {
+        guard model.state == .loaded, model.requestedFolder.isSamePlace(as: model.folder) else { return false }
+        return sidebarSource.ejectionRefusal(for: model.folder) == nil
+    }
+
+    /// The window the dialogs of a job started here go to; `nil` once it is closed.
+    var dialogWindow: @MainActor () -> NSWindow? {
+        { [weak self] in
+            guard let self, !self.isClosed else { return nil }
+            return self.window
+        }
+    }
+
+    /// A text that has the focus (the field of a rename, the path field): ⌘⌫ and ⌘Z belong to it. `undo:` cannot
+    /// be used for this, `NSWindow` takes it before the controller sees it.
+    private var focusedText: NSTextView? { window?.firstResponder as? NSTextView }
+
+    @objc func newFolder(_ sender: Any?) {
+        createFolder(in: model.folder)
+    }
+
+    @objc func moveToTrash(_ sender: Any?) {
+        if let text = focusedText {
+            text.deleteToBeginningOfLine(sender)
+            return
+        }
+        trash(list.selectedItems, in: model.folder)
+    }
+
+    @objc func undoOperation(_ sender: Any?) {
+        if let text = focusedText {
+            if let manager = text.undoManager, manager.canUndo { manager.undo() } else { beep() }
+            return
+        }
+        guard let action = services.operations.undoAction else {
+            beep()
+            return
+        }
+        let folder = model.folder
+        run(.undo(action), requested: [], in: folder) { center, dialogs in await center.undo(decider: dialogs) }
+    }
+
+    /// The undo item follows the history whenever the menu is looked at; while a text is edited it is the text's.
+    func validateUndo(_ item: NSMenuItem) -> Bool {
+        if let text = focusedText {
+            item.title = Strings.undo
+            return text.undoManager?.canUndo ?? false
+        }
+        let action = services.operations.undoAction
+        item.title = Strings.undoTitle(for: action)
+        return action != nil
+    }
+
+    // MARK: New folder
+
+    /// Creates a folder with the first free name of "Neuer Ordner", "Neuer Ordner 2", … and opens the field on it
+    /// as soon as the list shows it. Creating and naming stay two steps for ⌘Z.
+    func createFolder(in folder: URL) {
+        guard canChangeFiles, folder.isSamePlace(as: model.folder) else {
+            beep()
+            return
+        }
+        if let open = renameSession {
+            guard open.phase == .editing else {
+                beep()
+                return
+            }
+            open.commitAndDetach()
+        }
+        if pathBar.isEditing { pathBar.cancelEditing() }
+        if !model.filter.isEmpty { list.clearFilter() }
+        let names = Set(list.items.map(\.name))
+        var first = Strings.newFolderName
+        if names.contains(first) { first = FileNames.numberedName(of: first, isFolder: true, isTaken: names.contains) }
+        let center = services.operations
+        Task { @MainActor [weak self] in
+            var name = first
+            // A name taken meanwhile tries the next; the limit only guards against a volume that says "taken" to all.
+            for _ in 0..<100 {
+                if let self, self.isShowing(folder) { self.model.select(whenShown: [name]) }
+                let result = await center.createFolder(named: name, in: folder)
+                switch result {
+                case let .success(url):
+                    self?.newFolderCreated(url.lastPathComponent, in: folder)
+                    return
+                case let .failure(failure) where failure.reason == .taken:
+                    name = FileNames.numberedName(of: name, isFolder: true) { _ in false }
+                case let .failure(failure):
+                    if let self, self.isShowing(folder) { self.model.select(whenShown: []) }
+                    self?.showEnd(JobEnd(.newFolder, requested: [], outcome: Self.failed(failure)))
+                    return
+                }
+            }
+        }
+    }
+
+    private static func failed(_ failure: FileFailure) -> OperationOutcome {
+        var outcome = OperationOutcome()
+        outcome.failure = failure
+        return outcome
+    }
+
+    func isShowing(_ folder: URL) -> Bool {
+        !isClosed && model.folder.isSamePlace(as: folder) && model.requestedFolder.isSamePlace(as: folder)
+    }
+
+    private func newFolderCreated(_ name: String, in folder: URL) {
+        guard isShowing(folder) else { return }
+        pendingNewFolder = (folder, name)
+        openNewFolderField()
+    }
+
+    /// After every change of the list: the field opens on the new folder once its row is there. A change of
+    /// folder gives it up.
+    func openNewFolderField() {
+        guard let pending = pendingNewFolder else { return }
+        guard isShowing(pending.folder) else {
+            if !model.requestedFolder.isSamePlace(as: pending.folder) { pendingNewFolder = nil }
+            return
+        }
+        guard model.state == .loaded, let row = list.items.first(where: { $0.name == pending.name }) else { return }
+        pendingNewFolder = nil
+        if let open = renameSession, open.phase != .editing { return }
+        beginRename(of: row, chain: nil)
+    }
+
+    // MARK: Trash
+
+    /// Moves `items` of `folder` to the Trash without asking. Afterwards the row after them is selected (the one
+    /// before when there is none), so that ⌘⌫ can follow ⌘⌫; that is decided now, at the key press.
+    func trash(_ items: [FileItem], in folder: URL) {
+        guard canChangeFiles, folder.isSamePlace(as: model.folder), !items.isEmpty else {
+            beep()
+            return
+        }
+        let names = Set(items.map(\.name))
+        let rows = list.items
+        let positions = rows.indices.filter { names.contains(rows[$0].name) }
+        var next: String?
+        if let last = positions.last { next = rows[(last + 1)...].first { !names.contains($0.name) }?.name }
+        if next == nil, let first = positions.first { next = rows[..<first].last { !names.contains($0.name) }?.name }
+        afterRenames(of: items) { [weak self] items in self?.startTrash(items, in: folder, next: next) }
+    }
+
+    private func startTrash(_ items: [FileItem], in folder: URL, next: String?) {
+        let urls = items.map { folder.appendingPathComponent($0.name, isDirectory: $0.kind != .file) }
+        if isShowing(folder) { model.select(whenShown: next.map { [$0] } ?? []) }
+        run(.trash, requested: urls, in: folder) { center, dialogs in await center.trash(urls, decider: dialogs) }
+    }
+
+    /// "In den Papierkorb" and "Neuer Ordner" in the context menu, built for `items` of `folder`.
+    func trashFromMenu(_ items: [FileItem], in folder: URL) { trash(items, in: folder) }
+    func newFolderFromMenu(in folder: URL) { createFolder(in: folder) }
+
+    // MARK: Jobs
+
+    /// Starts a job whose questions show on this window, and says how it ended. `nil` from `start` means there
+    /// was nothing to do.
+    private func run(
+        _ kind: JobKind, requested: [URL], in folder: URL,
+        _ start: @escaping @MainActor (OperationCenter, OperationDialogs) async -> OperationOutcome?
+    ) {
+        let dialogs = OperationDialogs(window: dialogWindow, kind: kind, queue: services.dialogs)
+        lastDialogs = dialogs
+        let queue = services.dialogs
+        let center = services.operations
+        let elsewhere = showElsewhere
+        Task { @MainActor [weak self] in
+            guard let outcome = await queue.run(dialogs, { await start(center, dialogs) }) else {
+                self?.beep()
+                return
+            }
+            let end = JobEnd(kind, requested: requested, outcome: outcome)
+            guard let self else {
+                if let status = end.status { elsewhere?(status) }
+                if let sheet = end.sheet { queue.show(sheet, window: { nil }) { _ in } }
+                return
+            }
+            self.showEnd(end)
+            switch kind {
+            case .trash where !outcome.skipped.isEmpty:
+                // What stayed stays selected.
+                self.select(outcome.skipped, in: folder)
+            case .undo:
+                // What came back, here if this window shows its folder; other windows only reload.
+                let shown = outcome.placed.filter { $0.deletingLastPathComponent().isSamePlace(as: self.model.folder) }
+                if !shown.isEmpty { self.select(shown, in: self.model.folder) }
+            default:
+                break
+            }
+        }
+    }
+
+    /// The message on this window's status bar (another window's once this one is closed), the sheet on this one.
+    func showEnd(_ end: JobEnd) {
+        if let status = end.status {
+            if isClosed { showElsewhere?(status) } else { list.statusBar.showMessage(status) }
+        }
+        if let sheet = end.sheet { services.dialogs.show(sheet, window: dialogWindow) { _ in } }
+    }
+
+    /// Selects the items now when the list shows them all, else with the load that brings them.
+    private func select(_ urls: [URL], in folder: URL) {
+        guard isShowing(folder) else { return }
+        let names = Set(urls.map(\.lastPathComponent))
+        if names.isSubset(of: Set(list.items.map(\.name))) {
+            list.showSelection(names)
+        } else {
+            model.select(whenShown: names)
+        }
+    }
+}

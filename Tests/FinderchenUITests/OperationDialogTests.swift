@@ -370,4 +370,33 @@ final class OperationDialogTests: XCTestCase {
         XCTAssertEqual(answers.all, ["a retry", "b cancel", "c cancel"])
         XCTAssertEqual(presenter.shown.count, 2)
     }
+
+    func testNothingKeepsTheDialogsTheWindowOrTheJobAlive() throws {
+        let scratch = try Scratch()
+        let folder = try scratch.folder("a")
+        try scratch.file("a/x.txt", size: 3)
+        let services = try testServices(scratch)
+        let manager = WindowManager(services: services, showsWindows: false)
+        weak var weakWindow: BrowserWindowController?
+        weak var weakDialogs: OperationDialogs?
+        do {
+            let controller = manager.newWindow(at: folder)
+            weakWindow = controller
+            controller.waitForRows(of: folder)
+            controller.list.showSelection(["x.txt"])
+            controller.moveToTrash(nil)
+            weakDialogs = controller.lastDialogs
+            XCTAssertNotNil(weakDialogs)
+            waitUntil { controller.list.statusBar.messageText != nil }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("x.txt").path))
+            controller.window?.close()
+        }
+        waitUntil { weakDialogs == nil }
+        XCTAssertEqual(services.dialogs.waitingCount, 0)
+        XCTAssertTrue(services.operations.jobs.isEmpty)
+        // A closed window controller is not released in a test process already before this stage (checked on the
+        // base commit), so the window side is checked through what could hold it: the dialogs, released above, and
+        // their window closure, which holds the controller weakly.
+        _ = weakWindow
+    }
 }

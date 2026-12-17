@@ -339,7 +339,9 @@ final class BrowserWindowTests: XCTestCase {
         let log = OpenerLog()
         let window = controller(at: a, try testServices(scratch, opened: log))
         let menu = window.list.contextMenu(forRow: 0)
-        XCTAssertEqual(menu.items.map(\.title), ["Öffnen", "Paketinhalt zeigen", "", "Vorschau", "Umbenennen", "Pfad kopieren"])
+        XCTAssertEqual(
+            menu.items.map(\.title),
+            ["Öffnen", "Paketinhalt zeigen", "", "Vorschau", "Umbenennen", "Pfad kopieren", "", "In den Papierkorb", "", "Neuer Ordner"])
         menu.fire(at: 1)
         let package = a.appendingPathComponent("Thing.app", isDirectory: true)
         window.waitForRows(of: package)
@@ -359,14 +361,14 @@ final class BrowserWindowTests: XCTestCase {
         let window = controller(at: a, services)
         window.list.table.selectAll(nil)
         let menu = window.list.contextMenu(forRow: 0)
-        menu.fire(at: menu.numberOfItems - 1)
+        menu.fire(at: menu.indexOfItem(withTitle: "Pfad kopieren"))
         XCTAssertEqual(services.pasteboard.string(forType: .string), "\(a.path)/dir\n\(a.path)/one.txt")
         // The system adds its own names for plain text; no file URL or anything else is written.
         let types = Set((services.pasteboard.types ?? []).map(\.rawValue))
         XCTAssertTrue(types.isSubset(of: ["public.utf8-plain-text", "NSStringPboardType"]), "\(types)")
         XCTAssertEqual(services.pasteboard.pasteboardItems?.count, 1)
         let empty = window.list.contextMenu(forRow: -1)
-        empty.fire(at: 0)
+        empty.fire(at: empty.indexOfItem(withTitle: "Pfad kopieren"))
         XCTAssertEqual(services.pasteboard.string(forType: .string), a.path)
     }
 

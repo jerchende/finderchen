@@ -103,6 +103,7 @@ extension BrowserWindowController {
             cleaningWanted = false
             services.operations.cleanLeftovers(in: model.folder)
         }
+        openNewFolderField()
         refreshPathBar()
         refreshNavigationControls()
     }

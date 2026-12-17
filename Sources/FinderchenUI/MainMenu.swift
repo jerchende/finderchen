@@ -15,6 +15,9 @@ import AppKit
     func goForward(_ sender: Any?)
     func goToEnclosingFolder(_ sender: Any?)
     func enterPath(_ sender: Any?)
+    func newFolder(_ sender: Any?)
+    func moveToTrash(_ sender: Any?)
+    func undoOperation(_ sender: Any?)
 }
 
 enum MainMenu {
@@ -70,11 +73,13 @@ enum MainMenu {
     private static func fileMenu() -> NSMenu {
         let menu = NSMenu()
         add(menu, Strings.newWindow, #selector(BrowserActions.newBrowserWindow(_:)), "n")
+        add(menu, Strings.newFolder, #selector(BrowserActions.newFolder(_:)), "n", [.command, .shift])
         add(menu, Strings.open, #selector(BrowserActions.openSelection(_:)), functionKey(NSDownArrowFunctionKey))
         add(menu, Strings.preview, #selector(BrowserActions.togglePreview(_:)), "y")
         add(menu, Strings.rename, #selector(BrowserActions.renameSelection(_:)), "r", [.command, .shift])
         menu.addItem(.separator())
         add(menu, Strings.copyPath, #selector(BrowserActions.copyPath(_:)), "c", [.command, .option])
+        add(menu, Strings.moveToTrash, #selector(BrowserActions.moveToTrash(_:)), "\u{8}")
         add(menu, Strings.eject, #selector(BrowserActions.ejectVolume(_:)), "e")
         menu.addItem(.separator())
         add(menu, Strings.closeWindow, #selector(NSWindow.performClose(_:)), "w")
@@ -83,6 +88,9 @@ enum MainMenu {
 
     private static func editMenu() -> NSMenu {
         let menu = NSMenu()
+        // Not `undo:`: the window takes that before the controller sees it.
+        add(menu, Strings.undo, #selector(BrowserActions.undoOperation(_:)), "z")
+        menu.addItem(.separator())
         add(menu, Strings.cut, #selector(NSText.cut(_:)), "x")
         add(menu, Strings.copy, #selector(NSText.copy(_:)), "c")
         add(menu, Strings.paste, #selector(NSText.paste(_:)), "v")

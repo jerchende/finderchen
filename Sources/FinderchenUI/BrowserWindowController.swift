@@ -69,6 +69,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// Brings the window to the front before the preview opens from its menu; tests replace it.
     var bringToFront: (() -> Void)?
     let preview = PreviewController()
+    /// A command that cannot act here; tests count it.
+    var beep: () -> Void = { NSSound.beep() }
+    /// The dialogs of the job started last here, for tests.
+    weak var lastDialogs: OperationDialogs?
+    /// A new folder whose field opens as soon as the list shows its row.
+    var pendingNewFolder: (folder: URL, name: String)?
 
     /// A navigation that has not finished: from the request until the rows are shown and the
     /// selection and scroll position are applied.
