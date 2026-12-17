@@ -54,7 +54,7 @@ enum MainMenu {
 
     private static func appMenu() -> NSMenu {
         let menu = NSMenu()
-        add(menu, Strings.about, #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
+        add(menu, Strings.about, #selector(AppDelegate.showAbout(_:)))
         menu.addItem(.separator())
         add(menu, Strings.diskAccessMenu, #selector(BrowserActions.showDiskAccessHint(_:)))
         menu.addItem(.separator())

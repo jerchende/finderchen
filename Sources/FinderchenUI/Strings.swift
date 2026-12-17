@@ -7,6 +7,7 @@ enum Strings {
 
     // App menu
     static let about = "Über finderchen"
+    static func built(at time: String) -> String { "Gebaut am \(time) Uhr" }
     static let hide = "finderchen ausblenden"
     static let hideOthers = "Andere ausblenden"
     static let showAll = "Alle einblenden"

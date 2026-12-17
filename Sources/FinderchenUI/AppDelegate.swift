@@ -47,6 +47,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         openHomeWindow()
     }
 
+    /// "Über finderchen" in the app menu.
+    @objc func showAbout(_ sender: Any?) {
+        let built = BuildInfo.date(in: Bundle.main.infoDictionary)
+        NSApp.orderFrontStandardAboutPanel(options: BuildInfo.aboutOptions(built: built))
+    }
+
     /// "Festplattenvollzugriff …" in the app menu.
     @objc func showDiskAccessHint(_ sender: Any?) {
         accessHint?.showOnRequest()

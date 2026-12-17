@@ -13,6 +13,7 @@ xcodebuild \
     -configuration Release \
     -derivedDataPath build/DerivedData \
     CODE_SIGN_IDENTITY=- \
+    FINDERCHEN_BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     build
 
 rm -rf build/finderchen.app

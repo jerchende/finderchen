@@ -33,6 +33,8 @@ targets:
         CFBundleDisplayName: finderchen
         CFBundleDevelopmentRegion: de
         LSApplicationCategoryType: public.app-category.utilities
+        # Set by scripts/build.sh, shown in the about panel.
+        FinderchenBuildDate: $(FINDERCHEN_BUILD_DATE)
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.erchen.finderchen

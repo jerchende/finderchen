@@ -19,6 +19,7 @@ enum Formatters {
 
     private static let time = formatter("HH:mm")
     private static let full = formatter("dd.MM.yy, HH:mm")
+    private static let build = formatter("dd.MM.yyyy 'um' HH:mm")
 
     /// Start of yesterday, today and tomorrow for the day of the last `now`; the calendar is only
     /// asked again when `now` falls on another day.
@@ -51,6 +52,9 @@ enum Formatters {
         if date >= days.yesterday && date < days.today { return "\(Strings.yesterday), \(time.string(from: date))" }
         return full.string(from: date)
     }
+
+    /// "17.12.2026 um 08:34", for the about panel.
+    static func buildTime(_ date: Date) -> String { build.string(from: date) }
 
     /// Decimal units like the Finder: "812 Byte", "182 KB", "18,4 MB", "128 GB"; "–" for nil.
     static func size(_ bytes: Int64?) -> String {
