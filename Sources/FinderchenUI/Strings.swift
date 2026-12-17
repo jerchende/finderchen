@@ -159,6 +159,20 @@ enum Strings {
     static func ejectBlockedByWindow(_ name: String) -> String {
         "\(name) lässt sich nicht auswerfen: \(appName) benutzt es noch."
     }
+
+    /// A job or a reception of finderchen uses the volume: it is not ejected.
+    static func volumeInUse(_ name: String, by use: SidebarSource.VolumeUse) -> String {
+        let purpose: String
+        switch use {
+        case .copying: purpose = "zum Kopieren"
+        case .moving: purpose = "zum Verschieben"
+        case .trashing: purpose = "für den Papierkorb"
+        case .renaming: purpose = "zum Umbenennen"
+        case .creatingFolder: purpose = "für einen neuen Ordner"
+        case .receiving: purpose = "zum Empfangen"
+        }
+        return "\u{201E}\(name)\u{201C} wird noch \(purpose) benutzt."
+    }
 }
 
 // MARK: - Renaming
@@ -202,6 +216,7 @@ extension Strings {
         case .changed: return "\(file) hat sich inzwischen verändert. Es wurde nichts angefasst."
         case .noTrash: return "Auf diesem Laufwerk gibt es keinen Papierkorb für \(file)."
         case .unsupportedKind: return "\(file) ist von einer Art, die finderchen nicht bearbeiten kann."
+        case let .ejecting(volume): return "\(quoted(volume)) wird gerade ausgeworfen."
         case let .other(code):
             return otherMessage(code: Int32(code), file: file)
         }

@@ -21,9 +21,9 @@ final class WindowManager {
         self.services = services
         self.showsWindows = showsWindows
         sidebar = SidebarSource(services: services)
-        sidebar.leaveVolume = { [weak self] volume in await self?.leaveVolume(volume) ?? true }
-        sidebar.isUsingVolume = { [weak self] volume in
-            self?.controllers.contains { volume.contains($0.model.folder) || volume.contains($0.model.requestedFolder) } ?? false
+        sidebar.leaveVolume = { [weak self] volume, device in await self?.leaveVolume(volume, device: device) ?? true }
+        sidebar.isUsingVolume = { [weak self] volume, device in
+            self?.controllers.contains { $0.isOn(volume, device: device) } ?? false
         }
         // The dialogs follow the jobs, so that a cancelled job closes its dialog; they hand every change of the
         // center on through `dialogs.onJobsChanged`, which stays free for the display of running jobs.
@@ -193,12 +193,12 @@ final class WindowManager {
     /// Sends every window that shows something on the volume to the home folder, all at the same
     /// time, and returns once they have let go of it. False when a window did not within the limit:
     /// the volume must not be ejected then.
-    func leaveVolume(_ volume: URL, limit: TimeInterval = 5) async -> Bool {
+    func leaveVolume(_ volume: URL, device: Int32? = nil, limit: TimeInterval = 5) async -> Bool {
         let affected = controllers
         let home = services.home
         return await withTaskGroup(of: Bool.self) { group in
             for controller in affected {
-                group.addTask { @MainActor in await controller.leave(volume, home: home, limit: limit) }
+                group.addTask { @MainActor in await controller.leave(volume, device: device, home: home, limit: limit) }
             }
             var all = true
             for await released in group where !released { all = false }

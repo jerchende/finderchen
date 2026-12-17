@@ -88,6 +88,59 @@ final class ProgressGate: @unchecked Sendable {
     }
 }
 
+/// The volumes that are being ejected, for the check every job makes on its own thread before its first change. The
+/// main thread sets a mark before it looks at the places of the jobs, so a job is either among them or sees the mark.
+final class EjectMarks: @unchecked Sendable {
+    struct Mark {
+        let volume: URL
+        /// `st_dev` of the volume, `nil` when it could not be read: then only the path counts.
+        let device: Int32?
+        let name: String
+    }
+
+    private let lock = NSLock()
+    private var marks: [Mark] = []
+
+    func add(_ mark: Mark) {
+        lock.lock()
+        marks.removeAll { $0.volume.isSamePlace(as: mark.volume) }
+        marks.append(mark)
+        lock.unlock()
+    }
+
+    func remove(_ volume: URL) {
+        lock.lock()
+        marks.removeAll { $0.volume.isSamePlace(as: volume) }
+        lock.unlock()
+    }
+
+    private var current: [Mark] {
+        lock.lock()
+        defer { lock.unlock() }
+        return marks
+    }
+
+    /// The failure for the first of `places` that lies on a marked volume, by path or by the device of its nearest
+    /// existing folder; `nil` without marks, at no cost. Reads the file system: on the job's thread only.
+    func failure(for places: [URL]) -> FileFailure? {
+        let marks = current
+        guard !marks.isEmpty else { return nil }
+        for place in places {
+            if let mark = marks.first(where: { $0.volume.contains(place) }) {
+                return FileFailure(url: place, reason: .ejecting(mark.name))
+            }
+        }
+        guard marks.contains(where: { $0.device != nil }) else { return nil }
+        for place in places {
+            guard let device = Volumes.nearestFolderDevice(place) else { continue }
+            if let mark = marks.first(where: { $0.device == device }) {
+                return FileFailure(url: place, reason: .ejecting(mark.name))
+            }
+        }
+        return nil
+    }
+}
+
 /// The decider a job hands to its work. It tells the center while a question is open, and once the job is
 /// cancelled it asks nothing more and turns a late answer into a cancel, so nothing acts on it.
 struct JobDecider: TransferDecider {
@@ -202,6 +255,8 @@ final class JobRecord {
     var folder: URL
     /// `URL.volumeKey` of every place the job reads or writes.
     var volumes: Set<String>
+    /// Every place the job reads or writes, as given; set with `volumes`.
+    var places: [URL]
     var phase: Phase
     /// Handed to the queue of transfers across volumes: an undo does not wait for it.
     var isQueued = false
@@ -228,14 +283,15 @@ final class JobRecord {
     var notStarted: (report: JobReport, resume: () -> Void)?
 
     init(
-        id: Int, kind: Kind, action: UndoEntry.Action, folder: URL, volumes: Set<String>, phase: Phase,
+        id: Int, kind: Kind, action: UndoEntry.Action, folder: URL, places: [URL], phase: Phase,
         trasher: any Trasher, now: @escaping @Sendable () -> TimeInterval, progressInterval: TimeInterval
     ) {
         self.id = id
         self.kind = kind
         self.action = action
         self.folder = folder
-        self.volumes = volumes
+        self.places = places
+        volumes = Set(places.map(\.volumeKey))
         self.phase = phase
         self.trasher = RecordingTrasher(trasher)
         progressGate = ProgressGate(now: now, interval: progressInterval)
@@ -253,6 +309,7 @@ final class JobRecord {
 
     var job: OperationCenter.Job {
         OperationCenter.Job(
-            id: id, action: action, folder: folder, state: state, progress: progress, isCancelled: isCancelled)
+            id: id, action: action, folder: folder, state: state, progress: progress, isCancelled: isCancelled,
+            places: places)
     }
 }

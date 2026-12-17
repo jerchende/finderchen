@@ -129,6 +129,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         sidebarSource = source
         sidebar = SidebarController(source: source)
         let model = FolderModel()
+        model.deviceOf = services.folderDevice
         self.model = model
         model.showHidden = services.view.value.showHidden
         model.sortFor = { [sorts = services.sorts] folder in sorts.value.order(for: folder) }
@@ -248,13 +249,21 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         }
     }
 
+    /// Whether the window shows or opens a folder on `volume`: by path, and by the device of the folder on screen
+    /// (`device` is the volume's), so that a volume reached through a link counts. No file access.
+    func isOn(_ volume: URL, device: Int32?) -> Bool {
+        if volume.contains(model.folder) || volume.contains(model.requestedFolder) { return true }
+        guard let device, let shown = model.folderDevice else { return false }
+        return shown == device
+    }
+
     /// Sends the window to the home folder. Returns true once the rows of `volume` are gone, false
     /// when that did not happen within `limit`.
-    func leave(_ volume: URL, home: URL, limit: TimeInterval = 5) async -> Bool {
-        guard volume.contains(model.folder) || volume.contains(model.requestedFolder) else { return true }
+    func leave(_ volume: URL, device: Int32? = nil, home: URL, limit: TimeInterval = 5) async -> Bool {
+        guard isOn(volume, device: device) else { return true }
         go(to: home)
         let deadline = Date().addingTimeInterval(limit)
-        while volume.contains(model.folder) || volume.contains(model.requestedFolder) {
+        while isOn(volume, device: device) {
             if Date() >= deadline { return false }
             try? await Task.sleep(nanoseconds: 10_000_000)
         }

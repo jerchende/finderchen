@@ -835,7 +835,7 @@ final class SidebarEjectTests: XCTestCase {
 
     func testAWindowBackOnTheVolumeBlocksTheEjectRightBeforeIt() throws {
         let s = try makeSetup()
-        s.manager.sidebar.isUsingVolume = { _ in true }
+        s.manager.sidebar.isUsingVolume = { _, _ in true }
         s.window.ejectVolume(nil)
         waitUntil { !s.sheets.alerts.isEmpty }
         XCTAssertEqual(s.sheets.alerts[0].messageText, "Backup lässt sich nicht auswerfen: finderchen benutzt es noch.")
@@ -948,7 +948,7 @@ final class SidebarEjectTests: XCTestCase {
 
     func testWindowThatDoesNotLetGoBlocksTheEject() throws {
         let s = try makeSetup()
-        s.manager.sidebar.leaveVolume = { _ in false }
+        s.manager.sidebar.leaveVolume = { _, _ in false }
         s.window.ejectVolume(nil)
         waitUntil { !s.sheets.alerts.isEmpty }
         XCTAssertEqual(s.sheets.alerts[0].messageText, "Backup lässt sich nicht auswerfen: finderchen benutzt es noch.")

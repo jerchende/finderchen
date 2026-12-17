@@ -22,8 +22,7 @@ extension OperationCenter {
         _ kind: JobRecord.Kind, action: UndoEntry.Action, folder: URL, places: [URL], phase: JobRecord.Phase = .waiting
     ) -> JobRecord {
         let record = JobRecord(
-            id: nextID, kind: kind, action: action, folder: folder, volumes: Set(places.map(\.volumeKey)),
-            phase: phase, trasher: environment.trasher, now: now, progressInterval: progressInterval)
+            id: nextID, kind: kind, action: action, folder: folder, places: places, phase: phase, trasher: environment.trasher, now: now, progressInterval: progressInterval)
         nextID += 1
         records[record.id] = record
         order.append(record.id)
@@ -168,7 +167,8 @@ extension OperationCenter {
         record.action = entry.action
         record.waitsFor = nil
         record.folder = Self.folder(of: entry)
-        record.volumes = Set(Self.places(of: entry.steps).map(\.volumeKey))
+        record.places = Self.places(of: entry.steps)
+        record.volumes = Set(record.places.map(\.volumeKey))
         record.notStarted = (
             JobReport(entry: entry, order: taken.order, lastFailure: taken.lastFailure),
             { continuation.resume(returning: Self.cancelled) }
@@ -177,8 +177,19 @@ extension OperationCenter {
         let runner = UndoRunner(
             environment: jobEnvironment(record), control: control, decider: jobDecider(record, decider),
             progress: progressReporter(record))
+        let marks = ejectMarks
+        let places = record.places
         record.launch = { [unowned self] in
             start(record, on: .undo) {
+                if let failure = marks.failure(for: places) {
+                    // Refused before any change: the entry goes back as it was and does not count towards giving up.
+                    var outcome = OperationOutcome()
+                    outcome.failure = failure
+                    outcome.undone = entry.action
+                    let report = JobReport(entry: entry, order: taken.order, lastFailure: taken.lastFailure, failed: true)
+                    let final = outcome
+                    return (report, { continuation.resume(returning: final) })
+                }
                 let (remaining, result) = runner.run(entry)
                 var outcome = Self.marked(result, control)
                 outcome.undone = entry.action

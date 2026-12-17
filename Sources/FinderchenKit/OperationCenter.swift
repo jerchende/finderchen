@@ -22,6 +22,8 @@ public final class OperationCenter {
         public var progress: TransferProgress
         /// Cancelled and still ending: a question it shows can be closed.
         public var isCancelled: Bool
+        /// Every place it reads or writes: sources and target, the items of a trash, the places of an undo's entry.
+        public var places: [URL] = []
     }
 
     /// Where a job's work runs.
@@ -87,6 +89,8 @@ public final class OperationCenter {
     let queue = DispatchQueue(label: "net.erchen.finderchen.queue", qos: .userInitiated)
     /// Folders whose leftovers were cleaned since the start.
     var cleanedFolders: Set<String> = []
+    /// Volumes that are being ejected; every job checks them before its first change.
+    let ejectMarks = EjectMarks()
 
     public convenience init(environment: OperationEnvironment) {
         self.init(environment: environment, isAlive: Leftovers.isAlive, now: { ProcessInfo.processInfo.systemUptime })
@@ -116,13 +120,28 @@ public final class OperationCenter {
         return records.values.contains { $0.volumes.contains(key) }
     }
 
+    /// The volume at `volume` is being ejected: from now on every job whose places lie on it, by path or by the
+    /// device of their nearest existing folder, fails with `.ejecting(name)` before its first change. Jobs that are
+    /// past that check are in `jobs` already. `device` is the volume's `st_dev`, `nil` when it could not be read.
+    public func markEjecting(_ volume: URL, device: Int32?, name: String) {
+        ejectMarks.add(EjectMarks.Mark(volume: volume, device: device, name: name))
+    }
+
+    public func unmarkEjecting(_ volume: URL) {
+        ejectMarks.remove(volume)
+    }
+
     // MARK: - Operations
 
     public func rename(_ item: URL, to name: String) async -> Result<URL, FileFailure> {
         let folder = item.deletingLastPathComponent()
         return await withCheckedContinuation { continuation in
             let record = makeRecord(.quick, action: .rename, folder: folder, places: [item])
+            let marks = ejectMarks
             start(record, on: .names(item.volumeKey)) {
+                if let failure = marks.failure(for: [item]) {
+                    return (JobReport(), { continuation.resume(returning: .failure(failure)) })
+                }
                 let (result, step, moved) = FileJobs.rename(item, to: name)
                 var report = JobReport(folders: [folder])
                 if case .success(let renamed) = result, moved {
@@ -137,7 +156,11 @@ public final class OperationCenter {
     public func createFolder(named name: String, in folder: URL) async -> Result<URL, FileFailure> {
         await withCheckedContinuation { continuation in
             let record = makeRecord(.quick, action: .newFolder, folder: folder, places: [folder])
+            let marks = ejectMarks
             start(record, on: .names(folder.volumeKey)) {
+                if let failure = marks.failure(for: [folder]) {
+                    return (JobReport(), { continuation.resume(returning: .failure(failure)) })
+                }
                 let (result, step) = FileJobs.createFolder(named: name, in: folder)
                 let entry = step.map { UndoEntry(action: .newFolder, steps: [$0]) }
                 return (JobReport(entry: entry, folders: [folder]), { continuation.resume(returning: result) })
@@ -157,9 +180,11 @@ public final class OperationCenter {
             let lane = lane(forTrash: items)
             let id = record.id
             let hooks = hooks
+            let marks = ejectMarks
             DispatchQueue.global(qos: .userInitiated).async {
                 let result: Result<Lane, Error>
                 do {
+                    if let failure = marks.failure(for: items) { throw failure }
                     try run.prepare()
                     result = .success(lane)
                 } catch {
@@ -167,7 +192,15 @@ public final class OperationCenter {
                 }
                 self.post {
                     $0.prepared(
-                        id, lane: result, then: {}, failed: { _ in Self.marked(run.lookOutcome, control) },
+                        id, lane: result, then: {},
+                        failed: { error in
+                            if let failure = error as? FileFailure, case .ejecting = failure.reason {
+                                var outcome = OperationOutcome()
+                                outcome.failure = failure
+                                return outcome
+                            }
+                            return Self.marked(run.lookOutcome, control)
+                        },
                         continuation
                     ) {
                         let outcome = Self.marked(run.run(), control)
@@ -200,11 +233,14 @@ public final class OperationCenter {
             let id = record.id
             let hooks = hooks
             let control = record.control
+            let marks = ejectMarks
+            let places = record.places
             // Never on a lane or the queue: a question must not wait for other jobs, nor block them.
             DispatchQueue.global(qos: .userInitiated).async {
                 hooks.beforePrepare?(id)
                 let lane: Result<Lane, Error>
                 do {
+                    if let failure = marks.failure(for: places) { throw failure }
                     try transfer.prepare()
                     lane = .success(Self.lane(for: request, environment))
                 } catch {

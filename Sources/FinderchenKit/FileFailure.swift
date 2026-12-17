@@ -5,6 +5,8 @@ public struct FileFailure: Error, Equatable, Sendable {
     public enum Reason: Equatable, Sendable {
         case taken, gone, noPermission, locked, readOnlyVolume, volumeFull, tooLargeForVolume
         case nameTooLong, invalidName, intoItself, containsSource, changed, noTrash, unsupportedKind
+        /// The place lies on a volume that is being ejected; the volume's name.
+        case ejecting(String)
         case other(Int32)
     }
 

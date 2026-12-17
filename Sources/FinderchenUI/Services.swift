@@ -47,6 +47,9 @@ struct Services {
     var dropChecks = Lookups<URL?>()
     /// Promised files on their way, by target folder; one for all windows.
     var receptions = OpenReceptions()
+    /// `st_dev` of the nearest existing folder at or above a place, following links; nil when it cannot be read.
+    /// Only called off the main thread.
+    var folderDevice: @Sendable (URL) -> Int32? = { Volumes.nearestFolderDevice($0) }
     /// Whether an item (first, a link as itself) lies on the volume of a folder (second); nil when either cannot be
     /// read. Only called off the main thread.
     var sameVolume: @Sendable (URL, URL) -> Bool? = { item, folder in

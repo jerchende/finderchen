@@ -29,6 +29,11 @@ public final class FolderModel {
     public private(set) var rows: [FileItem] = []
     /// Entries of the folder under the current hidden setting, ignoring the filter.
     public private(set) var totalCount = 0
+    /// `st_dev` of `folder` as the read found it, following links; `nil` while it is not known. Lets the window
+    /// tell, without file access, that it shows a volume reached through a link.
+    public private(set) var folderDevice: Int32?
+    /// How the read finds `folderDevice`; tests replace it.
+    public var deviceOf: @Sendable (URL) -> Int32? = { Volumes.nearestFolderDevice($0) }
 
     /// A non-empty filter selects its first match; clearing it keeps the selection.
     public var filter: String = "" {
@@ -90,7 +95,7 @@ public final class FolderModel {
     }
 
     private enum Outcome: Sendable {
-        case loaded(raw: [FileItem], prepared: Prepared)
+        case loaded(raw: [FileItem], prepared: Prepared, device: Int32?)
         case failed(ReadError)
         case vanished(nearest: URL)
     }
@@ -239,6 +244,7 @@ public final class FolderModel {
         let sort = sort
         let showHidden = showHidden
         let makeWatcher = makeWatcher
+        let deviceOf = deviceOf
 
         Self.readQueue.async { [weak self] in
             // Watch first, read second: a change between the two must not be lost.
@@ -248,7 +254,9 @@ public final class FolderModel {
             let outcome: Outcome
             do {
                 let raw = try reader(target)
-                outcome = .loaded(raw: raw, prepared: Prepared(raw: raw, sort: sort, showHidden: showHidden))
+                outcome = .loaded(
+                    raw: raw, prepared: Prepared(raw: raw, sort: sort, showHidden: showHidden),
+                    device: deviceOf(target))
             } catch let error as ReadError {
                 outcome = error == .notFound ? .vanished(nearest: Self.nearestExistingFolder(above: target)) : .failed(error)
             } catch {
@@ -269,14 +277,14 @@ public final class FolderModel {
     private func deliver(_ outcome: Outcome, of target: URL, token: Int) {
         guard token == loadToken else { return }
         switch outcome {
-        case let .loaded(raw, prepared):
+        case let .loaded(raw, prepared, device):
             if prepared.sort != sort || prepared.showHidden != showHidden {
-                prepareAgain(raw, of: target, token: token)
+                prepareAgain(raw, of: target, device: device, token: token)
                 return
             }
             committingLoad = token
             finishLoad {
-                commit(folder: target, raw: raw, prepared: prepared, state: .loaded)
+                commit(folder: target, raw: raw, prepared: prepared, state: .loaded, device: device)
             }
         case let .failed(error):
             finishLoad {
@@ -295,11 +303,12 @@ public final class FolderModel {
     }
 
     /// Filter, sort or hidden setting changed while the read was running.
-    private func prepareAgain(_ raw: [FileItem], of target: URL, token: Int) {
+    private func prepareAgain(_ raw: [FileItem], of target: URL, device: Int32?, token: Int) {
         let sort = sort
         let showHidden = showHidden
         Self.readQueue.async { [weak self] in
-            let outcome = Outcome.loaded(raw: raw, prepared: Prepared(raw: raw, sort: sort, showHidden: showHidden))
+            let outcome = Outcome.loaded(
+                raw: raw, prepared: Prepared(raw: raw, sort: sort, showHidden: showHidden), device: device)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self?.deliver(outcome, of: target, token: token) }
             }
@@ -357,6 +366,7 @@ public final class FolderModel {
         guard token == loadToken, isLoading, !requestedFolder.isSamePlace(as: folder) else { return }
         let before = snapshot()
         folder = requestedFolder
+        folderDevice = nil
         raw = []
         prepared = Prepared(sort: sort, showHidden: showHidden)
         dataVersion += 1
@@ -368,13 +378,17 @@ public final class FolderModel {
         report(since: before)
     }
 
-    private func commit(folder newFolder: URL, raw newRaw: [FileItem], prepared newPrepared: Prepared, state newState: State) {
+    private func commit(
+        folder newFolder: URL, raw newRaw: [FileItem], prepared newPrepared: Prepared, state newState: State,
+        device: Int32? = nil
+    ) {
         let before = snapshot()
         let replaced = !newFolder.isSamePlace(as: folder)
         let takesOver = replaced || isTransitioning || awaitingFirstRows
         isTransitioning = false
         awaitingFirstRows = false
         folder = newFolder
+        folderDevice = device
         raw = newRaw
         prepared = newPrepared
         dataVersion += 1

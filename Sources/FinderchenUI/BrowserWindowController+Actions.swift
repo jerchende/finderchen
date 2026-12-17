@@ -95,6 +95,8 @@ extension BrowserWindowController {
             presentFailure(title: text.title, detail: text.detail)
         case .stillInUse:
             presentFailure(title: Strings.ejectBlockedByWindow(volume.name), detail: nil)
+        case let .busy(name, use):
+            presentFailure(title: Strings.volumeInUse(name, by: use), detail: nil)
         }
     }
 

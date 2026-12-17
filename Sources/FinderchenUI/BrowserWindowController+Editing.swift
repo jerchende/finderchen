@@ -214,7 +214,7 @@ extension BrowserWindowController {
     /// the list shows an error, and while the volume is being ejected. The main menu and the context menu ask here.
     var canChangeFiles: Bool {
         guard model.state == .loaded, model.requestedFolder.isSamePlace(as: model.folder) else { return false }
-        return sidebarSource.ejectionRefusal(for: model.folder) == nil
+        return sidebarSource.ejectionRefusal(for: model.folder, device: model.folderDevice) == nil
     }
 
     /// The window the dialogs of a job started here go to; `nil` once it is closed.
@@ -347,7 +347,8 @@ extension BrowserWindowController {
     /// whatever the window shows by then; only a volume that is being ejected stops it.
     func trash(_ items: [FileItem], in folder: URL, fromDrag: Bool = false) {
         let shown = folder.isSamePlace(as: model.folder)
-        let allowed = fromDrag ? sidebarSource.ejectionRefusal(for: folder) == nil : canChangeFiles && shown
+        let device = shown ? model.folderDevice : nil
+        let allowed = fromDrag ? sidebarSource.ejectionRefusal(for: folder, device: device) == nil : canChangeFiles && shown
         guard allowed, !items.isEmpty else {
             beep()
             return

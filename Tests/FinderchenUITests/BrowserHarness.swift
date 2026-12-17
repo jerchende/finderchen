@@ -89,6 +89,8 @@ func testServices(_ scratch: Scratch, opened: OpenerLog = OpenerLog()) throws ->
     services.favorites.value = Favorites(folders: [])
     services.volumes = { [] }
     services.eject = { volume in throw EjectError(volumeName: volume.name, reason: .notEjectable) }
+    // Every folder of the scratch folder lies on one device: the volumes of a test are told apart by path only.
+    services.folderDevice = { _ in nil }
     // No dialog ever reaches the screen: tests read and answer them here.
     services.dialogs = DialogQueue(presenter: RecordingPresenter())
     return services

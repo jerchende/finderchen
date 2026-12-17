@@ -130,6 +130,18 @@ public enum Volumes {
         return freeBytes(important: values.volumeAvailableCapacityForImportantUsage, plain: values.volumeAvailableCapacity)
     }
 
+    /// `st_dev` of the nearest existing folder at or above `url`, following links, so that every spelling of a
+    /// place (a link, another case) gives the device it lies on. Reads the file system: never on the main thread.
+    public static func nearestFolderDevice(_ url: URL) -> Int32? {
+        var path = url.standardizedFileURL.path
+        while true {
+            var info = stat()
+            if stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR { return info.st_dev }
+            if path == "/" || path.isEmpty { return nil }
+            path = (path as NSString).deletingLastPathComponent
+        }
+    }
+
     static func freeBytes(important: Int64?, plain: Int?) -> Int64? {
         if let important, important > 0 { return important }
         return plain.map(Int64.init)

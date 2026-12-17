@@ -51,6 +51,8 @@ struct JobEnd {
     }
 
     private static func sheet(for failure: FileFailure, kind: JobKind, outcome: OperationOutcome) -> DialogContent {
+        // The volume is being ejected: nothing was touched, the sentence says all.
+        if case .ejecting = failure.reason { return .notice(Strings.message(for: failure)) }
         switch kind {
         case .undo:
             guard let action = outcome.undone else { return .notice(Strings.message(for: failure)) }

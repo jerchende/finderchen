@@ -32,6 +32,23 @@ final class SidebarSource {
         case failed(EjectError)
         /// A window did not leave the volume in time, so nothing was ejected.
         case stillInUse
+        /// A job or a reception uses the volume; nothing was ejected and no window left it.
+        case busy(volumeName: String, VolumeUse)
+    }
+
+    /// What a job or a reception does with a volume, for the sentence that refuses the eject.
+    enum VolumeUse: Equatable {
+        case copying, moving, trashing, renaming, creatingFolder, receiving
+
+        init(_ action: UndoEntry.Action) {
+            switch action {
+            case .copy: self = .copying
+            case .move: self = .moving
+            case .trash: self = .trashing
+            case .rename: self = .renaming
+            case .newFolder: self = .creatingFolder
+            }
+        }
     }
 
     private struct Observer {
@@ -45,11 +62,12 @@ final class SidebarSource {
     private(set) var volumes: [Volume] = []
     /// Paths of the volumes that are being ejected right now.
     private(set) var ejecting: Set<String> = []
-    /// Sends every window on the volume to the home folder; false when one did not let go.
-    /// The window manager sets this.
-    var leaveVolume: (URL) async -> Bool = { _ in true }
-    /// Whether a window shows or requests a folder on the volume. The window manager sets this.
-    var isUsingVolume: (URL) -> Bool = { _ in false }
+    /// Sends every window on the volume (path, and `st_dev` when known) to the home folder; false when one did not
+    /// let go. The window manager sets this.
+    var leaveVolume: (URL, Int32?) async -> Bool = { _, _ in true }
+    /// Whether a window shows or requests a folder on the volume (path, and `st_dev` when known). The window
+    /// manager sets this.
+    var isUsingVolume: (URL, Int32?) -> Bool = { _, _ in false }
 
     private let services: Services
     private var observers: [Observer] = []
@@ -61,6 +79,8 @@ final class SidebarSource {
     /// The running query started before a volume was ejected: its answer may still list it.
     private var runningQueryIsStale = false
     private var ejectingNames: [String: String] = [:]
+    /// `st_dev` of the volumes being ejected, where it could be read, with their names.
+    private var ejectingDevices: [Int32: String] = [:]
     private var tokens: [NSObjectProtocol] = []
 
     init(services: Services, observeSystem: Bool = true) {
@@ -286,37 +306,67 @@ final class SidebarSource {
 
     func isEjecting(_ volume: Volume) -> Bool { ejecting.contains(Self.key(volume.url)) }
 
-    /// The reason a window may not open `folder` right now: it lies on a volume that is being
-    /// ejected. nil when it is fine.
-    func ejectionRefusal(for folder: URL) -> String? {
+    /// The reason a window may not open or change `folder` right now: it lies on a volume that is being ejected, by
+    /// its path or by `device`, the `st_dev` of the folder where the caller knows it already (the folder on screen).
+    /// nil when it is fine. A quick answer without file access, for menus and dragging; the jobs check for themselves.
+    func ejectionRefusal(for folder: URL, device: Int32? = nil) -> String? {
         for (key, name) in ejectingNames where URL(fileURLWithPath: key, isDirectory: true).contains(folder) {
             return Strings.leavingVolume(name)
         }
+        if let device, let name = ejectingDevices[device] { return Strings.leavingVolume(name) }
         return nil
     }
 
-    /// Ejects the volume and the other volumes of its device. Windows on any of them go to the home
-    /// folder first, and nothing opens on them meanwhile; only if all have let go (checked once more
-    /// right before the call) is anything ejected. Returns nil when this volume is being ejected
-    /// already.
+    /// Ejects the volume and the other volumes of its device. First the center marks them, so that from then on no
+    /// job starts on them; then the places of every job and open reception are compared with them, by path and by
+    /// `st_dev` in the background (no answer in time: the path decides). One in use refuses the eject before any
+    /// window moves. Else windows on any of them go to the home folder, and nothing opens on them meanwhile; only if
+    /// all have let go (checked once more right before the call) is anything ejected. The marks go at the end,
+    /// however it ends. Returns nil when this volume is being ejected already.
     func eject(_ volume: Volume) async -> EjectOutcome? {
         guard !isEjecting(volume) else { return nil }
         let targets = [volume] + Volumes.sharingDevice(with: volume, in: volumes)
         let keys = targets.map { Self.key($0.url) }
+        let center = services.operations
         ejecting.formUnion(keys)
         for target in targets { ejectingNames[Self.key(target.url)] = target.name }
         changed()
+        var marked: [Int32] = []
         defer {
+            for target in targets { center.unmarkEjecting(target.url) }
+            for device in marked { ejectingDevices.removeValue(forKey: device) }
             ejecting.subtract(keys)
             for key in keys { ejectingNames.removeValue(forKey: key) }
             changed()
             refreshVolumes()
         }
-        for target in targets {
-            guard await leaveVolume(target.url) else { return .stillInUse }
+        let deviceOf = services.folderDevice
+        let timeout = services.checkTimeout
+        let devices = await Self.devices(of: targets.map(\.url), deviceOf, timeout: timeout)
+        for (target, device) in zip(targets, devices) {
+            center.markEjecting(target.url, device: device, name: target.name)
+            if let device {
+                ejectingDevices[device] = target.name
+                marked.append(device)
+            }
+        }
+        // In the same turn as the marks: a job that is not among these checks after them.
+        let uses = center.jobs.flatMap { job in job.places.map { (place: $0, use: VolumeUse(job.action)) } }
+            + services.receptions.entries.map { (place: $0.target, use: VolumeUse.receiving) }
+        if !uses.isEmpty {
+            let found = await Self.devices(of: uses.map(\.place), deviceOf, timeout: timeout)
+            for (index, use) in uses.enumerated() {
+                for (target, device) in zip(targets, devices) {
+                    let onIt = target.url.contains(use.place) || (device != nil && found[index] == device)
+                    if onIt { return .busy(volumeName: target.name, use.use) }
+                }
+            }
+        }
+        for (target, device) in zip(targets, devices) {
+            guard await leaveVolume(target.url, device) else { return .stillInUse }
         }
         // A window may have been told to go back there while the others were leaving.
-        guard !targets.contains(where: { isUsingVolume($0.url) }) else { return .stillInUse }
+        guard !zip(targets, devices).contains(where: { isUsingVolume($0.url, $1) }) else { return .stillInUse }
         do {
             try await services.eject(volume)
             // Gone for good: no second click on it, and an answer that was already on its way
@@ -330,5 +380,58 @@ final class SidebarSource {
             return .failed(
                 EjectError(volumeName: volume.name, reason: .systemRefused, systemMessage: error.localizedDescription))
         }
+    }
+
+    /// The `st_dev` of each place, read in the background; a place whose answer has not come within `timeout` is
+    /// nil, so a hanging volume holds nothing up. Each distinct place is read once.
+    private static func devices(
+        of places: [URL], _ deviceOf: @escaping @Sendable (URL) -> Int32?, timeout: TimeInterval
+    ) async -> [Int32?] {
+        let keys = places.map(key)
+        let distinct = Array(Set(keys))
+        let answers = DeviceAnswers()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let once = DeviceAnswers.Once(continuation)
+            DispatchQueue.global(qos: .userInitiated).async {
+                for path in distinct { answers.set(path, deviceOf(URL(fileURLWithPath: path))) }
+                once.resume()
+            }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeout) { once.resume() }
+        }
+        let known = answers.snapshot()
+        return keys.map { known[$0] ?? nil }
+    }
+}
+
+/// Devices as they come in from the background; read once the answers are in or the time is up.
+private final class DeviceAnswers: @unchecked Sendable {
+    /// Resumes a continuation once, whoever comes first.
+    final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Void, Never>?
+        init(_ continuation: CheckedContinuation<Void, Never>) { self.continuation = continuation }
+
+        func resume() {
+            lock.lock()
+            let pending = continuation
+            continuation = nil
+            lock.unlock()
+            pending?.resume()
+        }
+    }
+
+    private let lock = NSLock()
+    private var devices: [String: Int32?] = [:]
+
+    func set(_ path: String, _ device: Int32?) {
+        lock.lock()
+        devices[path] = device
+        lock.unlock()
+    }
+
+    func snapshot() -> [String: Int32?] {
+        lock.lock()
+        defer { lock.unlock() }
+        return devices
     }
 }
