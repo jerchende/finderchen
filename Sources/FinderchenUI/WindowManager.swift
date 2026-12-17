@@ -81,6 +81,10 @@ final class WindowManager {
         services.operations.onFoldersChanged = { [weak self] folders in self?.reload(folders) }
         services.operations.onMoved = { [weak self] old, new in self?.moved(from: old, to: new) }
         services.clipboard.onChange = { [weak self] in self?.controllers.forEach { $0.clipboardChanged() } }
+        watch(services.sorts, text: Strings.sortsNotSaved)
+        watch(services.favorites, text: Strings.favoritesNotSaved)
+        watch(services.windows, text: Strings.windowsNotSaved)
+        watch(services.view, text: Strings.viewNotSaved)
     }
 
     // MARK: - Operations
@@ -100,11 +104,49 @@ final class WindowManager {
     /// Texts that no window could show, for tests; the app shows them in an alert.
     private(set) var lostMessages: [String] = []
 
+    /// The window in front, else the one used last, else any open one.
+    private var frontController: BrowserWindowController? {
+        let open = controllers.filter { !$0.isClosed }
+        return open.first { $0.window?.isKeyWindow == true } ?? recent.last { open.contains($0) } ?? open.last
+    }
+
+    // MARK: - Settings that cannot be saved
+
+    /// What the stores reported and no window has shown yet.
+    private var notices: [String] = []
+    /// A notice is on a status bar now; the next one follows when it ends.
+    private weak var noticeBar: StatusBar?
+    private var isShowingNotice: Bool { noticeBar != nil }
+
+    /// Notices still waiting, for tests.
+    var pendingNotices: Int { notices.count }
+
+    /// Each store says once that it cannot write: the status bar of the front window shows it, one text after the
+    /// other, and a window that opens later shows what came while there was none.
+    private func watch(_ store: JSONStore<some Codable>, text: String) {
+        store.onWriteFailure = { [weak self] in
+            MainActor.assumeIsolated {
+                self?.notices.append(text)
+                self?.showNextNotice()
+            }
+        }
+    }
+
+    private func showNextNotice() {
+        guard !isShowingNotice, !notices.isEmpty, let target = frontController else { return }
+        let bar = target.list.statusBar
+        noticeBar = bar
+        bar.onMessageEnd = { [weak self, weak bar] in
+            bar?.onMessageEnd = nil
+            self?.noticeBar = nil
+            self?.showNextNotice()
+        }
+        bar.showMessage(notices.removeFirst())
+    }
+
     /// A text for a window that is gone: the status bar of the window in front, else of the one used last.
     private func showOnAnyWindow(_ text: String) {
-        let open = controllers.filter { !$0.isClosed }
-        let target = open.first { $0.window?.isKeyWindow == true } ?? recent.last { open.contains($0) } ?? open.last
-        if let target {
+        if let target = frontController {
             target.list.statusBar.showMessage(text)
             return
         }
@@ -223,6 +265,7 @@ final class WindowManager {
             }
         }
         saveState()
+        showNextNotice()
         return controller
     }
 
@@ -288,7 +331,10 @@ final class WindowManager {
         controllers.removeAll { $0 === controller }
         recent.removeAll { $0 === controller }
         behind.remove(ObjectIdentifier(controller))
+        // A notice on the bar of this window is over with it; the next one goes to another window.
+        if noticeBar === controller.list.statusBar { noticeBar = nil }
         saveState()
+        showNextNotice()
     }
 
     // MARK: - Volumes

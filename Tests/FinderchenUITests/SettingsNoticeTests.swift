@@ -1,0 +1,93 @@
+import AppKit
+import XCTest
+@testable import FinderchenKit
+@testable import FinderchenUI
+
+/// A settings file that cannot be written is said once in the status bar of the front window.
+@MainActor
+final class SettingsNoticeTests: XCTestCase {
+    private func lockedFolder(_ scratch: Scratch) throws -> URL {
+        let folder = try scratch.folder("locked")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        addTeardownBlock { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+        return folder
+    }
+
+    private func settle() {
+        for _ in 0..<5 { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+    }
+
+    func testFailedFavoritesAreSaidOnceInPlainGerman() throws {
+        let scratch = try Scratch()
+        var services = try testServices(scratch)
+        let locked = try lockedFolder(scratch)
+        services.favorites = JSONStore(file: locked.appendingPathComponent("favorites.json"), default: Favorites(folders: []))
+        let manager = WindowManager(services: services, showsWindows: false)
+        let window = manager.newWindow(at: try scratch.folder("a"))
+        let bar = window.list.statusBar
+        let folder = try scratch.folder("fav")
+
+        services.favorites.value = Favorites(folders: [folder])
+        waitUntil { bar.messageText != nil }
+        let text = try XCTUnwrap(bar.messageText)
+        XCTAssertEqual(text, Strings.favoritesNotSaved)
+        XCTAssertFalse(text.contains("/"), "no path")
+        XCTAssertFalse(text.contains("favorites.json"), "no file name")
+
+        bar.clearMessage()
+        services.favorites.value = Favorites(folders: [folder, try scratch.folder("fav2")])
+        services.favorites.flush()
+        settle()
+        XCTAssertNil(bar.messageText, "once per file and start")
+    }
+
+    func testWorkingStoresSayNothing() throws {
+        let scratch = try Scratch()
+        let services = try testServices(scratch)
+        let manager = WindowManager(services: services, showsWindows: false)
+        let window = manager.newWindow(at: try scratch.folder("a"))
+        services.favorites.value = Favorites(folders: [try scratch.folder("fav")])
+        services.sorts.value = FolderSorts()
+        services.view.value = ViewSettings(showHidden: true)
+        services.flushStores()
+        settle()
+        XCTAssertNil(window.list.statusBar.messageText)
+        XCTAssertEqual(manager.pendingNotices, 0)
+    }
+
+    func testWithoutWindowTheNextOneShowsIt() throws {
+        let scratch = try Scratch()
+        var services = try testServices(scratch)
+        services.favorites = JSONStore(
+            file: try lockedFolder(scratch).appendingPathComponent("favorites.json"), default: Favorites(folders: []))
+        let manager = WindowManager(services: services, showsWindows: false)
+        services.favorites.value = Favorites(folders: [try scratch.folder("fav")])
+        waitUntil { manager.pendingNotices == 1 }
+        let window = manager.newWindow(at: try scratch.folder("a"))
+        waitUntil { window.list.statusBar.messageText == Strings.favoritesNotSaved }
+        XCTAssertEqual(manager.pendingNotices, 0)
+        XCTAssertEqual(manager.lostMessages, [], "not given up as lost")
+    }
+
+    func testSeveralFilesAreSaidOneAfterTheOther() throws {
+        let scratch = try Scratch()
+        var services = try testServices(scratch)
+        let locked = try lockedFolder(scratch)
+        services.favorites = JSONStore(file: locked.appendingPathComponent("favorites.json"), default: Favorites(folders: []))
+        services.view = JSONStore(file: locked.appendingPathComponent("view.json"), default: ViewSettings())
+        let manager = WindowManager(services: services, showsWindows: false)
+        let window = manager.newWindow(at: try scratch.folder("a"))
+        let bar = window.list.statusBar
+        bar.messageDuration = 0.05
+        services.favorites.value = Favorites(folders: [try scratch.folder("fav")])
+        services.view.value = ViewSettings(showHidden: true)
+        var seen: [String] = []
+        let deadline = Date().addingTimeInterval(5)
+        while seen.count < 2 && Date() < deadline {
+            if let text = bar.messageText, seen.last != text { seen.append(text) }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.002))
+        }
+        XCTAssertEqual(Set(seen), [Strings.favoritesNotSaved, Strings.viewNotSaved])
+        XCTAssertEqual(seen.count, 2)
+    }
+}

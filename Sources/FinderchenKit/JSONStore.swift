@@ -10,12 +10,18 @@ import Foundation
 ///
 /// If the file exists but cannot be read, or is damaged and cannot be set aside, the store keeps the
 /// default in memory and never writes to the file (`isWritable` is false).
+///
+/// A write that fails is reported once per store and start through `onWriteFailure`, on the main
+/// thread; later failures stay silent, and so does a store whose writes work.
 public final class JSONStore<Value: Codable>: @unchecked Sendable {
     private let file: URL
     private let queue = DispatchQueue(label: "net.erchen.finderchen.jsonstore")
     private let lock = NSLock()
     private var pending: Data?
     private var current: Value
+    private var failed = false
+    private var reported = false
+    private var callback: (@Sendable () -> Void)?
 
     /// False when the existing file could not be read or set aside; nothing is written then.
     public let isWritable: Bool
@@ -25,6 +31,23 @@ public final class JSONStore<Value: Codable>: @unchecked Sendable {
         let loaded = Self.load(file)
         current = loaded.value ?? defaultValue
         isWritable = loaded.writable
+    }
+
+    /// Called on the main thread, once, after the first write that failed (or the first change of a store
+    /// that never writes). A failure from before the callback was set is reported when it is set.
+    public var onWriteFailure: (@Sendable () -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return callback
+        }
+        set {
+            lock.lock()
+            callback = newValue
+            let due = failed && !reported && newValue != nil
+            lock.unlock()
+            if due { announceFailure() }
+        }
     }
 
     public var value: Value {
@@ -55,13 +78,36 @@ public final class JSONStore<Value: Codable>: @unchecked Sendable {
         let data = pending
         pending = nil
         lock.unlock()
-        guard let data, isWritable else { return }
+        guard let data else { return }
+        guard isWritable else {
+            writeFailed()
+            return
+        }
         let manager = FileManager.default
         do {
             try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: file, options: .atomic)
         } catch {
             // The value stays in memory; the next set tries again.
+            writeFailed()
+        }
+    }
+
+    private func writeFailed() {
+        lock.lock()
+        failed = true
+        lock.unlock()
+        announceFailure()
+    }
+
+    /// Hops to the main thread; there the report goes out once, and only when somebody listens.
+    private func announceFailure() {
+        DispatchQueue.main.async { [self] in
+            lock.lock()
+            let call = reported ? nil : callback
+            if call != nil { reported = true }
+            lock.unlock()
+            call?()
         }
     }
 

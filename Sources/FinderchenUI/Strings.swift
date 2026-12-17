@@ -61,6 +61,12 @@ enum Strings {
     static let ok = "OK"
     static func openFailed(_ name: String) -> String { "„\(name)“ konnte nicht geöffnet werden." }
 
+    // Settings that cannot be saved: what is affected, no file name and no path.
+    static let favoritesNotSaved = "Favoriten können nicht gespeichert werden. Deine Änderungen gelten nur bis zum Beenden."
+    static let sortsNotSaved = "Die Sortierung der Ordner kann nicht gespeichert werden. Deine Änderungen gelten nur bis zum Beenden."
+    static let viewNotSaved = "Die Einstellungen der Ansicht können nicht gespeichert werden. Deine Änderungen gelten nur bis zum Beenden."
+    static let windowsNotSaved = "Die offenen Fenster können nicht gespeichert werden. Beim nächsten Start sind sie nicht wieder da."
+
     // File list: columns
     static let columnName = "Name"
     static let columnModified = "Geändert"

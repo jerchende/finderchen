@@ -23,6 +23,8 @@ final class StatusBar: NSView {
     var announce: ((String) -> Void)?
     /// A short message that replaces the counts, or nil.
     private(set) var messageText: String?
+    /// Called when a message has run out or was cleared; not when another message replaces it.
+    var onMessageEnd: (() -> Void)?
     /// The jobs and receptions that go on.
     let jobView = JobView(frame: .zero)
 
@@ -109,6 +111,7 @@ final class StatusBar: NSView {
         guard messageText != nil else { return }
         messageText = nil
         applyMessageVisibility()
+        onMessageEnd?()
     }
 
     private func applyMessageVisibility() {
