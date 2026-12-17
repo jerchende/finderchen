@@ -118,7 +118,7 @@ public final class Transfer: @unchecked Sendable {
     }
 
     /// Whether replacing the item would take away a source of this transfer.
-    func containsSource(_ identity: ItemIdentity) -> Bool {
+    func containsSource(_ identity: Identity) -> Bool {
         plan?.sourceChains.contains { $0.contains(identity) } ?? false
     }
 
@@ -139,9 +139,9 @@ public final class Transfer: @unchecked Sendable {
             break
         }
         let target = item.target
-        let found = try answering { () -> (ConflictChoice, ItemIdentity, [String: PlannedItem])? in
+        let found = try answering { () -> (ConflictChoice, Identity, [String: PlannedItem])? in
             guard let info = FileChecks.info(target) else { return nil }
-            let identity = ItemIdentity(info)
+            let identity = Identity(info)
             // The answer from `prepare` holds only for the very item the user saw.
             if case .answered(let choice, target: identity, children: let children) = item.decision {
                 return (choice, identity, children)

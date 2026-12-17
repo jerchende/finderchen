@@ -156,13 +156,13 @@ final class TransferVolumeTests: XCTestCase {
 
     func testMovesToOtherDrives() throws {
         try requireDiskTests()
-        // APFS images attach as three devices, which `OwnImage` refuses; HFS+ stands in for a second Mac drive.
-        for fileSystem in ["HFS+", "ExFAT"] {
+        for fileSystem in ["APFS", "HFS+", "ExFAT"] {
             let f = try TransferFixture()
             try f.write("a", "src/Tree/a.txt")
             try f.write("b", "src/Tree/Sub/b.txt")
             try f.write("x", "src/Single.txt")
             try OwnImage.with(size: "50m", fileSystem: fileSystem) { image in
+                try image.assertOwn(try image.volume())
                 let real = OperationEnvironment(trasher: FakeTrasher(folder: f.trash), partials: f.partials)
                 XCTAssertFalse(real.isSameVolume(f.url("src/Tree"), image.mountPoint), fileSystem)
 

@@ -93,7 +93,7 @@ private struct Place {
 /// On ExFAT the inode number comes from the item's first cluster: it changes while attributes are written,
 /// and a cluster freed by someone else can come back as the same number for another item. There the check
 /// narrows the window rather than closing it.
-private struct Identity: Equatable {
+struct Identity: Hashable {
     let device: Int32
     let inode: UInt64
 
@@ -159,7 +159,7 @@ private final class CopyRun {
     }
 
     func removeCreatedRoot() {
-        if let createdRoot { Self.removeTree(root.path, created: createdRoot) }
+        if let createdRoot { OwnTree.remove(root.path, created: createdRoot) }
         createdRoot = nil
     }
 
@@ -220,7 +220,7 @@ private final class CopyRun {
         if status != 0 {
             // Only a remainder that copyfile showed us as its own destination is removed; when that is
             // unknown it stays, because the name may belong to someone else by now.
-            if let created { Self.removeTree(target.path, created: created) }
+            if let created { OwnTree.remove(target.path, created: created) }
             report(-progress.reported)
             if progress.wasCancelled { throw Cancelled() }
             // After an error we answered with COPYFILE_QUIT, copyfile reports ECANCELED instead of the error.
@@ -236,7 +236,7 @@ private final class CopyRun {
         let changed = lstat(source.path, &after) != 0 ? FileFailure(url: source.url, errno: errno)
             : FileStamp(after) != before ? FileFailure(url: source.url, reason: .changed) : nil
         if let failure = changed ?? (isRoot ? unblockRoot(target, source: source) : nil) {
-            if let created { Self.removeTree(target.path, created: created) }
+            if let created { OwnTree.remove(target.path, created: created) }
             if isRoot { createdRoot = nil }
             report(-size)
             throw failure
@@ -272,7 +272,7 @@ private final class CopyRun {
 
     /// Lists the folder and creates its copy (`0700` until its own rights come last).
     private func startFolder(_ source: Place, to target: Place, info: stat, isRoot: Bool) throws {
-        guard let names = Self.names(in: source.path) else { throw FileFailure(url: source.url, errno: errno) }
+        guard let names = OwnTree.names(in: source.path) else { throw FileFailure(url: source.url, errno: errno) }
         if mkdir(target.path, 0o700) != 0 {
             let code = errno
             if code == EEXIST { throw isRoot ? TakenRoot() : FileFailure(url: target.url, reason: .taken) as Error }
@@ -295,7 +295,7 @@ private final class CopyRun {
         let done = try withAnswers { try self.applyFolderMetadata(folders[folders.count - 1]) }
         let folder = folders.removeLast()
         guard !done else { return }
-        if let created = folder.created { Self.removeTree(folder.target.path, created: created) }
+        if let created = folder.created { OwnTree.remove(folder.target.path, created: created) }
         if folder.isRoot { createdRoot = nil }
         result.entries.removeSubrange(folder.entryCount...)
         result.skipped.removeSubrange(folder.skippedCount...)
@@ -350,12 +350,14 @@ private final class CopyRun {
         folders[folders.count - 1].created = identity
         if isRoot { createdRoot = identity }
     }
+}
 
-    // MARK: - Helpers
-
+/// Listing and removal of trees finderchen made itself: copies, partial copies, and what the user agreed to
+/// delete for good. Shared by the copier and transfers.
+enum OwnTree {
     /// The names in a folder exactly as stored, read completely before anything below it is opened.
     /// `nil` with `errno` set when the folder cannot be read.
-    private static func names(in folder: String) -> [String]? {
+    static func names(in folder: String) -> [String]? {
         guard let directory = opendir(folder) else { return nil }
         defer {
             let code = errno
@@ -374,11 +376,11 @@ private final class CopyRun {
         return errno == 0 ? names : nil
     }
 
-    /// Removes a tree this run created, including locked and read-only items, but only while `root` is still
+    /// Removes a tree finderchen created, including locked and read-only items, but only while `root` is still
     /// the item with the identity it had when it was created. Never follows links. Inside the root it removes
     /// everything, also an item another program put into the new folder meanwhile (reported as `.taken`):
     /// the folder only exists because of this copy.
-    static func removeTree(_ root: String, created: Identity) {
+    static func remove(_ root: String, created: Identity) {
         guard Identity(path: root) == created else { return }
         var pending: [(path: String, emptied: Bool)] = [(root, false)]
         while let (path, emptied) = pending.popLast() {

@@ -4,13 +4,23 @@ import Foundation
 /// The only way finderchen renames or moves within one volume. It never overwrites, on any file system.
 public enum FileMover {
     /// Moves `source` to `target` and fails with `.taken` if `target` exists. Symlinks are moved as links.
-    /// Across volumes it fails with `.other(EXDEV)`; the caller copies instead.
+    /// Across volumes it fails with `.other(EXDEV)`; the caller copies instead. URL paths are always in
+    /// decomposed Unicode form, so the new name is stored decomposed; use the path form to keep a name's bytes.
     public static func move(_ source: URL, to target: URL) throws {
-        let result = try withPaths(source, target) { from, to -> Int32 in
-            if renamex_np(from, to, UInt32(RENAME_EXCL)) == 0 { return 0 }
-            let code = errno
-            if code == ENOTSUP { return try moveWithoutExclusiveRename(from, to, source: source) }
-            return code
+        try move(source.path, to: target.path, naming: source, target)
+    }
+
+    /// Like the URL form, but the new name is stored with exactly the bytes of `targetPath`.
+    public static func move(path sourcePath: String, to targetPath: String) throws {
+        try move(
+            sourcePath, to: targetPath, naming: URL(fileURLWithPath: sourcePath), URL(fileURLWithPath: targetPath))
+    }
+
+    private static func move(_ from: String, to: String, naming source: URL, _ target: URL) throws {
+        var result: Int32 = 0
+        if renamex_np(from, to, UInt32(RENAME_EXCL)) != 0 {
+            result = errno
+            if result == ENOTSUP { result = try moveWithoutExclusiveRename(from, to, source: source) }
         }
         if result != 0 { throw failure(code: result, source: source, target: target) }
     }
@@ -18,7 +28,7 @@ public enum FileMover {
     /// For file systems without `RENAME_EXCL` (ExFAT, FAT32). Only a free name, or the very same file under a
     /// name that differs in case or Unicode form, may be renamed. Small race window: nothing better exists there.
     private static func moveWithoutExclusiveRename(
-        _ from: UnsafePointer<CChar>, _ to: UnsafePointer<CChar>, source: URL
+        _ from: String, _ to: String, source: URL
     ) throws -> Int32 {
         var targetInfo = stat()
         if lstat(to, &targetInfo) == 0 {
@@ -29,15 +39,6 @@ public enum FileMover {
             return errno
         }
         return rename(from, to) == 0 ? 0 : errno
-    }
-
-    private static func withPaths<T>(_ source: URL, _ target: URL, _ body: (UnsafePointer<CChar>, UnsafePointer<CChar>) throws -> T) throws -> T {
-        try source.withUnsafeFileSystemRepresentation { from in
-            try target.withUnsafeFileSystemRepresentation { to in
-                guard let from, let to else { throw FileFailure(url: source, reason: .invalidName) }
-                return try body(from, to)
-            }
-        }
     }
 
     private static func failure(code: Int32, source: URL, target: URL) -> FileFailure {

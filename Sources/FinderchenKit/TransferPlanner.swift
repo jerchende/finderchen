@@ -12,7 +12,7 @@ struct PlannedItem {
         case stay
         case skip
         /// The answer for the target the user saw; merges carry the plans of the children by name.
-        case answered(ConflictChoice, target: ItemIdentity, children: [String: PlannedItem])
+        case answered(ConflictChoice, target: Identity, children: [String: PlannedItem])
     }
 
     let source: URL
@@ -53,7 +53,7 @@ struct TransferPlanner {
         var items: [PlannedItem]
         var skipped: [URL]
         /// Every top-level source with all folders above it, to refuse replacing what contains one.
-        var sourceChains: [[ItemIdentity]]
+        var sourceChains: [[Identity]]
         var totalItems: Int
         var totalBytes: Int64
     }
@@ -74,12 +74,12 @@ struct TransferPlanner {
         let sources = try look(at: request.sources, skipped: &skipped)
 
         for source in sources {
-            if FileChecks.isFolder(source.info), folderChain.contains(ItemIdentity(source.info)) {
+            if FileChecks.isFolder(source.info), folderChain.contains(Identity(source.info)) {
                 throw FileFailure(url: source.url, reason: .intoItself)
             }
             if isMove { try FileChecks.requireWritable(source.url.deletingLastPathComponent(), naming: source.url) }
         }
-        let chains = sources.map { [ItemIdentity($0.info)] + $0.parents }
+        let chains = sources.map { [Identity($0.info)] + $0.parents }
         let level = sources.map { source -> Candidate in
             let isBeside = source.parents.first != nil && source.parents.first == folderChain.first
             return Candidate(url: source.url, info: source.info, isBeside: isBeside)
@@ -95,7 +95,7 @@ struct TransferPlanner {
     private struct Source {
         let url: URL
         let info: stat
-        let parents: [ItemIdentity]
+        let parents: [Identity]
     }
 
     /// Looks at every source; a vanished one goes through the decider. Doubles and items whose folder is
@@ -109,7 +109,7 @@ struct TransferPlanner {
             }
             found.append(Source(url: url, info: info, parents: FileChecks.chain(ofFolder: url.deletingLastPathComponent())))
         }
-        let identities = found.map { ItemIdentity($0.info) }
+        let identities = found.map { Identity($0.info) }
         return found.enumerated().filter { index, source in
             let own = identities[index]
             if identities[..<index].contains(own) { return false }
@@ -139,7 +139,7 @@ struct TransferPlanner {
     }
 
     private func decide(
-        _ candidates: [Candidate], into folder: URL, moreAfter: Bool, chains: [[ItemIdentity]], skipped: inout [URL]
+        _ candidates: [Candidate], into folder: URL, moreAfter: Bool, chains: [[Identity]], skipped: inout [URL]
     ) throws -> [PlannedItem] {
         let targets = candidates.map { candidate in
             candidate.isBeside ? nil
@@ -164,7 +164,7 @@ struct TransferPlanner {
             let conflict = Conflict(
                 source: sourceFacts, target: targetFacts, pair: FileChecks.pair(sourceFacts, targetFacts), hasMore: more)
             guard let choice = answers.answer(conflict) else { throw Cancelled() }
-            let identity = ItemIdentity(targetInfo)
+            let identity = Identity(targetInfo)
             var children: [String: PlannedItem] = [:]
             switch choice {
             case .skip:

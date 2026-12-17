@@ -6,7 +6,7 @@ import Foundation
 extension Transfer {
     /// The new item, ready to take its name.
     enum Ready {
-        case copy(URL, partial: String, result: CopyResult, identity: ItemIdentity, bytes: Int64)
+        case copy(URL, partial: String, result: CopyResult, identity: Identity, bytes: Int64)
         case original(URL)
 
         var url: URL {
@@ -30,7 +30,7 @@ extension Transfer {
 
     /// Places one item under its own name (`choice` nil), a numbered one (keep both), or instead of the old
     /// item with the given identity (replace).
-    func place(_ item: PlannedItem, choice initial: (ConflictChoice, ItemIdentity)?, isTop: Bool) throws {
+    func place(_ item: PlannedItem, choice initial: (ConflictChoice, Identity)?, isTop: Bool) throws {
         var choice = initial
         var ready: Ready?
         var forceCopy = false
@@ -70,7 +70,7 @@ extension Transfer {
                     let answer = try askLater(source: item.source, target: target, targetInfo: info)
                     if answer == .skip { return skip(item, ready: current) }
                     // The new item is complete already; a merge cannot use it, so both are kept.
-                    choice = (answer == .merge ? .keepBoth : answer, ItemIdentity(info))
+                    choice = (answer == .merge ? .keepBoth : answer, Identity(info))
                 }
             }
             throw FileFailure(url: item.target, reason: .taken)
@@ -114,7 +114,7 @@ extension Transfer {
             environment.partials.release(name)  // the copier leaves nothing behind when it throws
             throw error
         }
-        guard !result.entries.isEmpty, let identity = ItemIdentity(item: partial) else {
+        guard !result.entries.isEmpty, let identity = Identity(path: partial.path) else {
             // The item itself was skipped. The name stays registered while anything lies under it.
             if FileChecks.info(partial) == nil { environment.partials.release(name) }
             outcome.skipped += result.skipped.filter { $0.path != item.source.path }
@@ -126,13 +126,13 @@ extension Transfer {
     /// Removes a copy that will not be placed.
     private func discard(_ ready: Ready) {
         guard case .copy(let url, let name, _, let identity, let bytes) = ready else { return }
-        if OwnTree.remove(url, identity: identity) { environment.partials.release(name) }
+        if FileChecks.removeOwn(url, identity: identity) { environment.partials.release(name) }
         addBytes(-bytes)
     }
 
     // MARK: - Names
 
-    private func put(_ ready: Ready, _ item: PlannedItem, _ choice: (ConflictChoice, ItemIdentity)?) throws -> Placement {
+    private func put(_ ready: Ready, _ item: PlannedItem, _ choice: (ConflictChoice, Identity)?) throws -> Placement {
         let isFolder = FileChecks.info(ready.url).map { FileChecks.kind(of: item.source, info: $0) == .folder } ?? false
         let isTaken = { (name: String) in FileChecks.info(item.folder.appendingPathComponent(name, isDirectory: false)) != nil }
         switch choice?.0 {
@@ -164,11 +164,11 @@ extension Transfer {
 
     /// The new item is complete; the old one goes to the Trash, then the new one takes its name. If that
     /// fails, the old one comes back before the failure is reported.
-    private func replace(_ item: PlannedItem, expected: ItemIdentity, with ready: Ready) throws -> Placement {
+    private func replace(_ item: PlannedItem, expected: Identity, with ready: Ready) throws -> Placement {
         let old = item.target
         guard let info = FileChecks.info(old) else { return .free }
         // Only the very item the user agreed to replace.
-        guard ItemIdentity(info) == expected else { return .taken(old, info) }
+        guard Identity(info) == expected else { return .taken(old, info) }
         if containsSource(expected) { throw FileFailure(url: old, reason: .containsSource) }
         let trashed: URL
         do {
@@ -208,7 +208,7 @@ extension Transfer {
             restore(hold, partial: holdName, to: old)
             throw error
         }
-        if let identity = ItemIdentity(item: hold), OwnTree.remove(hold, identity: identity) {
+        if let identity = Identity(path: hold.path), FileChecks.removeOwn(hold, identity: identity) {
             environment.partials.release(holdName)
         }
         return .placed(old)

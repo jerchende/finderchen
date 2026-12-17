@@ -9,14 +9,14 @@ enum OriginalRemover {
     }
 
     /// `copy` is the placed copy with the identity it had right after it was placed.
-    static func remove(_ result: CopyResult, copy: URL, identity: ItemIdentity?) -> Removal {
+    static func remove(_ result: CopyResult, copy: URL, identity: Identity?) -> Removal {
         // Something below was not copied: the whole original stays.
         guard result.skipped.isEmpty, let identity else { return .none }
         var code = sync_volume_np(copy.deletingLastPathComponent().path, SYNC_VOLUME_FULLSYNC | SYNC_VOLUME_WAIT)
         if code == -1 { code = errno }
         // Network volumes cannot sync on request; they count as written.
         guard code == 0 || code == ENOTSUP else { return .none }
-        guard ItemIdentity(item: copy) == identity else { return .none }
+        guard Identity(path: copy.path) == identity else { return .none }
         var removed = false
         var kept = false
         // Children before their folders. Folder dates change as children go, so `rmdir` is their only check.
@@ -64,7 +64,7 @@ extension Transfer {
         outcome.skipped += result.skipped
         guard isMove else { return appendTrashCreated(final) }
 
-        let identity = ItemIdentity(item: final)
+        let identity = Identity(path: final.path)
         beforeRemovingOriginals?(item.source)
         let removal = OriginalRemover.remove(result, copy: final, identity: identity)
         if removal != .all { outcome.keptOriginals.append(item.source) }

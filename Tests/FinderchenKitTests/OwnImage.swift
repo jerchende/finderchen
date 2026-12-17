@@ -42,9 +42,15 @@ final class OwnImage {
                 "attach", imageURL.path, "-nobrowse", "-mountpoint", mountPoint.path, "-plist",
             ])
             let parsed = try PropertyListSerialization.propertyList(from: plist, format: nil) as? [String: Any]
-            let entries = (parsed?["system-entities"] as? [[String: Any]] ?? []).compactMap { $0["dev-entry"] as? String }
-            guard entries.count == 1, let entry = entries.first, entry.hasPrefix("/dev/disk") else {
-                throw OwnImageError.unidentified("attach reported \(entries.count) devices")
+            let entities = parsed?["system-entities"] as? [[String: Any]] ?? []
+            // HFS+ and ExFAT attach as one whole disk. APFS adds a synthesized container and its volume; the
+            // image's own device is the whole disk listed first, and detaching it takes the container along.
+            let entries = entities.compactMap { $0["dev-entry"] as? String }
+            let mounted = entities.compactMap { $0["mount-point"] as? String }
+            guard let entry = entries.first, OwnImage.isWholeDisk(entry),
+                mounted.map({ URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }) == [mountPoint.path]
+            else {
+                throw OwnImageError.unidentified("attach reported \(entries) mounted at \(mounted)")
             }
             device = String(entry.dropFirst("/dev/".count))
         } catch {
@@ -55,6 +61,10 @@ final class OwnImage {
     }
 
     deinit { cleanup() }
+
+    private static func isWholeDisk(_ entry: String) -> Bool {
+        entry.range(of: #"^/dev/disk\d+$"#, options: .regularExpression) != nil
+    }
 
     /// Whether `hdiutil info` still lists this image's own path.
     var isAttached: Bool { currentDevice() != nil }
@@ -78,7 +88,7 @@ final class OwnImage {
                 URL(fileURLWithPath: path).resolvingSymlinksInPath().path == imageURL.path
             else { continue }
             let entries = (image["system-entities"] as? [[String: Any]] ?? []).compactMap { $0["dev-entry"] as? String }
-            if let whole = entries.first(where: { $0.range(of: #"^/dev/disk\d+$"#, options: .regularExpression) != nil }) {
+            if let whole = entries.first(where: OwnImage.isWholeDisk) {
                 return whole
             }
         }
