@@ -1,0 +1,137 @@
+import Darwin
+import Foundation
+
+/// What to transfer where. `receive` moves files promised by another app out of a temporary folder.
+public struct TransferRequest: Sendable {
+    public enum Kind: Sendable {
+        case copy, move, receive
+    }
+
+    public var kind: Kind
+    public var sources: [URL]
+    public var folder: URL
+
+    public init(kind: Kind, sources: [URL], folder: URL) {
+        self.kind = kind
+        self.sources = sources
+        self.folder = folder
+    }
+}
+
+/// What the conflict dialog shows about one side.
+public struct FileFacts: Equatable, Sendable {
+    public var url: URL
+    public var kind: FileItem.Kind
+    /// Only set for regular files.
+    public var size: Int64?
+    public var modified: Date
+
+    public init(url: URL, kind: FileItem.Kind, size: Int64?, modified: Date) {
+        self.url = url
+        self.kind = kind
+        self.size = size
+        self.modified = modified
+    }
+}
+
+/// An item that would land on a name that is taken.
+public struct Conflict: Sendable {
+    /// Answers "for all" hold per pair, so replacing files never replaces whole folders unasked.
+    public enum Pair: Hashable, Sendable {
+        case files, folders, mixed
+    }
+
+    public var source: FileFacts
+    public var target: FileFacts
+    public var pair: Pair
+    /// Whether more conflicts may follow, so "for all" makes sense.
+    public var hasMore: Bool
+
+    public init(source: FileFacts, target: FileFacts, pair: Pair, hasMore: Bool) {
+        self.source = source
+        self.target = target
+        self.pair = pair
+        self.hasMore = hasMore
+    }
+}
+
+public enum ConflictChoice: Sendable {
+    case keepBoth, replace, merge, skip
+}
+
+/// The user's side of a transfer. Called off the main thread and blocks until answered.
+public protocol TransferDecider: Sendable {
+    /// `nil` cancels the whole transfer.
+    func resolve(_ conflict: Conflict) -> (choice: ConflictChoice, forAll: Bool)?
+    func handle(_ failure: FileFailure) -> FailureChoice
+    /// Asked when the volume has no Trash and an old item would be deleted for good.
+    func confirmPermanentDeletion(of urls: [URL]) -> Bool
+}
+
+/// The parts of the system an operation works with; tests swap the Trash and the volume questions.
+public struct OperationEnvironment: Sendable {
+    public var trasher: any Trasher
+    public var partials: PartialNames
+    /// Whether an item (first) and a folder (second) are on the same volume, so a move is a rename.
+    public var isSameVolume: @Sendable (URL, URL) -> Bool
+    /// Whether copying the item (first) into the folder (second) clones.
+    public var canClone: @Sendable (URL, URL) -> Bool
+
+    public init(
+        trasher: any Trasher, partials: PartialNames,
+        isSameVolume: @escaping @Sendable (URL, URL) -> Bool = { sameDevice($0, $1) },
+        canClone: @escaping @Sendable (URL, URL) -> Bool = { clonable($0, $1) }
+    ) {
+        self.trasher = trasher
+        self.partials = partials
+        self.isSameVolume = isSameVolume
+        self.canClone = canClone
+    }
+
+    /// Compares `st_dev` of the item itself (a link stays a link) and of the folder.
+    public static func sameDevice(_ item: URL, _ folder: URL) -> Bool {
+        var itemInfo = stat()
+        var folderInfo = stat()
+        guard lstat(item.path, &itemInfo) == 0, stat(folder.path, &folderInfo) == 0 else { return false }
+        return itemInfo.st_dev == folderInfo.st_dev
+    }
+
+    public static func clonable(_ item: URL, _ folder: URL) -> Bool {
+        guard sameDevice(item, folder) else { return false }
+        return (try? folder.resourceValues(forKeys: [.volumeSupportsFileCloningKey]))?.volumeSupportsFileCloning == true
+    }
+}
+
+public struct TransferProgress: Equatable, Sendable {
+    public var items: Int
+    public var totalItems: Int
+    /// Data of regular files, counted like `TreeCopier` counts it; a move within one volume counts none.
+    public var bytes: Int64
+    public var totalBytes: Int64
+
+    public init(items: Int, totalItems: Int, bytes: Int64, totalBytes: Int64) {
+        self.items = items
+        self.totalItems = totalItems
+        self.bytes = bytes
+        self.totalBytes = totalBytes
+    }
+}
+
+public struct OperationOutcome: Sendable {
+    /// In the order things happened; undo runs them backwards.
+    public var undo: [UndoStep] = []
+    /// Top-level items as they lie in the target folder now.
+    public var placed: [URL] = []
+    /// Items that really left their place, also across volumes. Children of a merged folder appear one by one.
+    public var moved: [(from: URL, to: URL)] = []
+    /// Skipped after a conflict or a failure.
+    public var skipped: [URL] = []
+    /// Originals of a move across volumes that stayed, completely or in part, because something in them
+    /// changed, was skipped or could not be removed. The copy is complete in either case.
+    public var keptOriginals: [URL] = []
+    public var isCancelled = false
+    /// The error that ended the transfer (answered with cancel); skipped errors are only in `skipped`.
+    public var failure: FileFailure?
+
+    public init() {}
+}

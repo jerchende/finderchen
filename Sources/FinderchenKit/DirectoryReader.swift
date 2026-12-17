@@ -243,7 +243,7 @@ public enum DirectoryReader {
 
     private static let packages = PackageCache()
 
-    private static func folderKind(named name: String) -> FileItem.Kind {
+    static func folderKind(named name: String) -> FileItem.Kind {
         let ext = fileExtension(of: name)
         return ext.isEmpty || !packages.isPackage(extension: ext) ? .folder : .package
     }
