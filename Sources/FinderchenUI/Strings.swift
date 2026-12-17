@@ -202,9 +202,29 @@ extension Strings {
         case .noTrash: return "Auf diesem Laufwerk gibt es keinen Papierkorb für \(file)."
         case .unsupportedKind: return "\(file) ist von einer Art, die finderchen nicht bearbeiten kann."
         case let .other(code):
-            if code == 0 { return "Mit \(file) ist etwas schiefgegangen." }
-            let text = NSError(domain: NSPOSIXErrorDomain, code: Int(code)).localizedDescription
-            return "Mit \(file) ist etwas schiefgegangen: \(text)"
+            return otherMessage(code: Int32(code), file: file)
+        }
+    }
+}
+
+extension Strings {
+    /// Our own words for the system errors that really happen with files; the text of the system depends on its
+    /// language and is never used.
+    fileprivate static func otherMessage(code: Int32, file: String) -> String {
+        switch code {
+        case 0: return "Mit \(file) ist etwas schiefgegangen."
+        case EIO: return "Beim Lesen oder Schreiben von \(file) ist ein Fehler aufgetreten. Das Laufwerk könnte beschädigt sein."
+        case EBUSY: return "\(file) wird gerade benutzt und lässt sich jetzt nicht ändern."
+        case ETIMEDOUT: return "Das Laufwerk von \(file) antwortet nicht rechtzeitig."
+        case ENOTSUP, EOPNOTSUPP: return "Das Laufwerk von \(file) kann das nicht."
+        case ENOTCONN, EHOSTDOWN, EHOSTUNREACH, ENETDOWN, ENETUNREACH, ESTALE:
+            return "Die Verbindung zum Laufwerk von \(file) ist weg."
+        case ENXIO, ENODEV: return "Das Laufwerk von \(file) ist nicht mehr da."
+        case EMFILE, ENFILE: return "Es sind zu viele Dateien offen, um \(file) jetzt zu ändern."
+        case ELOOP: return "\(file) führt im Kreis auf sich selbst zurück."
+        case EINTR, EAGAIN: return "\(file) war kurz nicht zu erreichen. Versuch es noch einmal."
+        case ENOTDIR, EISDIR: return "Bei \(file) passen Ordner und Datei nicht zusammen."
+        default: return "Mit \(file) ist etwas schiefgegangen (Fehler \(code))."
         }
     }
 }

@@ -584,25 +584,32 @@ extension RenameTests {
         let url = URL(fileURLWithPath: "/tmp/demo/Bericht.pdf")
         let reasons: [FileFailure.Reason] = [
             .taken, .gone, .noPermission, .locked, .readOnlyVolume, .volumeFull, .tooLargeForVolume, .nameTooLong,
-            .invalidName, .intoItself, .containsSource, .changed, .noTrash, .unsupportedKind, .other(0), .other(EIO),
-        ]
+            .invalidName, .intoItself, .containsSource, .changed, .noTrash, .unsupportedKind, .other(0),
+        ] + [EIO, EBUSY, ETIMEDOUT, ENOTSUP, EOPNOTSUPP, ENOTCONN, EHOSTDOWN, EHOSTUNREACH, ENETDOWN, ENETUNREACH, ESTALE, ENXIO,
+            ENODEV, EMFILE, ENFILE, ELOOP, EINTR, EAGAIN, ENOTDIR, EISDIR, 78].map { FileFailure.Reason.other($0) }
         var seen: Set<String> = []
         for reason in reasons {
             let text = Strings.message(for: FileFailure(url: url, reason: reason))
             XCTAssertTrue(text.contains("„Bericht.pdf“"), "\(reason): \(text)")
-            XCTAssertTrue(text.hasSuffix(".") || reason == .other(EIO), "\(reason): \(text)")
-            for word in ["errno", "Volume", "Inode", "Error", "Fehlercode", "POSIX"] {
+            XCTAssertTrue(text.hasSuffix("."), "\(reason): \(text)")
+            for word in ["errno", "Volume", "Inode", "Error", "Fehlercode", "POSIX", "operation", "couldn"] {
                 XCTAssertFalse(text.localizedCaseInsensitiveContains(word), "\(reason): \(text)")
             }
-            XCTAssertTrue(seen.insert(text).inserted, "\(reason) has its own text")
+            // Codes of one kind (a drive that is gone) share a sentence; everything else has its own.
+            if reason == .other(0) || reason == .other(78) || !"\(reason)".hasPrefix("other") {
+                XCTAssertTrue(seen.insert(text).inserted, "\(reason) has its own text")
+            }
         }
         XCTAssertEqual(Strings.message(for: FileFailure(url: url, reason: .taken)), "„Bericht.pdf“ gibt es hier schon.")
         XCTAssertEqual(
             Strings.message(for: FileFailure(url: url, reason: .noPermission)), "Dir fehlen die Rechte, um „Bericht.pdf“ zu ändern.")
         XCTAssertEqual(Strings.message(for: FileFailure(url: url, reason: .other(0))), "Mit „Bericht.pdf“ ist etwas schiefgegangen.")
-        // An unknown code uses the text of the system for it.
+        // Never a text of the system, whatever its language: the same code gives the same German sentence, and a
+        // code without words of its own gives the number.
+        XCTAssertEqual(
+            Strings.message(for: FileFailure(url: url, reason: .other(78))), "Mit „Bericht.pdf“ ist etwas schiefgegangen (Fehler 78).")
         let system = NSError(domain: NSPOSIXErrorDomain, code: Int(EIO)).localizedDescription
-        XCTAssertTrue(Strings.message(for: FileFailure(url: url, reason: .other(EIO))).contains(system))
+        XCTAssertFalse(Strings.message(for: FileFailure(url: url, reason: .other(EIO))).contains(system))
     }
 
     func testAColonInAFailureNameReadsAsASlash() {
@@ -993,6 +1000,19 @@ extension RenameTests {
         try leave(s)
         waitUntil { s.window.model.folder.lastPathComponent == "sub" }
         XCTAssertEqual(s.window.list.statusBar.messageText, Strings.message(for: .colon, typed: "a:b"))
+    }
+
+    func testAMessageOfAFieldThatIsStillOpenIsGoneAfterTheNextFolder() throws {
+        let s = try setup(files: ["a.txt", "b.txt"], folders: ["sub"])
+        let session = try startRename("a.txt", in: s.window)
+        type("b.txt", in: session)
+        enter(session)
+        waitUntil { s.window.list.statusBar.messageText == "„b.txt“ gibt es hier schon." }
+        escape(session)
+        XCTAssertNotNil(s.window.list.statusBar.messageText)
+        s.window.go(to: s.url("sub"))
+        waitUntil { s.window.model.folder.lastPathComponent == "sub" }
+        XCTAssertNil(s.window.list.statusBar.messageText)
     }
 
     func testAMessageOfACommitSurvivesGoingToAnotherFolder() throws {

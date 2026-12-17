@@ -45,6 +45,8 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
     var onDone: (() -> Void)?
     /// Same, for the window manager, which keeps every unfinished session whatever happens to its window.
     var onFinal: (() -> Void)?
+    /// The commit was caused by leaving (a click elsewhere, a change of folder, closing): its reports are the last word.
+    private(set) var leaving = false
     /// The new name while the answer is in and the field waits for the list to settle.
     var settledName: String? { phase == .settling ? settled?.name : nil }
     /// Test seam: runs when the answer is in and the field waits for the list to settle.
@@ -217,6 +219,7 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
 
     @discardableResult
     private func run(then requested: Next, detaching: Bool, restoringFocus: Bool = true) -> Bool {
+        if detaching && phase == .editing { leaving = true }
         guard phase == .editing else {
             if detaching { detach(restoringFocus: restoringFocus) }
             return false

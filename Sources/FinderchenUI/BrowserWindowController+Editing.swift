@@ -35,7 +35,7 @@ extension BrowserWindowController {
         // Selecting also scrolls the row into view.
         list.showSelection([item.name])
         let session = RenameSession(list: list, item: item, operations: services.operations)
-        session.report = renameReporter()
+        session.report = renameReporter(for: session)
         session.renamed = { [weak self, weak session] name in
             if let old = session?.committed { self?.recentRenames[old.fileID] = (old.name, name) }
             self?.showWhereRenamedItemWent(name)
@@ -81,12 +81,13 @@ extension BrowserWindowController {
     }
 
     /// A text for the status bar. A window that is gone has nothing to show it on: the front window does.
-    private func renameReporter() -> (String) -> Void {
+    private func renameReporter(for session: RenameSession) -> (String) -> Void {
         let elsewhere = showElsewhere
-        return { [weak self] text in
+        return { [weak self, weak session] text in
             if let self, !self.isClosed {
                 self.list.statusBar.showMessage(text)
-                self.keptMessage = text
+                // Only what a commit by leaving says is kept through the change of folder that goes with it.
+                self.keptMessage = session?.leaving == true ? text : nil
             } else {
                 elsewhere?(text)
             }
@@ -107,12 +108,12 @@ extension BrowserWindowController {
     /// renamed waits for the answer and then acts on the item under its new name. If the rename fails, the action
     /// does not run and the failure is shown. An action on other rows runs at once.
     func afterRenames(of items: [FileItem], _ action: @escaping ([FileItem]) -> Void) {
-        func covers(_ session: RenameSession, _ item: FileItem) -> Bool {
-            if item.fileID == 0 || session.item.fileID == 0 { return item.name == session.item.name }
-            return item.fileID == session.item.fileID
+        func covers(_ target: (fileID: UInt64, name: String), _ item: FileItem) -> Bool {
+            if item.fileID == 0 || target.fileID == 0 { return item.name == target.name }
+            return item.fileID == target.fileID
         }
         let sessions = allRenames.filter { session in
-            session.phase != .ended && items.contains { covers(session, $0) }
+            session.phase != .ended && items.contains { covers((session.item.fileID, session.item.name), $0) }
         }
         let names = RenamedNames()
         var waiting = 0
@@ -125,24 +126,27 @@ extension BrowserWindowController {
             }
         }
         let remaining = Counter(waiting)
+        // What the stored blocks need, as plain values: no session and no window is held while they wait.
+        let targets = sessions.map { (id: ObjectIdentifier($0), fileID: $0.item.fileID, name: $0.item.name) }
+        let recent = recentRenames
         func fire() {
             guard !remaining.fired else { return }
             remaining.fired = true
             action(items.map { item in
-                if let session = sessions.first(where: { covers($0, item) }),
-                    let name = names.byID[ObjectIdentifier(session)] {
+                if let target = targets.first(where: { covers(($0.fileID, $0.name), item) }),
+                    let name = names.byID[target.id] {
                     return item.renamed(to: name)
                 }
                 // Renamed a moment ago: the row the caller holds may still carry the old name.
-                if item.fileID != 0, let recent = recentRenames[item.fileID], recent.old == item.name {
-                    return item.renamed(to: recent.new)
+                if item.fileID != 0, let known = recent[item.fileID], known.old == item.name {
+                    return item.renamed(to: known.new)
                 }
                 return item
             })
         }
         for session in sessions where session.settledName == nil {
             let id = ObjectIdentifier(session)
-            // The blocks are emptied at every end and hold nothing but these two boxes.
+            // The blocks are emptied at every end and hold nothing but plain values and these two boxes.
             session.whenAnswered { name in
                 if let name { names.byID[id] = name }
                 remaining.count -= 1
