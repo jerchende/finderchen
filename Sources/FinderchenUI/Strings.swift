@@ -117,6 +117,7 @@ enum Strings {
     static func leavingVolume(_ name: String) -> String { "\(name) wird gerade ausgeworfen." }
     static func ejectingVolume(_ name: String) -> String { "\(name) wird ausgeworfen" }
     static let onlyFolders = "Nur Ordner können Favoriten sein."
+    static let driveNotResponding = "Das Laufwerk antwortet nicht."
 
     /// Title and detail of the sheet shown when a volume could not be ejected.
     static func ejectFailure(_ error: EjectError) -> (title: String, detail: String?) {

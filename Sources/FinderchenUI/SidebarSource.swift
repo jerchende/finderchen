@@ -5,6 +5,7 @@ import FinderchenKit
 private final class DropBatch: @unchecked Sendable {
     var results: [URL?]
     var pending: Int
+    var timedOut = 0
     init(count: Int) {
         results = [URL?](repeating: nil, count: count)
         pending = count
@@ -188,8 +189,8 @@ final class SidebarSource {
     /// table does); the place is kept relative to that neighbour if the list changes meanwhile.
     /// Folders that are already there are moved. Files and packages are left out; that is checked in
     /// the background with a time limit, so `completion` runs when the answers are in, with the number
-    /// of items that were refused. Nothing on disk is touched.
-    func addFavorites(_ urls: [URL], at position: Int, completion: ((_ refused: Int) -> Void)? = nil) {
+    /// of items that were refused and how many of those ran into the time limit. Nothing on disk is touched.
+    func addFavorites(_ urls: [URL], at position: Int, completion: ((_ refused: Int, _ timedOut: Int) -> Void)? = nil) {
         let neighbour = services.favorites.value.folders.indices.contains(position)
             ? services.favorites.value.folders[position] : nil
         let fallback = position
@@ -198,7 +199,7 @@ final class SidebarSource {
         let check = services.isDroppableFolder
         let batch = DropBatch(count: urls.count)
         guard !urls.isEmpty else {
-            completion?(0)
+            completion?(0, 0)
             return
         }
         for (index, url) in urls.enumerated() {
@@ -212,12 +213,15 @@ final class SidebarSource {
             ) { outcome in
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated { [weak self] in
-                        if case let .value(folder) = outcome { batch.results[index] = folder }
+                        switch outcome {
+                        case let .value(folder): batch.results[index] = folder
+                        case .timedOut: batch.timedOut += 1
+                        }
                         batch.pending -= 1
                         guard batch.pending == 0, let self else { return }
                         let folders = batch.results.compactMap { $0 }
                         self.insert(folders, before: neighbour, fallback: fallback)
-                        completion?(urls.count - folders.count)
+                        completion?(urls.count - folders.count, batch.timedOut)
                     }
                 }
             }

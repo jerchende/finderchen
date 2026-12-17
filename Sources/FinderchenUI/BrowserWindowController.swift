@@ -153,7 +153,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             MainActor.assumeIsolated { self?.sidebarMayHaveChanged() }
         }
         sidebar.onOpen = { [weak self] url, newWindow in self?.openFromSidebar(url, newWindow: newWindow) }
-        sidebar.onRefusedDrop = { [weak self] in self?.list.statusBar.showMessage(Strings.onlyFolders) }
+        sidebar.onRefusedDrop = { [weak self] timedOut in
+            self?.list.statusBar.showMessage(timedOut ? Strings.driveNotResponding : Strings.onlyFolders)
+        }
         sidebar.onEject = { [weak self] volume in self?.eject(volume) }
         sidebar.returnFocus = { [weak self] in
             guard let self else { return }
@@ -351,7 +353,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     private func takeStep(_ direction: Direction, keeping: [Bool]) {
         let ahead = direction == .back ? history.backFolders : history.forwardFolders
-        if let target = ahead.first(where: { !$0.isSamePlace(as: history.current) }), refusesBecauseEjecting(target) { return }
+        // The entries before the target were dropped or skipped; the target is the next one.
+        if ahead.indices.contains(keeping.count), refusesBecauseEjecting(ahead[keeping.count]) { return }
         let leaving = leavingEntry()
         let entry = direction == .back
             ? history.back(leaving: leaving, keeping: keeping)

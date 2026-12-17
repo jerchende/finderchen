@@ -241,6 +241,30 @@ final class SidebarTests: XCTestCase {
         XCTAssertEqual(f.titles, ["Favoriten", "Alpha", "Geräte"])
     }
 
+    func testDroppedItemThatCannotBeCheckedInTimeIsReportedAsNotResponding() throws {
+        let scratch = try Scratch()
+        let folder = try scratch.folder("neu/Haengt")
+        var services = try testServices(scratch)
+        let gate = Gate()
+        services.isDroppableFolder = { _ in
+            gate.wait()
+            return true
+        }
+        services.checkTimeout = 0.05
+        let source = SidebarSource(services: services, observeSystem: false)
+        let controller = SidebarController(source: source)
+        _ = controller.view
+        defer { gate.open() }
+        var timedOut: Bool?
+        controller.onRefusedDrop = { timedOut = $0 }
+        var done = false
+        controller.acceptDrop(.urls([folder]), row: 1) { done = true }
+        waitUntil { done }
+        XCTAssertEqual(timedOut, true)
+        XCTAssertTrue(source.favorites.isEmpty)
+        XCTAssertEqual(Strings.driveNotResponding, "Das Laufwerk antwortet nicht.")
+    }
+
     func testDropOfExistingFolderMovesIt() throws {
         let f = try fixture(["Alpha", "Beta", "Gamma"])
         let gamma = f.services.favorites.value.folders[2]
@@ -352,6 +376,41 @@ final class SidebarTests: XCTestCase {
         XCTAssertEqual(f.controller.ejectControl(row: f.row("Eins"))?.label, "Eins auswerfen")
     }
 
+    // MARK: - The highlight after a press
+
+    func testHighlightComesBackAfterClicksThatDoNotNavigate() throws {
+        let f = try fixture(["Alpha", "Beta", "Gamma"])
+        let folders = f.services.favorites.value.folders
+        f.controller.show(current: folders[0])
+        XCTAssertEqual(f.controller.highlightedTitle, "Alpha")
+
+        // Command click: opens elsewhere, the highlight stays on the current folder.
+        try f.click(row: f.row("Beta"), flags: .command)
+        XCTAssertEqual(f.opened.last?.1, true)
+        XCTAssertEqual(f.controller.highlightedTitle, "Alpha")
+
+        // Released on another row: nothing opens, the highlight stays.
+        let before = f.opened.count
+        try f.click(row: f.row("Beta"), releaseOn: f.row("Gamma"))
+        XCTAssertEqual(f.opened.count, before)
+        XCTAssertEqual(f.controller.highlightedTitle, "Alpha")
+
+        // A click whose target did not navigate (the owner refused it): still on the current folder.
+        try f.click(row: f.row("Gamma"))
+        XCTAssertEqual(f.opened.count, before + 1)
+        XCTAssertEqual(f.controller.highlightedTitle, "Alpha")
+    }
+
+    func testShowCurrentDuringAPressIsNotLost() throws {
+        let f = try fixture(["Alpha", "Beta"])
+        let folders = f.services.favorites.value.folders
+        f.controller.show(current: folders[0])
+        f.controller.pressHook = { f.controller.show(current: folders[1]) }
+        try f.click(row: f.row("Alpha"), releaseOn: f.row("Beta"))
+        XCTAssertEqual(f.controller.highlightedTitle, "Beta")
+        XCTAssertTrue(f.opened.isEmpty)
+    }
+
     // MARK: - Reordering and menu
 
     func testReorder() throws {
@@ -390,11 +449,16 @@ final class SidebarTests: XCTestCase {
         let f = try fixture(["Alpha"])
         let file = try f.scratch.file("neu/Datei.txt")
         var refused = 0
-        f.controller.onRefusedDrop = { refused += 1 }
+        var timedOut = true
+        f.controller.onRefusedDrop = {
+            refused += 1
+            timedOut = $0
+        }
         var done = false
         f.controller.acceptDrop(.urls([file]), row: 1) { done = true }
         waitUntil { done }
         XCTAssertEqual(refused, 1)
+        XCTAssertFalse(timedOut)
         XCTAssertEqual(f.titles, ["Favoriten", "Alpha", "Geräte"])
         XCTAssertEqual(Strings.onlyFolders, "Nur Ordner können Favoriten sein.")
     }
@@ -688,6 +752,30 @@ final class SidebarEjectTests: XCTestCase {
         XCTAssertNil(s.manager.sidebar.ejectionRefusal(for: inside))
         s.window.go(to: inside)
         s.window.waitForRows(of: inside)
+    }
+
+    func testBackChecksTheEntryThatWouldReallyBeShown() throws {
+        let s = try makeSetup()
+        let mid = try s.scratch.folder("mid")
+        let onVolume = try s.scratch.folder("vol/Backup/Anderer")
+        let gone = try s.scratch.folder("gone")
+        let other = try s.scratch.folder("other")
+        for folder in [mid, onVolume, gone, other] {
+            s.window.go(to: folder)
+            s.window.waitForRows(of: folder)
+        }
+        try FileManager.default.removeItem(at: gone)
+        s.recorder.holds = true
+        s.window.eject(s.backup)
+        waitUntil { !s.recorder.ejected.isEmpty }
+        let history = s.window.history
+        s.window.goBack(nil)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertTrue(s.window.model.requestedFolder.isSamePlace(as: other), "stays where it is")
+        XCTAssertEqual(s.window.history.backFolders, history.backFolders, "history is untouched")
+        XCTAssertEqual(s.window.list.statusBar.messageText, "Backup wird gerade ausgeworfen.")
+        s.recorder.release()
+        waitUntil { s.window.list.statusBar.messageText?.hasSuffix("abziehen.") == true }
     }
 
     func testAWindowBackOnTheVolumeBlocksTheEjectRightBeforeIt() throws {

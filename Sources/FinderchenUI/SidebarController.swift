@@ -24,7 +24,8 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     var onOpen: ((URL, _ newWindow: Bool) -> Void)?
     var onEject: ((Volume) -> Void)?
     /// A drop contained something that cannot be a favorite.
-    var onRefusedDrop: (() -> Void)?
+    /// `timedOut`: an item could not be checked in time.
+    var onRefusedDrop: ((_ timedOut: Bool) -> Void)?
     /// Called after a mouse click that moved the keyboard focus here: the owner takes it back.
     var returnFocus: (() -> Void)? {
         get { table.returnFocus }
@@ -137,7 +138,9 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
 
     private func endPress() {
         pressDepth = max(pressDepth - 1, 0)
-        if pressDepth == 0, needsReload { reload() }
+        guard pressDepth == 0 else { return }
+        // Whatever the press did (or did not do), the highlight belongs to the current folder.
+        if needsReload { reload() } else { applyHighlight() }
     }
 
     private func reload() {
@@ -254,7 +257,6 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     /// The mouse went up. It only counts for the entry that was pressed, and only if that entry is
     /// still in the list and still under the pointer.
     private func released(on row: Int, flags: NSEvent.ModifierFlags) {
-        defer { applyHighlight() }
         guard let pressed, entry(at: row) == pressed else { return }
         perform(pressed, newWindow: flags.contains(.command))
     }
@@ -447,8 +449,8 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
             source.moveFavorite(url, before: neighbour)
             completion?()
         case let .urls(urls):
-            source.addFavorites(urls, at: position) { [weak self] refused in
-                if refused > 0 { self?.onRefusedDrop?() }
+            source.addFavorites(urls, at: position) { [weak self] refused, timedOut in
+                if refused > 0 { self?.onRefusedDrop?(timedOut > 0) }
                 completion?()
             }
         }
