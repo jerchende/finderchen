@@ -71,6 +71,21 @@ enum Formatters {
         }
     }
 
+    /// "1,2 von 4,5 GB": both in the unit of `total`, so that the two can be compared at a glance.
+    static func sizeProgress(_ done: Int64, of total: Int64) -> String {
+        if total < 1000 { return "\(max(done, 0)) \(Strings.of) \(max(total, 0)) \(Strings.byteUnit)" }
+        let units = Strings.sizeUnits
+        var divisor = 1000.0
+        var unit = 0
+        while number(Double(total) / divisor, whole: unit == 0).whole >= 1000, unit < units.count - 1 {
+            divisor *= 1000
+            unit += 1
+        }
+        let first = number(Double(max(done, 0)) / divisor, whole: unit == 0).text
+        let second = number(Double(total) / divisor, whole: unit == 0).text
+        return "\(first) \(Strings.of) \(second) \(units[unit])"
+    }
+
     /// KB always whole; larger units with one decimal below 100, whole from there on.
     private static func number(_ value: Double, whole: Bool) -> (text: String, whole: Double) {
         let rounded = value.rounded()

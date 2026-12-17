@@ -26,14 +26,23 @@ extension NSFilePromiseReceiver: PromisedFile {
 @MainActor
 final class OpenReceptions {
     /// One open reception.
+    @MainActor
     final class Entry {
+        /// Tells it apart in the status bar.
+        let id: Int
         /// The folder the files go into.
         let target: URL
         /// How many files it still waits for.
-        fileprivate(set) var expected: Int
+        fileprivate(set) var expected: Int {
+            didSet { if expected != oldValue { owner?.onChange?() } }
+        }
+        fileprivate weak var owner: OpenReceptions?
         private let end: () -> Void
+        private static var nextID = 0
 
         fileprivate init(target: URL, expected: Int, end: @escaping () -> Void) {
+            Self.nextID += 1
+            id = Self.nextID
             self.target = target
             self.expected = expected
             self.end = end
@@ -45,9 +54,22 @@ final class OpenReceptions {
     }
 
     private(set) var entries: [Entry] = []
+    /// After a reception began or ended, or waits for fewer files.
+    var onChange: (() -> Void)?
 
-    fileprivate func began(_ entry: Entry) { entries.append(entry) }
-    fileprivate func ended(_ entry: Entry) { entries.removeAll { $0 === entry } }
+    fileprivate func began(_ entry: Entry) {
+        entry.owner = self
+        entries.append(entry)
+        onChange?()
+    }
+
+    fileprivate func ended(_ entry: Entry) {
+        entries.removeAll { $0 === entry }
+        onChange?()
+    }
+
+    /// Those that still wait for files, as the status bar shows them; after that their files are a job.
+    var waiting: [(id: Int, files: Int)] { entries.filter { $0.expected > 0 }.map { ($0.id, $0.expected) } }
 
     var count: Int { entries.count }
 
@@ -136,7 +158,6 @@ extension BrowserWindowController {
         }
         reception.entry = entry
         services.receptions.began(entry)
-        receivingFiles += reception.outstanding
         return true
     }
 
@@ -146,14 +167,12 @@ extension BrowserWindowController {
             late(failed ? nil : url.lastPathComponent, in: reception)
             return
         }
-        let before = reception.outstanding
         reception.promises[index].calls += 1
         if !failed {
             reception.promises[index].reported.append(url.lastPathComponent)
             reception.delivered.append(url)
         }
         let left = reception.outstanding
-        receivingFiles -= before - left
         reception.entry?.expected = left
         if left == 0 { complete(reception) }
     }
@@ -184,7 +203,6 @@ extension BrowserWindowController {
     private func complete(_ reception: Reception) {
         guard !reception.isComplete else { return }
         reception.isComplete = true
-        receivingFiles -= reception.outstanding
         reception.entry?.expected = 0
         let folder = reception.folder
         let reported = reception.delivered
@@ -249,15 +267,6 @@ extension BrowserWindowController {
             if let note { showEnd(status: note) }
             finish()
             return
-        }
-    }
-
-    /// Promised files still on their way into this window's folders; the status bar says so.
-    var receivingFiles: Int {
-        get { receivingCount }
-        set {
-            receivingCount = max(newValue, 0)
-            list.statusBar.activityText = receivingCount > 0 ? Strings.receiving(receivingCount) : nil
         }
     }
 

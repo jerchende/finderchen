@@ -16,11 +16,27 @@ final class WindowManager {
     private var recent: [BrowserWindowController] = []
     private var isRestoring = false
     private var isQuitting = false
+    /// What the status bars of all windows show of jobs and receptions, worked out once.
+    let jobs: JobBoard
+    /// Whether a window is seen at all; one that is not does no work for jobs. Tests replace it.
+    var isShowingJobs: (BrowserWindowController) -> Bool = { controller in
+        guard let window = controller.window else { return false }
+        return window.occlusionState.contains(.visible) && !window.isMiniaturized
+    }
+    /// Windows that missed changes while not seen.
+    private var behind: Set<ObjectIdentifier> = []
+    private var occlusionObserver: NSObjectProtocol?
 
     init(services: Services, showsWindows: Bool = true) {
         self.services = services
         self.showsWindows = showsWindows
         sidebar = SidebarSource(services: services)
+        let center = services.operations
+        let dialogs = services.dialogs
+        let receptions = services.receptions
+        jobs = JobBoard(
+            jobs: { [weak center] in center?.jobs ?? [] }, receptions: { receptions.waiting },
+            kind: { [weak dialogs] in dialogs?.kind(of: $0) })
         sidebar.leaveVolume = { [weak self] volume, device in await self?.leaveVolume(volume, device: device) ?? true }
         sidebar.isUsingVolume = { [weak self] volume, device in
             self?.controllers.contains { $0.isOn(volume, device: device) } ?? false
@@ -29,6 +45,18 @@ final class WindowManager {
         // center on through `dialogs.onJobsChanged`, which stays free for the display of running jobs.
         services.dialogs.follow(services.operations)
         services.dialogs.frontWindow = { [weak self] in self?.dialogWindow }
+        services.dialogs.onJobsChanged = { [weak self] in self?.jobs.refresh() }
+        services.receptions.onChange = { [weak self] in self?.jobs.refresh() }
+        jobs.onChange = { [weak self] in self?.showJobs() }
+        occlusionObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let window = note.object as? NSWindow
+            MainActor.assumeIsolated {
+                guard let self, let controller = self.controllers.first(where: { $0.window === window }) else { return }
+                self.windowBecameVisible(controller)
+            }
+        }
         services.operations.onFoldersChanged = { [weak self] folders in self?.reload(folders) }
         services.operations.onMoved = { [weak self] old, new in self?.moved(from: old, to: new) }
         services.clipboard.onChange = { [weak self] in self?.controllers.forEach { $0.clipboardChanged() } }
@@ -91,6 +119,47 @@ final class WindowManager {
         for controller in controllers { controller.follow(from: old, to: new) }
     }
 
+    // MARK: - Jobs
+
+    /// Hands what the board shows to every window that is seen; the others catch up once they are.
+    private func showJobs() {
+        let items = jobs.items
+        for controller in controllers where !controller.isClosed {
+            if isShowingJobs(controller) {
+                behind.remove(ObjectIdentifier(controller))
+                controller.list.statusBar.jobView.update(items)
+            } else {
+                behind.insert(ObjectIdentifier(controller))
+            }
+        }
+    }
+
+    /// A window that comes into view shows the jobs as they are now.
+    func windowBecameVisible(_ controller: BrowserWindowController) {
+        guard behind.contains(ObjectIdentifier(controller)), isShowingJobs(controller) else { return }
+        behind.remove(ObjectIdentifier(controller))
+        controller.list.statusBar.jobView.update(jobs.items)
+    }
+
+    /// A click on a job or reception in a status bar.
+    func perform(_ command: JobCommand, on key: JobItem.Key) {
+        switch key {
+        case let .job(id):
+            let center = services.operations
+            switch command {
+            case .pause: center.pause(id)
+            case .resume: center.resume(id)
+            case .cancel: center.cancel(id)
+            case .showQuestion: services.dialogs.bringToFront(job: id)
+            }
+        case let .reception(id):
+            guard command == .cancel, let entry = services.receptions.entries.first(where: { $0.id == id }) else { return }
+            jobs.endingReceptions.insert(id)
+            jobs.refresh()
+            entry.finish()
+        }
+    }
+
     // MARK: - Opening
 
     @discardableResult
@@ -111,6 +180,7 @@ final class WindowManager {
         }
         controller.onClose = { [weak self] closed in self?.closed(closed) }
         controller.showElsewhere = { [weak self] text in self?.showOnAnyWindow(text) }
+        controller.list.statusBar.jobView.perform = { [weak self] command, key in self?.perform(command, on: key) }
         controller.onBecomeKey = { [weak self] front in
             self?.recent.removeAll { $0 === front }
             self?.recent.append(front)
@@ -120,6 +190,13 @@ final class WindowManager {
         }
         controllers.append(controller)
         if showsWindows { controller.showWindow(nil) }
+        if !jobs.items.isEmpty {
+            if isShowingJobs(controller) {
+                controller.list.statusBar.jobView.update(jobs.items)
+            } else {
+                behind.insert(ObjectIdentifier(controller))
+            }
+        }
         saveState()
         return controller
     }
@@ -185,6 +262,7 @@ final class WindowManager {
     private func closed(_ controller: BrowserWindowController) {
         controllers.removeAll { $0 === controller }
         recent.removeAll { $0 === controller }
+        behind.remove(ObjectIdentifier(controller))
         saveState()
     }
 

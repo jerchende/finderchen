@@ -1,6 +1,8 @@
 import AppKit
 
-/// Bottom bar: filter chip with a clear button, item counts, free space.
+/// Bottom bar: filter chip with a clear button, item counts or a message, free space, and the jobs at the right.
+/// When room runs short the free space goes first, then the counts, then the texts of message and job; the job's
+/// buttons always stay.
 final class StatusBar: NSView {
     static let height: CGFloat = 30
 
@@ -21,12 +23,8 @@ final class StatusBar: NSView {
     var announce: ((String) -> Void)?
     /// A short message that replaces the counts, or nil.
     private(set) var messageText: String?
-    /// Something that goes on (files being received): shown instead of the counts while no message is.
-    var activityText: String? {
-        didSet { if activityText != oldValue { applyMessageVisibility() } }
-    }
-    /// What the bar shows instead of the counts now.
-    var shownText: String? { messageText ?? activityText }
+    /// The jobs and receptions that go on.
+    let jobView = JobView(frame: .zero)
 
     private var messageTimer: Timer?
     private var shownFilter = ""
@@ -49,7 +47,8 @@ final class StatusBar: NSView {
         chip.onClear = { [weak self] in self?.onClearFilter?() }
         freeLabel.isHidden = true
         messageLabel.isHidden = true
-        for view in [separator, chip, countLabel, freeLabel, messageLabel] { addSubview(view) }
+        for view in [separator, chip, countLabel, freeLabel, messageLabel, jobView] { addSubview(view) }
+        jobView.onWidthChange = { [weak self] in self?.needsLayout = true }
     }
 
     deinit { messageTimer?.invalidate() }
@@ -110,43 +109,83 @@ final class StatusBar: NSView {
     }
 
     private func applyMessageVisibility() {
-        let showing = shownText != nil
-        if messageText == nil, let activityText {
-            messageLabel.stringValue = activityText
-            messageLabel.toolTip = activityText
-            messageLabel.setAccessibilityLabel(activityText)
-        }
+        let showing = messageText != nil
         messageLabel.isHidden = !showing
         countLabel.isHidden = showing
-        freeLabel.isHidden = showing || freeBytes == nil
         needsLayout = true
     }
 
     private func updateFreeSpace() {
         if let freeBytes { freeLabel.stringValue = Strings.freeSpace(Formatters.size(freeBytes)) }
-        freeLabel.isHidden = freeBytes == nil || messageText != nil
         needsLayout = true
+    }
+
+    private static func width(of label: NSTextField) -> CGFloat {
+        label.stringValue.isEmpty ? 0 : ceil(label.attributedStringValue.size().width) + 4
     }
 
     override func layout() {
         super.layout()
         separator.frame = NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1)
-        var x: CGFloat = 12
+        let margin: CGFloat = 12
+        let gap: CGFloat = 12
+        var x = margin
         if !chip.isHidden {
             let size = chip.fittingSize
             chip.frame = NSRect(x: x, y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height)
-            x = chip.frame.maxX + 12
+            x = chip.frame.maxX + gap
         }
+        let right = bounds.width - margin
+        let left = messageText == nil ? countLabel : messageLabel
+        let leftWanted = Self.width(of: left)
+        let jobFixed = jobView.isHidden ? 0 : jobView.fixedWidth
+        let jobText = jobView.isHidden ? 0 : jobView.textWidth
+        let jobGap: CGFloat = jobView.isHidden ? 0 : gap
+        let freeWanted = freeBytes == nil || messageText != nil ? 0 : Self.width(of: freeLabel) + gap
+        // The free space goes first.
+        let room = right - x
+        let freeSpaceCrowded = freeWanted > 0 && leftWanted + freeWanted + jobGap + jobFixed + jobText > room
+        let freeWidth = freeWanted > 0 && !freeSpaceCrowded ? freeWanted : 0
+        freeLabel.isHidden = freeWanted == 0 || freeSpaceCrowded
+        // Then the counts; a message shares the room with the job's text.
+        let flexible = max(room - freeWidth - jobGap - jobFixed, 0)
+        var jobTextWidth = min(jobText, flexible)
+        var leftWidth = max(flexible - jobTextWidth, 0)
+        if messageText != nil, leftWidth < leftWanted, jobText > 0 {
+            let half = (flexible / 2).rounded(.down)
+            leftWidth = min(leftWanted, max(half, flexible - jobText))
+            jobTextWidth = min(jobText, flexible - leftWidth)
+        }
+        leftWidth = min(leftWidth, leftWanted)
         let height: CGFloat = 16
         let y = ((bounds.height - height) / 2).rounded()
-        var right = bounds.width - 12
-        if !freeLabel.isHidden {
-            let width = ceil(freeLabel.attributedStringValue.size().width) + 4
-            freeLabel.frame = NSRect(x: right - width, y: y, width: width, height: height)
-            right = freeLabel.frame.minX - 12
+        left.frame = NSRect(x: x, y: y, width: leftWidth, height: height)
+        (left === countLabel ? messageLabel : countLabel).frame = left.frame
+        if !jobView.isHidden {
+            let width = jobFixed + jobTextWidth
+            jobView.frame = NSRect(x: max(right - width, x + leftWidth + jobGap), y: 0, width: width, height: bounds.height)
         }
-        countLabel.frame = NSRect(x: x, y: y, width: max(right - x, 0), height: height)
-        messageLabel.frame = countLabel.frame
+        if freeWidth > 0 {
+            let width = freeWidth - gap
+            let end = jobView.isHidden ? right : jobView.frame.minX - gap
+            freeLabel.frame = NSRect(x: end - width, y: y, width: width, height: height)
+        }
+    }
+
+    /// Frames of the parts, for tests.
+    struct Frames {
+        var left: NSRect
+        var jobView: NSRect
+        var jobText: NSRect
+        var buttons: [NSRect]
+        var freeSpaceHidden: Bool
+    }
+
+    var frames: Frames {
+        let left = messageText == nil ? countLabel : messageLabel
+        return Frames(
+            left: left.frame, jobView: jobView.frame, jobText: jobView.textFrame(in: self),
+            buttons: jobView.buttonFrames(in: self), freeSpaceHidden: freeLabel.isHidden)
     }
 }
 

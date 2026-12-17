@@ -135,6 +135,8 @@ final class PromiseTests: XCTestCase {
         try scratch.file("elsewhere/secret.txt", size: 5)
         let services = try testServices(scratch)
         let manager = WindowManager(services: services, showsWindows: false)
+        // The windows of the tests are never on screen; their status bars show the jobs all the same.
+        manager.isShowingJobs = { _ in true }
         func open(_ name: String) -> BrowserWindowController {
             let folder = scratch.url.appendingPathComponent(name, isDirectory: true)
             let window = manager.newWindow(at: folder)
@@ -174,7 +176,7 @@ final class PromiseTests: XCTestCase {
         XCTAssertEqual(promises[1].folders, [ours])
         XCTAssertEqual(ours.deletingLastPathComponent().standardizedFileURL, s.url("b").standardizedFileURL)
         XCTAssertTrue(PartialNames.matches(ours.lastPathComponent))
-        XCTAssertEqual(s.b.list.statusBar.shownText, "Empfange 3 Dateien …")
+        waitUntil { s.b.list.statusBar.jobView.text == "Empfange 3 Dateien …" }
         XCTAssertEqual(s.services.receptions.count(on: s.scratch.url), 1)
         s.b.reload()
         waitUntil { s.b.reloadsRequested > 0 && s.b.model.state == .loaded }
@@ -189,7 +191,7 @@ final class PromiseTests: XCTestCase {
         s.b.undoOperation(nil)
         waitUntil { s.names("b") == ["y.txt"] }
         XCTAssertEqual(s.names("trash"), ["a.jpg", "b.jpg", "c.jpg"])
-        XCTAssertNil(s.b.list.statusBar.activityText)
+        waitUntil { s.b.list.statusBar.jobView.text == nil }
     }
 
     func testWhatFailsIsNamedAndTheRestArrives() throws {
@@ -279,7 +281,7 @@ final class PromiseTests: XCTestCase {
         XCTAssertEqual(s.dialogs.open[0].content.title, Strings.message(for: FileFailure(url: locked, reason: .noPermission)))
         XCTAssertEqual(s.names("b"), ["y.txt"])
         XCTAssertEqual(s.services.receptions.count, 0)
-        XCTAssertNil(s.b.list.statusBar.activityText)
+        waitUntil { s.b.list.statusBar.jobView.text == nil }
     }
 
     func testTheWindowMayCloseWhileFilesArrive() throws {
@@ -407,19 +409,33 @@ final class PromiseTests: XCTestCase {
         waitUntil { s.services.receptions.entries.first?.expected == 1 }
         let entry = try XCTUnwrap(s.services.receptions.entries.first)
         XCTAssertEqual(entry.target.standardizedFileURL, s.url("b").standardizedFileURL)
-        XCTAssertEqual(s.b.list.statusBar.shownText, "Empfange 1 Datei …")
+        waitUntil { s.b.list.statusBar.jobView.text == "Empfange 1 Datei …" }
         entry.finish()
         done(s)
         XCTAssertEqual(s.names("b"), ["a.jpg", "y.txt"])
         XCTAssertEqual(s.b.list.statusBar.messageText, "„a.jpg“ abgelegt. „b.jpg“ ist nicht angekommen.")
-        XCTAssertNil(s.b.list.statusBar.activityText)
+        waitUntil { s.b.list.statusBar.jobView.text == nil }
         entry.finish()
+    }
+
+    func testTheCrossInTheStatusBarFinishesAReceptionInEveryWindow() throws {
+        let s = try setup()
+        XCTAssertTrue(drop(s.drag([FakePromise([], names: [], types: 2)], on: s.b), on: s.b))
+        waitUntil { s.a.list.statusBar.jobView.text == "Empfange 2 Dateien …" }
+        XCTAssertEqual(s.b.list.statusBar.jobView.text, "Empfange 2 Dateien …")
+        XCTAssertFalse(s.a.list.statusBar.jobView.isPauseShown, "a reception cannot be paused")
+        s.a.list.statusBar.jobView.press(.cancel) {}
+        done(s)
+        waitUntil { s.b.list.statusBar.jobView.text == nil && s.a.list.statusBar.jobView.text == nil }
+        XCTAssertEqual(s.names("b"), ["y.txt"])
+        XCTAssertEqual(s.b.list.statusBar.messageText, "2 Dateien wurden nicht geliefert.")
+        XCTAssertEqual(s.services.receptions.count, 0)
     }
 
     func testAReceptionWithoutAnyCallbackCanBeFinished() throws {
         let s = try setup()
         XCTAssertTrue(drop(s.drag([FakePromise([], names: [], types: 2)], on: s.b), on: s.b))
-        XCTAssertEqual(s.b.list.statusBar.shownText, "Empfange 2 Dateien …")
+        waitUntil { s.b.list.statusBar.jobView.text == "Empfange 2 Dateien …" }
         let entry = try XCTUnwrap(s.services.receptions.entries.first)
         XCTAssertEqual(entry.expected, 2)
         entry.finish()

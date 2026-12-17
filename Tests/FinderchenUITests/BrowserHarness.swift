@@ -116,6 +116,9 @@ final class RecordingPresenter: DialogPresenter {
 
         func close() { isClosed = true }
 
+        private(set) var broughtToFront = 0
+        func bringToFront() { broughtToFront += 1 }
+
         /// Like a click on the button with this answer.
         func press(_ choice: DialogChoice, forAll: Bool = false) { answer(DialogAnswer(choice: choice, forAll: forAll)) }
     }

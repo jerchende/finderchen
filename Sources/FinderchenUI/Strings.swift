@@ -320,6 +320,73 @@ extension Strings {
     /// In the status bar while promised files of another app arrive.
     static func receiving(_ count: Int) -> String { count == 1 ? "Empfange 1 Datei …" : "Empfange \(count) Dateien …" }
 
+    // MARK: Jobs in the status bar
+
+    static let of = "von"
+
+    enum JobWhat {
+        case copy, move, trash, undo, rename, newFolder, receive
+    }
+
+    /// "Kopiere", as the start of "Kopiere 3 von 12".
+    private static func jobVerb(_ what: JobWhat) -> String {
+        switch what {
+        case .copy: "Kopiere"
+        case .move: "Verschiebe"
+        case .trash: "In den Papierkorb:"
+        case .undo: "Nehme zurück"
+        case .rename: "Benenne um"
+        case .newFolder: "Lege Ordner an"
+        case .receive: "Empfange"
+        }
+    }
+
+    /// "Kopieren", as the start of "Kopieren: Wartet".
+    private static func jobNoun(_ what: JobWhat) -> String {
+        switch what {
+        case .copy: "Kopieren"
+        case .move: "Verschieben"
+        case .trash: "In den Papierkorb"
+        case .undo: "Zurücknehmen"
+        case .rename: "Umbenennen"
+        case .newFolder: "Neuer Ordner"
+        case .receive: "Empfangen"
+        }
+    }
+
+    /// "Kopiere 3 von 12 · 1,2 von 4,5 GB", without bytes "Kopiere 3 von 12", without a count "Kopiere …".
+    static func jobProgress(_ what: JobWhat, items: Int, of total: Int, bytes: (Int64, Int64)?) -> String {
+        let verb = jobVerb(what)
+        guard total > 0 else {
+            return verb.hasSuffix(":") ? "\(verb.dropLast()) …" : "\(verb) …"
+        }
+        let count = "\(verb) \(items) \(of) \(total)"
+        guard let (done, all) = bytes else { return count }
+        return "\(count) · \(Formatters.sizeProgress(done, of: all))"
+    }
+
+    static let jobPreparing = "Bereite vor …"
+    static let jobWaiting = "Wartet"
+    static let jobPaused = "Pausiert"
+    static let jobAsking = "Wartet auf deine Antwort"
+    static let jobCancelling = "Wird abgebrochen …"
+
+    /// "Kopieren: Wartet".
+    static func jobState(_ what: JobWhat, _ state: String) -> String { "\(jobNoun(what)): \(state)" }
+
+    /// "+ 2 wartend": the jobs behind the one shown.
+    static func jobsWaiting(_ count: Int) -> String { "+ \(count) wartend" }
+
+    /// For VoiceOver: "Kopiere 3 von 12, 25 Prozent".
+    static func jobAccessibility(_ text: String, percent: Int?) -> String {
+        guard let percent else { return text }
+        return "\(text), \(percent) Prozent"
+    }
+
+    static let pauseJob = "Pause"
+    static let resumeJob = "Fortsetzen"
+    static let cancelJob = "Abbrechen"
+
     /// Promised files that did not arrive: `names` as given, quoted and nothing else (empty ones are counted), and
     /// `unnamed` more whose names are not known.
     static func notDelivered(_ names: [String], unnamed: Int = 0) -> String {

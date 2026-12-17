@@ -19,6 +19,13 @@ final class FileTableView: NSTableView, NSTextInputClient {
 
     /// A view over the rows (the field that renames) that has to stay on top while the table makes row views.
     weak var topmost: NSView?
+    /// How often the table was laid out; tests check that progress in the status bar costs none.
+    private(set) var layoutCount = 0
+
+    override func layout() {
+        layoutCount += 1
+        super.layout()
+    }
 
     override func didAddSubview(_ subview: NSView) {
         super.didAddSubview(subview)

@@ -124,6 +124,8 @@ struct DialogContent: Equatable {
 @MainActor
 protocol DialogHandle: AnyObject {
     func close()
+    /// Puts the dialog in front of everything else of the app: a click on the job that waits for it.
+    func bringToFront()
 }
 
 /// Puts a dialog on screen: as a sheet on `window`, or as a free panel without one. `answer` runs on a click; tests
@@ -146,6 +148,15 @@ final class SheetPresenter: DialogPresenter {
                 parent.endSheet(panel)
             } else {
                 panel.orderOut(nil)
+            }
+        }
+
+        func bringToFront() {
+            if let parent = panel.sheetParent {
+                parent.deminiaturize(nil)
+                parent.makeKeyAndOrderFront(nil)
+            } else {
+                panel.makeKeyAndOrderFront(nil)
             }
         }
     }
@@ -411,6 +422,16 @@ final class DialogQueue {
         pump()
     }
 
+    /// The question that the job `id` waits for comes to the front, if it is on screen; one that waits for its turn
+    /// stays where it is.
+    func bringToFront(job id: Int) {
+        guard let owner = bound[id]?.dialogs else { return }
+        requests.first { $0.owner === owner && $0.isShown }?.handle?.bringToFront()
+    }
+
+    /// What the window that started job `id` asked for; nil for jobs no window's dialogs belong to.
+    func kind(of id: Int) -> JobKind? { bound[id]?.dialogs?.kind }
+
     /// Every dialog of `owner` closes, its questions are answered with cancel.
     func withdraw(_ owner: OperationDialogs) {
         end(requests.filter { $0.owner === owner }, with: .cancel)
@@ -546,7 +567,7 @@ final class DialogQueue {
 /// button, or cancel when the job is cancelled or the app quits. The main thread never waits for the worker.
 final class OperationDialogs: TransferDecider, @unchecked Sendable {
     private let window: @MainActor () -> NSWindow?
-    private let kind: JobKind
+    let kind: JobKind
     private let queue: DialogQueue
     private let lock = NSLock()
     private var cancelled = false
