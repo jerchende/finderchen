@@ -97,7 +97,10 @@ final class DropTests: XCTestCase {
         }
     }
 
-    private func setup(favorites: [String] = [], volumes: (Scratch) throws -> [Volume] = { _ in [] }) throws -> Setup {
+    private func setup(
+        favorites: [String] = [], volumes: (Scratch) throws -> [Volume] = { _ in [] },
+        configure: (inout Services) -> Void = { _ in }
+    ) throws -> Setup {
         let scratch = try Scratch()
         for name in ["x.txt", "z.txt"] { try scratch.file("a/" + name, size: 3) }
         try scratch.folder("a/sub")
@@ -109,6 +112,7 @@ final class DropTests: XCTestCase {
         services.favorites.value = Favorites(folders: favorites.map { scratch.url.appendingPathComponent($0, isDirectory: true) })
         let listed = try volumes(scratch)
         services.volumes = { listed }
+        configure(&services)
         let manager = WindowManager(services: services, showsWindows: false)
         let beeps = Beeps()
         func open(_ name: String) -> BrowserWindowController {
@@ -488,6 +492,113 @@ final class DropTests: XCTestCase {
         waitUntil { !source.isEjecting(ejecting) }
     }
 
+    // MARK: - One drag, its own lookups
+
+    func testALookupOfOneDragNeverAnswersADragInAnotherWindow() throws {
+        let gate = Gate()
+        defer { gate.open(times: 10) }
+        let s = try setup(configure: { services in
+            services.checkTimeout = 0.5
+            services.sameVolume = { item, folder in
+                if item.lastPathComponent == "x.txt" { gate.wait() }
+                return OperationEnvironment.sameDevice(item, folder)
+            }
+        })
+        let target = s.url("c")
+        // The lookup of the first drag hangs, and window a gives up on it.
+        let first = s.drag(["a/x.txt"])
+        XCTAssertEqual(s.a.drops.update(first, target: target), [])
+        waitUntil { !s.a.drops.isAskingAny(first) }
+        XCTAssertEqual(s.a.drops.update(first, target: target), [])
+        // The next drag, in window b, over the same target.
+        let second = s.drag(["a/z.txt"])
+        XCTAssertEqual(s.b.drops.update(second, target: target), [])
+        gate.open()
+        XCTAssertEqual(settled(s.b.drops, second, target: target), .move)
+        XCTAssertTrue(s.b.drops.perform(second, target: target, from: s.b))
+        waitUntil { s.exists("c/z.txt") }
+        idle(s)
+        XCTAssertEqual(s.names("c"), ["z.txt"], "the second drag dragged z.txt")
+        XCTAssertTrue(s.exists("a/x.txt"))
+    }
+
+    func testALookupOfOneDragNeverAnswersTheNextDragInTheSameWindow() throws {
+        let gate = Gate()
+        defer { gate.open(times: 10) }
+        let s = try setup(configure: { services in
+            services.checkTimeout = 0.5
+            services.sameVolume = { item, folder in
+                if item.lastPathComponent == "x.txt" { gate.wait() }
+                return OperationEnvironment.sameDevice(item, folder)
+            }
+        })
+        let target = s.url("c")
+        let first = s.drag(["a/x.txt"])
+        XCTAssertEqual(s.b.drops.update(first, target: target), [])
+        waitUntil { !s.b.drops.isAskingAny(first) }
+        let second = s.drag(["a/z.txt"])
+        XCTAssertEqual(s.b.drops.update(second, target: target), [])
+        gate.open()
+        XCTAssertEqual(settled(s.b.drops, second, target: target), .move)
+        XCTAssertTrue(s.b.drops.perform(second, target: target, from: s.b))
+        waitUntil { s.exists("c/z.txt") }
+        idle(s)
+        XCTAssertEqual(s.names("c"), ["z.txt"])
+        XCTAssertTrue(s.exists("a/x.txt"))
+    }
+
+    // MARK: - Unknown means nothing
+
+    func testAnItemOrATargetThatCannotBeReadOffersNothing() throws {
+        let s = try setup()
+        XCTAssertEqual(settled(s.a.drops, s.drag(["a/weg.txt"]), target: s.url("b")), [], "a dragged item that is gone")
+        XCTAssertEqual(settled(s.a.drops, s.drag(["a/x.txt", "a/weg.txt"]), target: s.url("b")), [], "one of them")
+        XCTAssertEqual(settled(s.a.drops, s.drag(["a/x.txt"]), target: s.url("nicht-da")), [], "a target that is gone")
+        let locked = try s.scratch.folder("verschlossen")
+        try s.scratch.file("verschlossen/w.txt", size: 1)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path) }
+        XCTAssertEqual(settled(s.a.drops, s.drag(["verschlossen/w.txt"]), target: s.url("b")), [], "an item that cannot be read")
+        XCTAssertEqual(settled(s.a.drops, s.drag(["a/x.txt"]), target: s.url("verschlossen/innen")), [], "behind a closed folder")
+        XCTAssertTrue(s.center.jobs.isEmpty)
+    }
+
+    // MARK: - The same item in another spelling
+
+    func testTheTargetInOtherUpperAndLowerCaseIsTheSameFolder() throws {
+        let s = try setup()
+        try s.scratch.folder("a/sub/deeper")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: s.url("A/SUB").path), "a volume that tells case apart")
+        XCTAssertEqual(settled(s.b.drops, s.drag(["a/sub"]), target: s.url("A/SUB")), [], "onto itself")
+        XCTAssertEqual(
+            settled(s.b.drops, s.drag(["a/sub"], mask: FakeDrag.option), target: s.url("A/Sub/Deeper")), [], "below itself")
+        XCTAssertEqual(settled(s.b.drops, s.drag(["a/x.txt"]), target: s.url("A")), [], "where it lies already")
+        XCTAssertEqual(
+            settled(s.b.drops, s.drag(["a/x.txt"], mask: FakeDrag.option), target: s.url("A")), .copy, "a copy is fine")
+        XCTAssertTrue(s.center.jobs.isEmpty)
+    }
+
+    func testTheTargetThroughALinkInItsPathIsTheSameFolder() throws {
+        let s = try setup()
+        try s.scratch.folder("a/sub/deeper")
+        try FileManager.default.createSymbolicLink(at: s.url("c/zu-a"), withDestinationURL: s.url("a"))
+        try FileManager.default.createSymbolicLink(at: s.url("c/zu-b"), withDestinationURL: s.url("b"))
+        XCTAssertEqual(settled(s.b.drops, s.drag(["a/sub"]), target: s.url("c/zu-a/sub")), [], "onto itself")
+        XCTAssertEqual(
+            settled(s.b.drops, s.drag(["a/sub"], mask: FakeDrag.option), target: s.url("c/zu-a/sub/deeper")), [],
+            "below itself")
+        XCTAssertEqual(settled(s.b.drops, s.drag(["a/x.txt"]), target: s.url("c/zu-a")), [], "where it lies already")
+        // From several folders: what lies in the target already stays where it is.
+        let drag = s.drag(["a/x.txt", "b/y.txt"])
+        XCTAssertEqual(settled(s.b.drops, drag, target: s.url("c/zu-b")), .move)
+        XCTAssertTrue(s.b.drops.perform(drag, target: s.url("c/zu-b"), from: s.b))
+        XCTAssertEqual(s.center.undoAction, .move(1))
+        waitUntil { s.exists("b/x.txt") }
+        idle(s)
+        XCTAssertEqual(s.names("b"), ["Thing.app", "inner", "x.txt", "y.txt"])
+        XCTAssertTrue(s.dialogs.shown.isEmpty, "no conflict with itself")
+    }
+
     /// The answer of `coordinator` once its lookup for the target is in.
     private func settled(_ coordinator: DropCoordinator, _ drag: FakeDrag, target: URL) -> NSDragOperation {
         settle(coordinator, drag) { coordinator.update(drag, target: target) }
@@ -625,6 +736,21 @@ final class DropTests: XCTestCase {
         XCTAssertTrue(s.center.jobs.isEmpty)
     }
 
+    func testBetweenFavoritesCommandLinksAndOptionTakesNothing() throws {
+        let s = try setup(favorites: ["c"])
+        let sidebar = s.b.sidebar
+        waitUntil { sidebar.rowInfos.contains { $0.title == "c" } }
+        let copy = s.drag(["a/sub"], mask: FakeDrag.option)
+        XCTAssertEqual(sidebar.tableView(sidebar.table, validateDrop: copy, proposedRow: 1, proposedDropOperation: .above), [])
+        let link = s.drag(["a/sub"], mask: FakeDrag.command)
+        XCTAssertEqual(
+            sidebar.tableView(sidebar.table, validateDrop: link, proposedRow: 1, proposedDropOperation: .above), .generic)
+        XCTAssertTrue(sidebar.tableView(sidebar.table, acceptDrop: link, row: 1, dropOperation: .above))
+        waitUntil { s.services.favorites.value.folders.count == 2 }
+        XCTAssertTrue(s.exists("a/sub"), "linked, not moved")
+        XCTAssertTrue(s.center.jobs.isEmpty)
+    }
+
     // MARK: - Dragging out
 
     func testTheListOffersEveryOperationInsideAndTheTrashOutside() {
@@ -667,6 +793,37 @@ final class DropTests: XCTestCase {
         XCTAssertEqual(s.names("trash"), ["x.txt", "z.txt"])
         XCTAssertEqual(s.names("a"), ["sub"])
         XCTAssertEqual(s.center.undoAction, .trash(2))
+    }
+
+    func testTheTrashInTheDockGetsTheItemsAlsoWhenTheWindowIsClosedMeanwhile() throws {
+        let s = try setup()
+        let list = s.a.list
+        list.beginDragOut(rows: IndexSet([s.row("x.txt", in: s.a)]))
+        s.a.window?.close()
+        XCTAssertTrue(s.a.isClosed)
+        list.endDragOut(operation: .delete)
+        waitUntil { !s.exists("a/x.txt") }
+        idle(s)
+        XCTAssertEqual(s.names("trash"), ["x.txt"])
+        XCTAssertEqual(s.b.list.statusBar.messageText, "„x.txt“ in den Papierkorb gelegt. ⌘Z holt es zurück.")
+    }
+
+    func testTheTrashInTheDockGetsTheItemsAlsoWhenTheWindowIsReleasedMeanwhile() throws {
+        let s = try setup()
+        weak var released: BrowserWindowController?
+        var list: FileListController?
+        autoreleasepool {
+            let window = BrowserWindowController(folder: s.url("a"), select: [], services: s.services)
+            window.waitForRows(of: s.url("a"))
+            released = window
+            list = window.list
+            window.list.beginDragOut(rows: IndexSet([s.row("x.txt", in: window)]))
+        }
+        list?.endDragOut(operation: .delete)
+        waitUntil { !s.exists("a/x.txt") }
+        idle(s)
+        XCTAssertEqual(s.names("trash"), ["x.txt"])
+        _ = released
     }
 
     func testATrashedDragLeavesASelectionElsewhereAlone() throws {

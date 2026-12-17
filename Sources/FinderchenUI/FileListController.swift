@@ -33,8 +33,9 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     var onDrop: ((NSDraggingInfo, URL) -> Bool)?
     /// The address a dragged row is written with, or nil when it cannot be dragged now (its rename is not answered).
     var dragURL: ((FileItem, URL) -> URL?)?
-    /// A drag of these items of `folder` ended on the Trash in the Dock.
-    var onDragDeleted: (([FileItem], URL) -> Void)?
+    /// At the start of a drag of these items of `folder`: what puts them into the Trash if the drag ends on the
+    /// Trash in the Dock. The list holds it until the drag ends, with everything it needs.
+    var trashAfterDrag: (([FileItem], URL) -> (() -> Void)?)?
 
     var freeBytes: Int64? {
         get { statusBar.freeBytes }
@@ -614,8 +615,8 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     // MARK: - Dragging out
 
-    /// The items of the drag that is on its way, bound to their folder at its start.
-    private var draggedOut: (folder: URL, items: [FileItem])?
+    /// What puts the items of the drag that is on its way into the Trash, bound at its start.
+    private var draggedOut: (() -> Void)?
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
         guard row < items.count else { return nil }
@@ -645,15 +646,15 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     func beginDragOut(rows: IndexSet) {
         let folder = model.folder
         let dragged = rows.compactMap { $0 < items.count ? items[$0] : nil }.filter { address(of: $0, in: folder) != nil }
-        draggedOut = (folder, dragged)
+        draggedOut = dragged.isEmpty ? nil : trashAfterDrag?(dragged, folder)
     }
 
     /// Ended on the Trash in the Dock: exactly the items of this drag go to the Trash, once. Anything else ended
     /// elsewhere or did its work there; the watcher shows what changed.
     func endDragOut(operation: NSDragOperation) {
-        guard let drag = draggedOut else { return }
+        guard let trash = draggedOut else { return }
         draggedOut = nil
-        if operation.contains(.delete), !drag.items.isEmpty { onDragDeleted?(drag.items, drag.folder) }
+        if operation.contains(.delete) { trash() }
     }
 
     // MARK: - Dropping

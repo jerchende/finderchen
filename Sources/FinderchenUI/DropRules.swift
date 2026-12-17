@@ -33,24 +33,35 @@ enum DropRules {
 
 /// The drops of one window: the list, the path bar and the sidebar ask here while the mouse moves and when it is
 /// released. On the main thread only the raw addresses are read from the dragging pasteboard, once per drag; they
-/// are resolved and compared with the target's volume in the background, once per drag and target, with the time
-/// limit of `Lookups`. Until that answer is in nothing is offered, and a drop does exactly what the last update of
-/// its drag offered for its target, with the sources resolved then.
+/// are resolved and compared with the target in the background, once per drag and target, with the time limit of
+/// `Lookups`. Each drag has lookups of its own, so no answer ever reaches another drag. Until that answer is in
+/// nothing is offered, and a drop does exactly what the last update of its drag offered for its target, with the
+/// sources resolved then.
 @MainActor
 final class DropCoordinator {
-    /// What the background learned about the items of a drag for one target.
+    /// What the background learned about the items of a drag for one target, by device and inode, so that
+    /// another spelling of the same item (case, a link in the path) is the same item.
     struct Facts: Sendable {
-        /// The dragged items as path URLs, each once, in the order of the drag.
-        var sources: [URL]
+        struct Source: Sendable {
+            /// The dragged item as a path URL.
+            var url: URL
+            /// It lies directly in the target already.
+            var liesInTarget: Bool
+        }
+
+        /// The dragged items, each once, in the order of the drag.
+        var sources: [Source]
         /// Whether every item lies on the volume of the target.
         var sameVolume: Bool
+        /// The target is one of the dragged items or lies below one.
+        var targetIsInside: Bool
     }
 
     /// One drag, by its sequence number.
     private final class Drag {
         let sequence: Int
-        /// A number of this coordinator's own, so that lookups of two drags never share an answer.
-        let token: Int
+        /// The lookups of this drag alone: no other drag, in this window or another one, joins them.
+        let checks = Lookups<Facts?>()
         /// The file URLs as the pasteboard holds them; references are not resolved yet.
         let addresses: [String]
         /// How many items offer a promised file; an item that offers an address too counts here.
@@ -62,9 +73,8 @@ final class DropCoordinator {
         var offer: (target: String, operation: NSDragOperation)?
         var cancels: [() -> Void] = []
 
-        init(sequence: Int, token: Int, addresses: [String], promises: Int) {
+        init(sequence: Int, addresses: [String], promises: Int) {
             self.sequence = sequence
-            self.token = token
             self.addresses = addresses
             self.promises = promises
         }
@@ -73,7 +83,6 @@ final class DropCoordinator {
     private let services: Services
     private let sidebar: SidebarSource
     private var drag: Drag?
-    private var nextToken = 0
 
     /// The promises of a drop, read from its pasteboard at the drop; tests give fakes.
     var promisedFiles: (NSDraggingInfo) -> [PromisedFile] = { info in
@@ -130,8 +139,7 @@ final class DropCoordinator {
                 addresses.append(text)
             }
         }
-        nextToken += 1
-        let fresh = Drag(sequence: sequence, token: nextToken, addresses: addresses, promises: promises)
+        let fresh = Drag(sequence: sequence, addresses: addresses, promises: promises)
         drag = fresh
         return fresh
     }
@@ -147,11 +155,12 @@ final class DropCoordinator {
             return []
         }
         guard let facts = known else { return [] }
-        // Promised files are always copied, into a folder the background found moments ago.
-        if drag.promises > 0 { return mask.isDisjoint(with: [.copy, .move, .generic]) ? [] : .copy }
+        // Promised files are copied, into a folder the background found moments ago; the cursor shows what the
+        // source allows of that.
+        if drag.promises > 0 { return mask.contains(.copy) ? .copy : mask.contains(.generic) ? .generic : [] }
         // Into one of the dragged items or below it, or from a volume that is going away: nothing.
-        guard !facts.sources.contains(where: { $0.contains(target) || isEjecting($0) }) else { return [] }
-        let sameFolder = facts.sources.allSatisfy { $0.deletingLastPathComponent().isSamePlace(as: target) }
+        guard !facts.targetIsInside, !facts.sources.contains(where: { isEjecting($0.url) }) else { return [] }
+        let sameFolder = facts.sources.allSatisfy(\.liesInTarget)
         return DropRules.operation(mask: mask, sameVolume: facts.sameVolume, isSameFolder: sameFolder)
     }
 
@@ -165,11 +174,11 @@ final class DropCoordinator {
         let sameVolume = services.sameVolume
         let isFolder = services.folderExists
         let promised = drag.promises > 0
-        let cancel = services.dragChecks.request(
-            "drag:\(drag.token):\(key)", timeout: services.checkTimeout,
+        let cancel = drag.checks.request(
+            key, timeout: services.checkTimeout,
             work: {
                 // For promises only the target is looked at: it is there and a folder.
-                if promised { return isFolder(target) ? Facts(sources: [], sameVolume: true) : nil }
+                if promised { return isFolder(target) ? Facts(sources: [], sameVolume: true, targetIsInside: false) : nil }
                 return Self.facts(of: addresses, target: target, sameVolume: sameVolume)
             }
         ) { [weak drag] outcome in
@@ -186,13 +195,25 @@ final class DropCoordinator {
         drag.cancels.append(cancel)
     }
 
-    /// Resolves the addresses and compares volumes; off the main thread. `nil` when an item cannot be resolved:
-    /// then nothing of the drag is offered there.
+    /// Resolves the addresses and compares them with the target by device and inode; off the main thread. `nil`
+    /// when an item or the target cannot be resolved or read: then nothing of the drag is offered there.
     nonisolated static func facts(
-        of addresses: [String], target: URL, sameVolume: (URL, URL) -> Bool
+        of addresses: [String], target: URL, sameVolume: (URL, URL) -> Bool?
     ) -> Facts? {
-        var urls: [URL] = []
-        var seen: Set<String> = []
+        // The target and every folder above it, as they really are: links in its path are followed.
+        guard let real = realPath(of: target), let targetNode = Node(stat: real) else { return nil }
+        var above: Set<Node> = []
+        var path = real
+        while true {
+            guard let node = Node(stat: path) else { return nil }
+            above.insert(node)
+            guard path != "/" else { break }
+            path = (path as NSString).deletingLastPathComponent
+        }
+        var sources: [Facts.Source] = []
+        var seen: Set<Node> = []
+        var allSameVolume = true
+        var inside = false
         for text in addresses {
             // `NSURL` keeps a file reference as one; `URL` may already resolve it on its own.
             guard let address = NSURL(string: text) else { return nil }
@@ -203,10 +224,43 @@ final class DropCoordinator {
             }
             guard url.isFileURL else { return nil }
             url = url.standardizedFileURL
-            if seen.insert(url.path).inserted { urls.append(url) }
+            // The item itself: a link stays a link. Its folder as it really is.
+            guard let node = Node(lstat: url.path), let folder = Node(stat: url.deletingLastPathComponent().path),
+                let same = sameVolume(url, target)
+            else { return nil }
+            guard seen.insert(node).inserted else { continue }
+            allSameVolume = allSameVolume && same
+            if above.contains(node) { inside = true }
+            sources.append(Facts.Source(url: url, liesInTarget: folder == targetNode))
         }
-        guard !urls.isEmpty else { return nil }
-        return Facts(sources: urls, sameVolume: urls.allSatisfy { sameVolume($0, target) })
+        guard !sources.isEmpty else { return nil }
+        return Facts(sources: sources, sameVolume: allSameVolume, targetIsInside: inside)
+    }
+
+    /// An item on disk: device and inode.
+    private struct Node: Hashable {
+        let device: dev_t
+        let inode: ino_t
+
+        /// Links followed.
+        init?(stat path: String) { self.init(path, flags: 0) }
+
+        /// A link as itself.
+        init?(lstat path: String) { self.init(path, flags: AT_SYMLINK_NOFOLLOW) }
+
+        private init?(_ path: String, flags: Int32) {
+            var info = Darwin.stat()
+            guard fstatat(AT_FDCWD, path, &info, flags) == 0 else { return nil }
+            device = info.st_dev
+            inode = info.st_ino
+        }
+    }
+
+    /// The path with every link and `..` in it resolved, or nil when it cannot be.
+    private nonisolated static func realPath(of url: URL) -> String? {
+        guard let resolved = realpath(url.path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
     }
 
     // MARK: - Dropping
@@ -218,7 +272,7 @@ final class DropCoordinator {
         let key = Self.key(target)
         guard let drag, drag.sequence == info.draggingSequenceNumber, let offer = drag.offer, offer.target == key,
             case let .some(.some(facts)) = drag.facts[key], !isEjecting(target),
-            !facts.sources.contains(where: isEjecting)
+            !facts.sources.contains(where: { isEjecting($0.url) })
         else { return false }
         drag.offer = nil
         if drag.promises > 0 {
@@ -227,7 +281,7 @@ final class DropCoordinator {
         }
         let move = offer.operation == .move
         // What lies in the target already does not move, as with ⌥⌘V.
-        let sources = move ? facts.sources.filter { !$0.deletingLastPathComponent().isSamePlace(as: target) } : facts.sources
+        let sources = facts.sources.filter { !move || !$0.liesInTarget }.map(\.url)
         guard !sources.isEmpty, window.canChangeFiles(in: target) else { return false }
         return window.transfer(sources, kind: move ? .move : .copy, into: target)
     }

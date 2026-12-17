@@ -47,10 +47,14 @@ struct Services {
     var dropChecks = Lookups<URL?>()
     /// Promised files on their way, by target folder; one for all windows.
     var receptions = OpenReceptions()
-    /// Resolves the items of a drag and compares their volume with a target's, once per drag and target.
-    var dragChecks = Lookups<DropCoordinator.Facts?>()
-    /// Whether an item (first) lies on the volume of a folder (second); only called off the main thread.
-    var sameVolume: @Sendable (URL, URL) -> Bool = { OperationEnvironment.sameDevice($0, $1) }
+    /// Whether an item (first, a link as itself) lies on the volume of a folder (second); nil when either cannot be
+    /// read. Only called off the main thread.
+    var sameVolume: @Sendable (URL, URL) -> Bool? = { item, folder in
+        var itemInfo = stat()
+        var folderInfo = stat()
+        guard lstat(item.path, &itemInfo) == 0, stat(folder.path, &folderInfo) == 0 else { return nil }
+        return itemInfo.st_dev == folderInfo.st_dev
+    }
 
     nonisolated static let supportDirectoryVariable = "FINDERCHEN_SUPPORT_DIR"
 

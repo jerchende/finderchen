@@ -376,8 +376,13 @@ extension BrowserWindowController {
                 if self.trashing[path] == 0 { self.trashing[path] = nil }
             }
         }
-        afterRenames(of: items) { [weak self] items in
-            self?.startTrash(items, in: folder, rows: leavingRows, selected: moved)
+        if fromDrag {
+            // Promised to the Trash in the Dock: the window is held until the job starts.
+            afterRenames(of: items) { [self] items in startTrash(items, in: folder, rows: leavingRows, selected: moved) }
+        } else {
+            afterRenames(of: items) { [weak self] items in
+                self?.startTrash(items, in: folder, rows: leavingRows, selected: moved)
+            }
         }
     }
 

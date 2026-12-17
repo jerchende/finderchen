@@ -30,7 +30,12 @@ extension BrowserWindowController {
         sidebar.onDropWithdraw = withdraw
         sidebar.onDrop = drop
         list.dragURL = { [weak self] item, folder in self?.dragURL(of: item, in: folder) }
-        list.onDragDeleted = { [weak self] items, folder in self?.trash(items, in: folder, fromDrag: true) }
+        list.trashAfterDrag = { [weak self] items, folder in
+            guard let self else { return nil }
+            // Holds the window until the drag ends: the Trash in the Dock gets the items also when the window closes
+            // or shows another folder meanwhile.
+            return { [self] in self.trash(items, in: folder, fromDrag: true) }
+        }
     }
 
     /// The address a row is dragged with: nil while its rename is not answered, the new name when it was renamed a
