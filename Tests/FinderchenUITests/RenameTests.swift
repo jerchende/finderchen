@@ -1,0 +1,536 @@
+import AppKit
+import XCTest
+@testable import FinderchenKit
+@testable import FinderchenUI
+
+/// Renaming in the list: the field over a row, its keys, and what happens to it when the folder changes.
+@MainActor
+final class RenameTests: XCTestCase {
+    private final class Hold: @unchecked Sendable {
+        let semaphore = DispatchSemaphore(value: 0)
+        func release() { semaphore.signal() }
+    }
+
+    private struct Setup {
+        let scratch: Scratch
+        let services: Services
+        let manager: WindowManager
+        let window: BrowserWindowController
+        let folder: URL
+
+        func url(_ name: String) -> URL { folder.appendingPathComponent(name) }
+        func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: url(name).path) }
+    }
+
+    private func setup(files: [String] = [], folders: [String] = [], windows: Int = 1) throws -> Setup {
+        let scratch = try Scratch()
+        let folder = try scratch.folder("a")
+        for name in files { try scratch.file("a/" + name, size: 3) }
+        for name in folders { try scratch.folder("a/" + name) }
+        let services = try testServices(scratch)
+        let manager = WindowManager(services: services, showsWindows: false)
+        let window = manager.newWindow(at: folder)
+        window.waitForRows(of: folder)
+        for _ in 1..<max(windows, 1) { manager.newWindow(at: folder).waitForRows(of: folder) }
+        window.window?.contentView?.layoutSubtreeIfNeeded()
+        return Setup(scratch: scratch, services: services, manager: manager, window: window, folder: folder)
+    }
+
+    /// Selects the row and starts the field the way ⇧⌘R does.
+    @discardableResult
+    private func startRename(_ name: String, in window: BrowserWindowController, file: StaticString = #filePath, line: UInt = #line) throws -> RenameSession {
+        window.list.showSelection([name])
+        window.renameSelection(nil)
+        return try XCTUnwrap(window.renameSession, "no field for \(name)", file: file, line: line)
+    }
+
+    private func editor(_ session: RenameSession) -> NSTextView {
+        session.field.currentEditor() as! NSTextView
+    }
+
+    /// Types like the user: replaces what is selected.
+    private func type(_ text: String, in session: RenameSession) {
+        let editor = editor(session)
+        editor.selectAll(nil)
+        editor.insertText(text, replacementRange: editor.selectedRange)
+    }
+
+    @discardableResult
+    private func command(_ selector: Selector, in session: RenameSession) -> Bool {
+        session.control(session.field, textView: editor(session), doCommandBy: selector)
+    }
+
+    private func enter(_ session: RenameSession) { command(#selector(NSResponder.insertNewline(_:)), in: session) }
+    private func tab(_ session: RenameSession) { command(#selector(NSResponder.insertTab(_:)), in: session) }
+    private func backtab(_ session: RenameSession) { command(#selector(NSResponder.insertBacktab(_:)), in: session) }
+    private func escape(_ session: RenameSession) { command(#selector(NSResponder.cancelOperation(_:)), in: session) }
+
+    /// A key press to whatever is first responder.
+    private func press(_ characters: String, code: UInt16, in window: NSWindow) {
+        let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+        window.firstResponder?.keyDown(with: event)
+    }
+
+    private func isMenuEnabled(_ window: BrowserWindowController) -> Bool {
+        let item = NSMenuItem(title: "Umbenennen", action: #selector(BrowserActions.renameSelection(_:)), keyEquivalent: "")
+        return window.validateMenuItem(item)
+    }
+
+    // MARK: - Opening the field
+
+    func testRenameSelectsTheNameWithoutTheExtensionForFilesAndEverythingForFolders() throws {
+        let s = try setup(files: ["Bericht.pdf", "README"], folders: ["Version 1.0"])
+        let file = try startRename("Bericht.pdf", in: s.window)
+        XCTAssertEqual(file.field.stringValue, "Bericht.pdf")
+        XCTAssertEqual(editor(file).selectedRange, NSRange(location: 0, length: 7))
+        escape(file)
+        let folder = try startRename("Version 1.0", in: s.window)
+        XCTAssertEqual(editor(folder).selectedRange, NSRange(location: 0, length: 11))
+        escape(folder)
+        let plain = try startRename("README", in: s.window)
+        XCTAssertEqual(editor(plain).selectedRange, NSRange(location: 0, length: 6))
+    }
+
+    func testTheMenuItemExistsWithShiftCommandR() {
+        let items = NSMenu.flattened(MainMenu.build())
+        let item = items.first { $0.title == "Umbenennen" }
+        XCTAssertEqual(item?.keyEquivalent, "r")
+        XCTAssertEqual(item?.keyEquivalentModifierMask, [.command, .shift])
+        XCTAssertEqual(item?.action, #selector(BrowserActions.renameSelection(_:)))
+    }
+
+    func testTheCommandIsOffForNoRowSeveralRowsAndAnOpeningFolder() throws {
+        let s = try setup(files: ["a.txt", "b.txt"], folders: ["sub"])
+        s.window.list.showSelection([])
+        XCTAssertFalse(isMenuEnabled(s.window))
+        s.window.list.showSelection(["a.txt", "b.txt"])
+        XCTAssertFalse(isMenuEnabled(s.window))
+        s.window.list.showSelection(["a.txt"])
+        XCTAssertTrue(isMenuEnabled(s.window))
+        // While another folder is opening, the rows on screen are about to go.
+        s.window.go(to: s.folder.appendingPathComponent("sub", isDirectory: true))
+        XCTAssertFalse(s.window.model.requestedFolder.isSamePlace(as: s.window.model.folder))
+        XCTAssertFalse(isMenuEnabled(s.window))
+    }
+
+    func testTheCommandIsOffInATextField() throws {
+        let s = try setup(files: ["a.txt"])
+        s.window.list.showSelection(["a.txt"])
+        s.window.enterPath(nil)
+        XCTAssertFalse(isMenuEnabled(s.window))
+        s.window.pathBar.cancelEditing()
+        XCTAssertTrue(isMenuEnabled(s.window))
+        let session = try startRename("a.txt", in: s.window)
+        XCTAssertFalse(isMenuEnabled(s.window), "also in its own field")
+        escape(session)
+    }
+
+    // MARK: - Enter, Esc, a click elsewhere
+
+    func testEnterRenamesAndTheRowStaysSelectedAndVisible() throws {
+        let names = (0..<80).map { String(format: "file %02d.txt", $0) }
+        let s = try setup(files: names)
+        let session = try startRename("file 40.txt", in: s.window)
+        type("zebra.txt", in: session)
+        enter(session)
+        waitUntil { s.exists("zebra.txt") && s.window.model.rows.last?.name == "zebra.txt" }
+        XCTAssertFalse(s.exists("file 40.txt"))
+        XCTAssertNil(s.window.renameSession)
+        waitUntil { s.window.list.selectedItems.map(\.name) == ["zebra.txt"] }
+        let row = try XCTUnwrap(s.window.model.rows.firstIndex { $0.name == "zebra.txt" })
+        let table = s.window.list.table
+        XCTAssertTrue(table.visibleRect.intersects(table.rect(ofRow: row)), "scrolled into view")
+        XCTAssertTrue(s.window.window?.firstResponder === table)
+    }
+
+    func testEscapeChangesNothing() throws {
+        let s = try setup(files: ["a.txt"])
+        let center = s.services.operations
+        let session = try startRename("a.txt", in: s.window)
+        type("changed.txt", in: session)
+        escape(session)
+        XCTAssertNil(s.window.renameSession)
+        XCTAssertTrue(center.jobs.isEmpty)
+        XCTAssertNil(center.undoAction)
+        XCTAssertTrue(s.exists("a.txt"))
+        XCTAssertEqual(s.window.list.selectedItems.map(\.name), ["a.txt"])
+    }
+
+    func testAClickElsewhereCommitsAndStillSelectsTheClickedRow() throws {
+        let s = try setup(files: ["a.txt", "b.txt"])
+        let session = try startRename("a.txt", in: s.window)
+        type("new.txt", in: session)
+        // What a click on another row does: the table takes the focus, then selects.
+        XCTAssertEqual(s.window.window?.makeFirstResponder(s.window.list.table), true)
+        s.window.list.table.selectRowIndexes([s.window.model.rows.firstIndex { $0.name == "b.txt" }!], byExtendingSelection: false)
+        XCTAssertNil(s.window.renameSession, "the field is gone at once")
+        waitUntil { s.exists("new.txt") }
+        waitUntil { s.window.model.rows.map(\.name) == ["b.txt", "new.txt"] }
+        XCTAssertEqual(s.window.list.selectedItems.map(\.name), ["b.txt"], "the click wins over the rename")
+    }
+
+    func testUnchangedTextIsNoOperation() throws {
+        let s = try setup(files: ["a.txt"])
+        var reloads = 0
+        let forward = s.services.operations.onFoldersChanged
+        s.services.operations.onFoldersChanged = { reloads += 1; forward?($0) }
+        let session = try startRename("a.txt", in: s.window)
+        enter(session)
+        XCTAssertNil(s.window.renameSession)
+        XCTAssertTrue(s.services.operations.jobs.isEmpty)
+        XCTAssertNil(s.services.operations.undoAction)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(reloads, 0)
+    }
+
+    func testTypingInTheFieldNeverFiltersTheList() throws {
+        let s = try setup(files: ["a.txt", "b.txt"])
+        let session = try startRename("a.txt", in: s.window)
+        type("zzz", in: session)
+        press("q", code: 12, in: s.window.window!)
+        XCTAssertEqual(s.window.model.filter, "")
+        XCTAssertEqual(s.window.model.rows.count, 2)
+        escape(session)
+    }
+
+    func testANameWithASlashIsShownAndStoredLikeInTheFinder() throws {
+        let s = try setup(files: ["x:y.txt"])
+        let cell = s.window.list.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NameCellView
+        XCTAssertEqual(cell?.text, "x/y.txt")
+        let session = try startRename("x:y.txt", in: s.window)
+        XCTAssertEqual(session.field.stringValue, "x/y.txt")
+        enter(session)
+        XCTAssertTrue(s.exists("x:y.txt"), "unchanged: nothing happens")
+        let again = try startRename("x:y.txt", in: s.window)
+        type("p/q.txt", in: again)
+        enter(again)
+        waitUntil { s.exists("p:q.txt") }
+        XCTAssertFalse(s.exists("x:y.txt"))
+    }
+
+    func testTheFieldNamesTheFileForVoiceOver() throws {
+        let s = try setup(files: ["Bericht.pdf"])
+        let session = try startRename("Bericht.pdf", in: s.window)
+        XCTAssertTrue(try XCTUnwrap(session.field.accessibilityLabel()).contains("Bericht.pdf"))
+        escape(session)
+    }
+
+    // MARK: - Tab
+
+    func testTabGoesThroughTheRowsAsTheyWereEvenThoughTheRenamedOneMoves() throws {
+        let s = try setup(files: ["a.txt", "b.txt", "c.txt"])
+        let first = try startRename("a.txt", in: s.window)
+        type("z.txt", in: first)
+        tab(first)
+        waitUntil { s.window.renameSession?.item.name == "b.txt" && s.window.renameSession?.phase == .editing }
+        XCTAssertEqual(s.window.model.rows.map(\.name), ["b.txt", "c.txt", "z.txt"], "the list is new when the next field opens")
+        XCTAssertTrue(s.exists("z.txt"))
+        let second = try XCTUnwrap(s.window.renameSession)
+        XCTAssertEqual(second.field.stringValue, "b.txt")
+        XCTAssertEqual(s.window.list.selectedItems.map(\.name), ["b.txt"])
+        tab(second)
+        waitUntil { s.window.renameSession?.item.name == "c.txt" }
+        let third = try XCTUnwrap(s.window.renameSession)
+        XCTAssertEqual(third.field.stringValue, "c.txt")
+        // At the end of the chain Tab closes the field.
+        tab(third)
+        XCTAssertNil(s.window.renameSession)
+        XCTAssertTrue(s.window.window?.firstResponder === s.window.list.table)
+    }
+
+    func testShiftTabGoesBackToTheRowThatWasRenamed() throws {
+        let s = try setup(files: ["a.txt", "b.txt", "c.txt"])
+        let first = try startRename("a.txt", in: s.window)
+        type("z.txt", in: first)
+        tab(first)
+        waitUntil { s.window.renameSession?.item.name == "b.txt" }
+        backtab(try XCTUnwrap(s.window.renameSession))
+        waitUntil { s.window.renameSession?.item.name == "z.txt" }
+        XCTAssertEqual(s.window.renameSession?.field.stringValue, "z.txt")
+        // The first row of the chain: nothing before it.
+        backtab(try XCTUnwrap(s.window.renameSession))
+        XCTAssertNil(s.window.renameSession)
+    }
+
+    func testTabWithUnchangedTextGoesOnWithoutAnOperation() throws {
+        let s = try setup(files: ["a.txt", "b.txt"])
+        let first = try startRename("a.txt", in: s.window)
+        tab(first)
+        XCTAssertEqual(s.window.renameSession?.item.name, "b.txt", "in the same turn")
+        XCTAssertTrue(s.services.operations.jobs.isEmpty)
+        XCTAssertNil(s.services.operations.undoAction)
+        escape(try XCTUnwrap(s.window.renameSession))
+    }
+
+    func testTabPassesOverARowThatIsGone() throws {
+        let s = try setup(files: ["a.txt", "b.txt", "c.txt"])
+        let first = try startRename("a.txt", in: s.window)
+        try FileManager.default.removeItem(at: s.url("b.txt"))
+        s.window.model.reload()
+        waitUntil { s.window.model.rows.map(\.name) == ["a.txt", "c.txt"] }
+        tab(first)
+        XCTAssertEqual(s.window.renameSession?.item.name, "c.txt")
+        escape(try XCTUnwrap(s.window.renameSession))
+    }
+
+    // MARK: - Failures and changes from outside
+
+    func testATakenNameKeepsTheFieldOpenWithTheTypedTextAndSaysSo() throws {
+        let s = try setup(files: ["a.txt", "b.txt"])
+        let session = try startRename("a.txt", in: s.window)
+        type("b.txt", in: session)
+        editor(session).setSelectedRange(NSRange(location: 1, length: 2))
+        enter(session)
+        waitUntil { session.phase == .editing && s.window.list.statusBar.messageText != nil }
+        XCTAssertEqual(s.window.list.statusBar.messageText, "„b.txt“ gibt es hier schon.")
+        XCTAssertTrue(s.window.renameSession === session)
+        XCTAssertEqual(session.field.stringValue, "b.txt")
+        XCTAssertEqual(editor(session).selectedRange, NSRange(location: 1, length: 2))
+        XCTAssertTrue(editor(session).isEditable)
+        XCTAssertTrue(s.exists("a.txt"))
+        // It can be edited and committed again.
+        type("c.txt", in: session)
+        enter(session)
+        waitUntil { s.exists("c.txt") }
+    }
+
+    func testNameProblemsKeepTheFieldOpen() throws {
+        let s = try setup(files: ["a.txt"])
+        let session = try startRename("a.txt", in: s.window)
+        type("a:b", in: session)
+        enter(session)
+        XCTAssertEqual(session.phase, .editing)
+        XCTAssertEqual(s.window.list.statusBar.messageText, Strings.message(for: .colon, typed: "a:b"))
+        type("   ", in: session)
+        enter(session)
+        XCTAssertEqual(session.phase, .editing)
+        XCTAssertEqual(s.window.list.statusBar.messageText, Strings.message(for: .empty, typed: "   "))
+        XCTAssertTrue(s.services.operations.jobs.isEmpty)
+        escape(session)
+    }
+
+    func testANewFileFromOutsideLeavesFieldTextSelectionAndPositionAlone() throws {
+        let names = (0..<120).map { String(format: "file %03d.txt", $0) }
+        let s = try setup(files: names)
+        let list = s.window.list
+        list.showSelection(["file 030.txt"])
+        list.scrollY = 600
+        let session = try startRename("file 030.txt", in: s.window)
+        type("partly typed", in: session)
+        editor(session).setSelectedRange(NSRange(location: 3, length: 4))
+        let before = list.table.convert(session.field.frame, to: nil)
+        let scrolled = list.scrollY
+        try Data(count: 1).write(to: s.url("aaa.txt"))
+        s.window.model.reload()
+        waitUntil { s.window.model.rows.first?.name == "aaa.txt" }
+        XCTAssertTrue(s.window.renameSession === session)
+        XCTAssertEqual(session.field.stringValue, "partly typed")
+        XCTAssertEqual(editor(session).selectedRange, NSRange(location: 3, length: 4))
+        XCTAssertTrue(s.window.window?.firstResponder === editor(session))
+        XCTAssertTrue(session.field.superview === list.table, "reloading the table does not take it away")
+        // Still over its row, and that row is where it was on screen.
+        let row = try XCTUnwrap(s.window.model.rows.firstIndex { $0.name == "file 030.txt" })
+        XCTAssertEqual(session.field.frame.midY, list.table.rect(ofRow: row).midY, accuracy: 1)
+        let after = list.table.convert(session.field.frame, to: nil)
+        XCTAssertEqual(after.minY, before.minY, accuracy: 1.5)
+        XCTAssertEqual(list.scrollY, scrolled + ListMetrics.rowHeight, accuracy: 1.5, "the first visible file stays")
+        escape(session)
+    }
+
+    func testAFileThatGoesAwayClosesTheFieldWithAMessage() throws {
+        let s = try setup(files: ["a.txt", "b.txt"])
+        let session = try startRename("b.txt", in: s.window)
+        type("typed", in: session)
+        try FileManager.default.removeItem(at: s.url("b.txt"))
+        s.window.model.reload()
+        waitUntil { s.window.renameSession == nil }
+        XCTAssertEqual(s.window.list.statusBar.messageText, "„b.txt“ gibt es nicht mehr.")
+        XCTAssertTrue(s.window.window?.firstResponder === s.window.list.table)
+    }
+
+    func testTheFieldStaysOnTheItemItWasOpenedOnWhenAnotherTakesItsName() throws {
+        let s = try setup(files: ["a.txt", "b.txt"])
+        let session = try startRename("a.txt", in: s.window)
+        let original = session.item.fileID
+        // The original goes by another name, and a different file takes "a.txt".
+        try FileManager.default.moveItem(at: s.url("a.txt"), to: s.url("old.txt"))
+        try Data(count: 5).write(to: s.url("a.txt"))
+        s.window.model.reload()
+        waitUntil { s.window.model.rows.map(\.name) == ["a.txt", "b.txt", "old.txt"] }
+        XCTAssertEqual(session.item.name, "old.txt")
+        XCTAssertEqual(session.item.fileID, original)
+        type("kept.txt", in: session)
+        enter(session)
+        waitUntil { s.exists("kept.txt") }
+        XCTAssertFalse(s.exists("old.txt"))
+        XCTAssertEqual(try Data(contentsOf: s.url("a.txt")).count, 5, "the newcomer is untouched")
+    }
+
+    func testTheFieldClosesWhenOnlyAnotherItemIsLeftUnderItsName() throws {
+        let s = try setup(files: ["a.txt", "b.txt"])
+        let session = try startRename("a.txt", in: s.window)
+        try FileManager.default.removeItem(at: s.url("a.txt"))
+        try Data(count: 5).write(to: s.url("a.txt"))
+        s.window.model.reload()
+        waitUntil { s.window.renameSession == nil }
+        XCTAssertEqual(s.window.list.statusBar.messageText, "„a.txt“ gibt es nicht mehr.")
+        XCTAssertEqual(try Data(contentsOf: s.url("a.txt")).count, 5)
+        XCTAssertEqual(session.phase, .ended)
+    }
+
+    // MARK: - Window and folder
+
+    func testSwitchingWindowsLeavesTheFieldOpen() throws {
+        let s = try setup(files: ["a.txt"], windows: 2)
+        let session = try startRename("a.txt", in: s.window)
+        type("typed.txt", in: session)
+        s.window.window?.resignKey()
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        XCTAssertTrue(s.window.renameSession === session)
+        XCTAssertEqual(session.field.stringValue, "typed.txt")
+        XCTAssertEqual(session.phase, .editing)
+        escape(session)
+    }
+
+    func testChangingTheFolderCommits() throws {
+        let s = try setup(files: ["a.txt"], folders: ["sub"])
+        let session = try startRename("a.txt", in: s.window)
+        type("moved-on.txt", in: session)
+        let sub = s.folder.appendingPathComponent("sub", isDirectory: true)
+        s.window.go(to: sub)
+        XCTAssertNil(s.window.renameSession)
+        waitUntil { s.exists("moved-on.txt") }
+        s.window.waitForRows(of: sub)
+        XCTAssertTrue(s.window.window?.firstResponder === s.window.list.table || s.window.window?.firstResponder === s.window.window)
+    }
+
+    func testClosingTheWindowCommitsAndShowsAFailureInAnotherWindow() throws {
+        let s = try setup(files: ["a.txt", "b.txt"], windows: 2)
+        let other = s.manager.controllers[1]
+        let session = try startRename("a.txt", in: s.window)
+        type("b.txt", in: session)
+        s.window.window?.close()
+        waitUntil { other.list.statusBar.messageText == "„b.txt“ gibt es hier schon." }
+        XCTAssertTrue(s.exists("a.txt"))
+    }
+
+    func testClosingTheWindowCommitsASuccessfulRename() throws {
+        let s = try setup(files: ["a.txt"])
+        let session = try startRename("a.txt", in: s.window)
+        type("fresh.txt", in: session)
+        s.window.window?.close()
+        waitUntil { s.exists("fresh.txt") }
+        XCTAssertFalse(s.exists("a.txt"))
+    }
+
+    func testAFailureWithoutAnyWindowIsNotLost() throws {
+        let s = try setup(files: ["a.txt", "b.txt"])
+        let session = try startRename("a.txt", in: s.window)
+        type("b.txt", in: session)
+        s.window.window?.close()
+        waitUntil { s.manager.lostMessages == ["„b.txt“ gibt es hier schon."] }
+    }
+
+    func testOpeningSomethingElseCommitsFirst() throws {
+        let s = try setup(files: ["a.txt", "b.txt"])
+        let session = try startRename("a.txt", in: s.window)
+        type("new.txt", in: session)
+        let other = try XCTUnwrap(s.window.model.rows.first { $0.name == "b.txt" })
+        s.window.open([other], newWindow: false)
+        XCTAssertNil(s.window.renameSession)
+        waitUntil { s.exists("new.txt") }
+    }
+
+    // MARK: - While the answer is awaited
+
+    func testNothingTypedWhileTheAnswerIsAwaitedReachesTheTableOrTheFilter() throws {
+        let s = try setup(files: ["a.txt", "b.txt"])
+        let hold = Hold()
+        s.services.operations.hooks.beforeRun = { _ in hold.semaphore.wait() }
+        addTeardownBlock { hold.release() }
+        let session = try startRename("a.txt", in: s.window)
+        type("c.txt", in: session)
+        enter(session)
+        XCTAssertEqual(session.phase, .waiting)
+        let window = try XCTUnwrap(s.window.window)
+        for (characters, code) in [("x", UInt16(7)), ("\u{7F}", 51), (" ", 49), ("\r", 36), ("\t", 48), ("\u{1B}", 53)] {
+            press(characters, code: code, in: window)
+        }
+        enter(session)
+        tab(session)
+        escape(session)
+        XCTAssertEqual(s.window.model.filter, "")
+        XCTAssertEqual(session.field.stringValue, "c.txt")
+        XCTAssertEqual(session.phase, .waiting)
+        XCTAssertTrue(window.firstResponder === editor(session), "still the first responder")
+        XCTAssertEqual(window.makeFirstResponder(s.window.list.table), false, "the focus cannot leave")
+        XCTAssertTrue(s.window.renameSession === session)
+        hold.release()
+        waitUntil { s.window.renameSession == nil }
+        XCTAssertTrue(s.exists("c.txt"))
+        XCTAssertEqual(s.window.model.filter, "")
+    }
+
+    func testAFailureAfterTheWaitGivesTextAndSelectionBack() throws {
+        let s = try setup(files: ["a.txt", "b.txt"])
+        let hold = Hold()
+        s.services.operations.hooks.beforeRun = { _ in hold.semaphore.wait() }
+        addTeardownBlock { hold.release() }
+        let session = try startRename("a.txt", in: s.window)
+        type("b.txt", in: session)
+        editor(session).setSelectedRange(NSRange(location: 2, length: 1))
+        enter(session)
+        XCTAssertEqual(session.phase, .waiting)
+        XCTAssertFalse(editor(session).isEditable)
+        hold.release()
+        waitUntil { session.phase == .editing }
+        XCTAssertEqual(session.field.stringValue, "b.txt")
+        XCTAssertEqual(editor(session).selectedRange, NSRange(location: 2, length: 1))
+        XCTAssertTrue(editor(session).isEditable)
+        XCTAssertTrue(s.window.window?.firstResponder === editor(session))
+        escape(session)
+    }
+
+    // MARK: - Context menu and cleanup
+
+    func testTheContextMenuEntryRenamesTheItemItWasBuiltFor() throws {
+        let s = try setup(files: ["a.txt", "b.txt"])
+        var asked: [[String]] = []
+        var actions = ContextMenu.Actions()
+        actions.rename = { _, items in asked.append(items.map(\.name)) }
+        let one = ContextMenu.menu(for: [s.window.model.rows[0]], in: s.folder, actions: actions)
+        XCTAssertTrue(one.items.map(\.title).contains("Umbenennen"))
+        one.fire(at: one.items.firstIndex { $0.title == "Umbenennen" }!)
+        XCTAssertEqual(asked, [["a.txt"]])
+        let two = ContextMenu.menu(for: s.window.model.rows, in: s.folder, actions: actions)
+        XCTAssertFalse(two.items.map(\.title).contains("Umbenennen"))
+        XCTAssertFalse(ContextMenu.menu(for: [s.window.model.rows[0]]).items.map(\.title).contains("Umbenennen"))
+        // What the window does for that entry.
+        s.window.renameFromMenu([s.window.model.rows[0]], in: s.folder)
+        XCTAssertEqual(s.window.renameSession?.item.name, "a.txt")
+        escape(try XCTUnwrap(s.window.renameSession))
+        s.window.renameFromMenu([], in: s.folder)
+        XCTAssertNil(s.window.renameSession)
+    }
+
+    func testNoRetainCycleBetweenSessionListAndWindow() throws {
+        let s = try setup(files: ["a.txt"])
+        weak var weakSession: RenameSession?
+        try autoreleasepool {
+            let session = try startRename("a.txt", in: s.window)
+            weakSession = session
+            type("b.txt", in: session)
+            enter(session)
+        }
+        waitUntil { s.exists("b.txt") && s.window.renameSession == nil }
+        waitUntil { weakSession == nil }
+    }
+}
+
+extension NSMenu {
+    static func flattened(_ menu: NSMenu) -> [NSMenuItem] {
+        menu.items.flatMap { [$0] + ($0.submenu.map(flattened) ?? []) }
+    }
+}

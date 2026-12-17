@@ -45,6 +45,8 @@ extension BrowserWindowController {
             isStepping = false
         }
         closePathField()
+        // A change of folder commits what is typed; the rename runs to its end in the old folder.
+        renameSession?.commitAndDetach()
         list.statusBar.clearMessage()
         var next = Pending(kind: kind, folder: folder, select: select, scrollY: scrollY, leaving: leavingEntry())
         next.awaitsFirstChange = kind == .initial && folder.isSamePlace(as: model.folder)
@@ -73,6 +75,7 @@ extension BrowserWindowController {
 
     func modelChanged(_ change: FolderModel.Change) {
         preview.selectionChanged()
+        renameSessionSees(change)
         let first = pending?.awaitsFirstChange == true
         if first { pending?.awaitsFirstChange = false }
         if change == .replaced || first {

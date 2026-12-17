@@ -24,6 +24,7 @@ enum Strings {
     /// The menu item while a volume can be ejected: the name in German quotation marks.
     static func ejectNamed(_ name: String) -> String { "\u{201E}\(name)\u{201C} auswerfen" }
     static let closeWindow = "Fenster schließen"
+    static let rename = "Umbenennen"
 
     // Edit menu
     static let editMenu = "Bearbeiten"
@@ -156,5 +157,35 @@ enum Strings {
 
     static func ejectBlockedByWindow(_ name: String) -> String {
         "\(name) lässt sich nicht auswerfen: \(appName) benutzt es noch."
+    }
+}
+
+// MARK: - Renaming
+
+extension Strings {
+    /// VoiceOver label of the field over a row.
+    static func renameField(_ name: String) -> String { "Neuer Name für „\(FileNames.shown(name))“" }
+
+    private static func quoted(_ name: String) -> String { "\u{201E}\(FileNames.shown(name))\u{201C}" }
+
+    /// What the user typed as a name cannot be one.
+    static func message(for problem: NameProblem, typed: String) -> String {
+        switch problem {
+        case .empty: "Der Name darf nicht leer sein."
+        case .colon: "Der Name darf keinen Doppelpunkt enthalten."
+        case .reserved: "\(quoted(typed)) ist als Name nicht erlaubt."
+        }
+    }
+
+    /// A file operation that did not happen: names the file and says why, without technical words. For a rename
+    /// that fails because the name is taken, the file is the one in the way.
+    static func message(for failure: FileFailure) -> String {
+        let file = quoted(failure.url.lastPathComponent)
+        switch failure.reason {
+        case .taken: return "\(file) gibt es hier schon."
+        case .gone: return "\(file) gibt es nicht mehr."
+        case .noPermission: return "Dir fehlen die Rechte, um \(file) zu ändern."
+        default: return "Mit \(file) ist etwas schiefgegangen."
+        }
     }
 }

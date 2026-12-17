@@ -32,6 +32,25 @@ final class WindowManager {
 
     // MARK: - Operations
 
+    /// Texts that no window could show, for tests; the app shows them in an alert.
+    private(set) var lostMessages: [String] = []
+
+    /// A text for a window that is gone: the status bar of the window in front, else of the one used last.
+    private func showOnAnyWindow(_ text: String) {
+        let open = controllers.filter { !$0.isClosed }
+        let target = open.first { $0.window?.isKeyWindow == true } ?? recent.last { open.contains($0) } ?? open.last
+        if let target {
+            target.list.statusBar.showMessage(text)
+            return
+        }
+        lostMessages.append(text)
+        guard showsWindows else { return }
+        let alert = NSAlert()
+        alert.messageText = text
+        alert.addButton(withTitle: Strings.ok)
+        alert.runModal()
+    }
+
     /// Every window on one of the folders reads it again at once, not only when its watcher gets to it.
     private func reload(_ folders: [URL]) {
         for controller in controllers where folders.contains(where: { $0.isSamePlace(as: controller.model.requestedFolder) }) {
@@ -72,6 +91,7 @@ final class WindowManager {
             self?.controllers.forEach { $0.applyViewSettings() }
         }
         controller.onClose = { [weak self] closed in self?.closed(closed) }
+        controller.showElsewhere = { [weak self] text in self?.showOnAnyWindow(text) }
         controller.onBecomeKey = { [weak self] front in
             self?.recent.removeAll { $0 === front }
             self?.recent.append(front)

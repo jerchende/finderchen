@@ -8,6 +8,7 @@ extension BrowserWindowController {
     /// More than `openLimit` items ask first. `folder` is the folder the items belong to, when
     /// that is not the one shown any more (a menu that was built earlier).
     func open(_ items: [FileItem], newWindow: Bool, in folder: URL? = nil) {
+        guard settleRename(for: items) else { return }
         let base = folder ?? model.folder
         guard items.count > Self.openLimit else {
             perform(items, newWindow: newWindow, in: base)
@@ -41,7 +42,10 @@ extension BrowserWindowController {
             guard let item = items.first else { return }
             self?.go(to: folder.appendingPathComponent(item.name, isDirectory: true))
         }
+        // `actions.rename` is not set: two tests of stage 1 pin the exact entries of this menu. Turning on
+        // "Umbenennen" there is `actions.rename = { [weak self] folder, items in self?.renameFromMenu(items, in: folder) }`.
         actions.preview = { [weak self] folder, items in
+            guard self?.settleRename(for: items) != false else { return }
             // The window has to be key and main, or the system hands the panel to another window.
             if let self { (self.bringToFront ?? { self.window?.makeKeyAndOrderFront(nil) })() }
             self?.preview.show(items, in: folder)
@@ -139,6 +143,7 @@ extension BrowserWindowController {
     }
 
     @objc func togglePreview(_ sender: Any?) {
+        guard settleRename(for: list.selectedItems) else { return }
         preview.toggle()
     }
 
@@ -176,6 +181,7 @@ extension BrowserWindowController {
         // In the path field Command+Up and Command+Down move the cursor.
         case #selector(BrowserActions.goToEnclosingFolder(_:)): return !pathBar.isEditing && model.folder.standardizedFileURL.path != "/"
         case #selector(BrowserActions.openSelection(_:)): return !pathBar.isEditing && !list.selectedItems.isEmpty
+        case #selector(BrowserActions.renameSelection(_:)): return canRename
         case #selector(BrowserActions.togglePreview(_:)): return preview.isOpen || !list.selectedItems.isEmpty
         case #selector(BrowserActions.ejectVolume(_:)):
             // Only the volumes the sidebar already knows are looked at: no file access here.

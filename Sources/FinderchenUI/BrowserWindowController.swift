@@ -30,6 +30,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     var onViewSettingsChange: (() -> Void)?
     var onClose: ((BrowserWindowController) -> Void)?
     var onBecomeKey: ((BrowserWindowController) -> Void)?
+    /// Shows a text on a window that is still there; for what happens after this window is gone.
+    var showElsewhere: ((String) -> Void)?
+    /// The field in which a row is renamed, if one is open.
+    var renameSession: RenameSession?
+    /// The rows Tab goes through, as they were when the first field opened.
+    var renameChain: [RenameStop]?
 
     var reloadsRequested = 0
     /// A folder has arrived and its leftovers of crashed copies were not yet looked for.
@@ -174,6 +180,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     func windowWillClose(_ notification: Notification) {
         isClosed = true
+        // What was typed is renamed all the same; a failure is shown on another window.
+        renameSession?.commitAndDetach()
         preview.windowWillClose()
         if let splitObserver { NotificationCenter.default.removeObserver(splitObserver) }
         splitObserver = nil

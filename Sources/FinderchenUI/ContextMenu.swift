@@ -11,6 +11,8 @@ enum ContextMenu {
         var showPackage: (URL, [FileItem]) -> Void = { _, _ in }
         var preview: (URL, [FileItem]) -> Void = { _, _ in }
         var copyPath: (URL, [FileItem]) -> Void = { _, _ in }
+        /// Without it the menu has no "Umbenennen".
+        var rename: ((URL, [FileItem]) -> Void)?
     }
 
     /// No items stands for empty space: only the path of the shown folder can be copied.
@@ -33,6 +35,7 @@ enum ContextMenu {
             }
             menu.addItem(.separator())
             add(Strings.preview, actions.preview)
+            if items.count == 1, let rename = actions.rename { add(Strings.rename, rename) }
         }
         add(Strings.copyPath, actions.copyPath)
         return menu
