@@ -51,16 +51,17 @@ public struct FolderSorts: Codable, Equatable {
         }
     }
 
-    /// A folder was renamed or moved: its entry and the entries of its subfolders follow.
+    /// A folder was renamed or moved: its entry and the entries of its subfolders follow. Entries that lay at the
+    /// target before go away first: they belonged to an item that is no longer there.
     public mutating func move(from old: URL, to new: URL) {
         let oldKey = Self.key(old)
         let newKey = Self.key(new)
         guard oldKey != newKey else { return }
         let prefix = oldKey.hasSuffix("/") ? oldKey : oldKey + "/"
-        let moved = orders.filter { $0.key == oldKey || $0.key.hasPrefix(prefix) }
-        guard !moved.isEmpty else { return }
-        for key in moved.keys { orders[key] = nil }
         let newPrefix = newKey.hasSuffix("/") ? newKey : newKey + "/"
+        let moved = orders.filter { $0.key == oldKey || $0.key.hasPrefix(prefix) }
+        for key in orders.keys where key == newKey || key.hasPrefix(newPrefix) { orders[key] = nil }
+        for key in moved.keys { orders[key] = nil }
         for (key, order) in moved {
             let target = key == oldKey ? newKey : newPrefix + key.dropFirst(prefix.count)
             store(order, forKey: target)

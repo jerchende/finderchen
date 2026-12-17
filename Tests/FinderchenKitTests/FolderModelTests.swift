@@ -750,3 +750,67 @@ private extension URL {
         return realpath(path, &buffer) == nil ? standardizedFileURL.path : String(cString: buffer)
     }
 }
+
+// MARK: - Selecting what an operation placed
+
+extension FolderModelTests {
+    func testNamesAreSelectedOnceTheyAreShown() {
+        let content = Content([item("x")])
+        let (model, probe) = makeModel { _ in content.value }
+        model.open(a)
+        wait(probe) { self.names(model) == ["x"] }
+        model.selection = ["x"]
+        model.select(whenShown: ["new", "other"])
+        content.value = [item("x"), item("z")]
+        model.reload()
+        wait(probe) { self.names(model) == ["x", "z"] }
+        XCTAssertEqual(model.selection, ["x"])
+        content.value = [item("x"), item("new")]
+        model.reload()
+        expectNever(probe, "selected before all are there") { model.selection.contains("new") }
+        content.value = [item("x"), item("new"), item("other")]
+        model.reload()
+        wait(probe, for: "selected") { model.selection == ["new", "other"] }
+    }
+
+    func testHiddenAndFilteredNamesDoNotBlock() {
+        let content = Content([item("x")])
+        let (model, probe) = makeModel { _ in content.value }
+        model.open(a)
+        wait(probe) { self.names(model) == ["x"] }
+        model.filter = "e"
+        model.select(whenShown: [".secret", "new", "xyz"])
+        content.value = [item("x"), item(".secret", hidden: true), item("new"), item("xyz")]
+        model.reload()
+        wait(probe, for: "visible one selected") { model.selection == ["new"] }
+    }
+
+    func testTheUserSelectionDropsTheWish() {
+        let content = Content([item("x")])
+        let (model, probe) = makeModel { _ in content.value }
+        model.open(a)
+        wait(probe) { self.names(model) == ["x"] }
+        model.select(whenShown: ["new"])
+        model.selection = ["x"]
+        content.value = [item("x"), item("new")]
+        model.reload()
+        wait(probe) { self.names(model) == ["new", "x"] }
+        XCTAssertEqual(model.selection, ["x"])
+    }
+
+    func testChangingTheFolderDropsTheWish() {
+        let content = Content([item("x")])
+        let (model, probe) = makeModel { _ in content.value }
+        model.open(a)
+        wait(probe) { self.names(model) == ["x"] }
+        model.select(whenShown: ["new"])
+        content.value = [item("new")]
+        model.open(b)
+        wait(probe) { model.folder == self.b && self.names(model) == ["new"] }
+        XCTAssertEqual(model.selection, [])
+        content.value = [item("new"), item("y")]
+        model.reload()
+        wait(probe) { self.names(model) == ["new", "y"] }
+        XCTAssertEqual(model.selection, [])
+    }
+}

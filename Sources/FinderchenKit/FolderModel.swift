@@ -47,8 +47,20 @@ public final class FolderModel {
     /// parent opens in its place; without it the current order carries over.
     public var sortFor: ((URL) -> SortOrder)?
 
-    /// File names. Changes made by the view are not reported.
-    public var selection: Set<String> = []
+    /// File names. Changes made by the view are not reported. Setting it is a choice of the user and drops a
+    /// wish of `select(whenShown:)`.
+    public var selection: Set<String> {
+        get { storedSelection }
+        set {
+            storedSelection = newValue
+            pendingSelection = nil
+        }
+    }
+
+    /// The selection as the model changes it itself.
+    var storedSelection: Set<String> = []
+    /// Names to select once a load shows them; see `select(whenShown:)`.
+    var pendingSelection: Set<String>?
     public var onChange: ((Change) -> Void)?
 
     private struct Prepared: Sendable {
@@ -191,7 +203,8 @@ public final class FolderModel {
         filter = ""
         isOpening = false
         recomputeToken += 1
-        selection = []
+        storedSelection = []
+        pendingSelection = nil
         isTransitioning = true
         awaitingFirstRows = true
         reloadQueued = false
@@ -340,7 +353,7 @@ public final class FolderModel {
         prepared = Prepared(sort: sort, showHidden: showHidden)
         dataVersion += 1
         state = .loading
-        selection = []
+        storedSelection = []
         isTransitioning = false
         refilter()
         if !filter.isEmpty { selectFirstMatch() }
@@ -358,9 +371,10 @@ public final class FolderModel {
         prepared = newPrepared
         dataVersion += 1
         state = newState
-        if replaced { selection = [] }
+        if replaced { storedSelection = [] }
         refilter()
         if takesOver && !filter.isEmpty { selectFirstMatch() }
+        if newState == .loaded { applyPendingSelection(raw: newRaw) }
         report(since: before)
     }
 
@@ -407,13 +421,13 @@ public final class FolderModel {
             let items = prepared.items
             rows = prepared.folded.indexes(matching: filter).map { items[$0] }
         }
-        if !selection.isEmpty {
-            selection.formIntersection(rows.map(\.name))
+        if !storedSelection.isEmpty {
+            storedSelection.formIntersection(rows.map(\.name))
         }
     }
 
     private func selectFirstMatch() {
-        selection = rows.first.map { [$0.name] } ?? []
+        storedSelection = rows.first.map { [$0.name] } ?? []
     }
 
     // MARK: - Watching

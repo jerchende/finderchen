@@ -47,6 +47,28 @@ public struct Favorites: Codable, Equatable {
         folders.insert(item, at: to)
     }
 
+    /// A folder was renamed or moved: favourites at it and below it follow and keep their positions. What lay at
+    /// the target before goes away first, so a favourite moved onto another stays once.
+    public mutating func move(from old: URL, to new: URL) {
+        let oldKey = old.standardizedFileURL.path
+        let newKey = new.standardizedFileURL.path
+        guard oldKey != newKey else { return }
+        folders.removeAll { Self.isAt($0, orBelow: newKey) && !Self.isAt($0, orBelow: oldKey) }
+        let oldPrefix = oldKey.hasSuffix("/") ? oldKey : oldKey + "/"
+        let newPrefix = newKey.hasSuffix("/") ? newKey : newKey + "/"
+        folders = folders.map { folder in
+            let path = folder.standardizedFileURL.path
+            if path == oldKey { return URL(fileURLWithPath: newKey, isDirectory: true) }
+            guard path.hasPrefix(oldPrefix) else { return folder }
+            return URL(fileURLWithPath: newPrefix + path.dropFirst(oldPrefix.count), isDirectory: true)
+        }
+    }
+
+    private static func isAt(_ folder: URL, orBelow key: String) -> Bool {
+        let path = folder.standardizedFileURL.path
+        return path == key || path.hasPrefix(key.hasSuffix("/") ? key : key + "/")
+    }
+
     public mutating func remove(at position: Int) {
         guard folders.indices.contains(position) else { return }
         folders.remove(at: position)

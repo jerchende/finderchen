@@ -21,6 +21,22 @@ final class SharedHelpersTests: XCTestCase {
         XCTAssertTrue(URL(fileURLWithPath: "/").contains(folder))
     }
 
+    func testVolumeKeys() {
+        XCTAssertEqual(URL(fileURLWithPath: "/Volumes/Stick/a/b").volumeKey, "/Volumes/Stick")
+        XCTAssertEqual(URL(fileURLWithPath: "/Volumes/Stick").mountedVolume, "/Volumes/Stick")
+        XCTAssertEqual(URL(fileURLWithPath: "/Users/demo/a").volumeKey, "/")
+        XCTAssertNil(URL(fileURLWithPath: "/Volumes").mountedVolume)
+    }
+
+    func testClonableNeedsTheSameClonableVolume() throws {
+        let temp = try TempFolder()
+        try temp.file("a")
+        let folder = try temp.folder("in")
+        let isAPFS = (try? temp.url.resourceValues(forKeys: [.volumeSupportsFileCloningKey]))?.volumeSupportsFileCloning == true
+        XCTAssertEqual(OperationEnvironment.clonable(temp.url.appendingPathComponent("a"), folder), isAPFS)
+        XCTAssertFalse(OperationEnvironment.clonable(temp.url.appendingPathComponent("missing"), folder))
+    }
+
     func testFreeBytesOfAFolderAndOfNothing() throws {
         let temp = try TempFolder()
         XCTAssertGreaterThan(try XCTUnwrap(Volumes.freeBytes(of: temp.url)), 0)

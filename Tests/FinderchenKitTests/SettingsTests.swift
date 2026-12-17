@@ -190,6 +190,38 @@ final class FolderSortsTests: XCTestCase {
         XCTAssertEqual(value.order(for: URL(fileURLWithPath: "/a/b/c/d")), .byName)
         XCTAssertEqual(value.order(for: URL(fileURLWithPath: "/a/bc")), kind)
     }
+
+    func testOldEntriesAtTheTargetNoLongerApply() {
+        var value = sorts()
+        let size = SortOrder(key: .size, ascending: true)
+        let kind = SortOrder(key: .kind, ascending: true)
+        value.set(size, for: URL(fileURLWithPath: "/a/old"))
+        value.set(size, for: URL(fileURLWithPath: "/a/old/sub"))
+        value.set(kind, for: URL(fileURLWithPath: "/a/oldies"))
+        value.move(from: URL(fileURLWithPath: "/a/new"), to: URL(fileURLWithPath: "/a/old"))
+        XCTAssertEqual(value.order(for: URL(fileURLWithPath: "/a/old")), .byName)
+        XCTAssertEqual(value.order(for: URL(fileURLWithPath: "/a/old/sub")), .byName)
+        XCTAssertEqual(value.order(for: URL(fileURLWithPath: "/a/oldies")), kind)
+
+        value.set(kind, for: URL(fileURLWithPath: "/a/old"))
+        value.set(size, for: URL(fileURLWithPath: "/a/old/sub"))
+        value.set(size, for: URL(fileURLWithPath: "/a/new"))
+        value.move(from: URL(fileURLWithPath: "/a/new"), to: URL(fileURLWithPath: "/a/old"))
+        XCTAssertEqual(value.order(for: URL(fileURLWithPath: "/a/old")), size)
+        XCTAssertEqual(value.order(for: URL(fileURLWithPath: "/a/old/sub")), .byName)
+        XCTAssertEqual(value.order(for: URL(fileURLWithPath: "/a/new")), .byName)
+    }
+
+    func testAFilePairDisturbsNothing() {
+        var value = sorts()
+        let size = SortOrder(key: .size, ascending: true)
+        value.set(size, for: URL(fileURLWithPath: "/a/g"))
+        value.set(size, for: URL(fileURLWithPath: "/a/f.txt.d"))
+        value.set(size, for: URL(fileURLWithPath: "/a/g.txt.d"))
+        let before = value
+        value.move(from: URL(fileURLWithPath: "/a/f.txt"), to: URL(fileURLWithPath: "/a/g.txt"))
+        XCTAssertEqual(value, before)
+    }
 }
 
 final class FavoritesTests: XCTestCase {
@@ -225,6 +257,26 @@ final class FavoritesTests: XCTestCase {
         let json = #"{"folders": ["file:///a/", 5, "file:///b/"]}"#
         let value = try JSONDecoder().decode(Favorites.self, from: Data(json.utf8))
         XCTAssertEqual(value.folders.map(\.path), ["/a", "/b"])
+    }
+
+    func testMovingAFolderTakesItsFavoritesAlong() {
+        var value = Favorites(folders: [url("/a/b"), url("/c"), url("/a/b/deep"), url("/a/bc")])
+        value.move(from: url("/a/b"), to: url("/z/q"))
+        XCTAssertEqual(value.folders.map(\.path), ["/z/q", "/c", "/z/q/deep", "/a/bc"])
+    }
+
+    func testAFavoriteMovedOntoAFavoriteStaysOnce() {
+        var value = Favorites(folders: [url("/x"), url("/a/b"), url("/y"), url("/z/q"), url("/a/b/s"), url("/z/q/s")])
+        value.move(from: url("/a/b"), to: url("/z/q"))
+        XCTAssertEqual(value.folders.map(\.path), ["/x", "/z/q", "/y", "/z/q/s"])
+    }
+
+    func testOldFavoritesAtTheTargetGoAway() {
+        var value = Favorites(folders: [url("/z/q"), url("/c"), url("/z/q/s"), url("/z/qq")])
+        value.move(from: url("/a/x"), to: url("/z/q"))
+        XCTAssertEqual(value.folders.map(\.path), ["/c", "/z/qq"])
+        value.move(from: url("/c"), to: url("/c/"))
+        XCTAssertEqual(value.folders.map(\.path), ["/c", "/z/qq"])
     }
 
     func testRemoveIgnoresOutOfRange() {
