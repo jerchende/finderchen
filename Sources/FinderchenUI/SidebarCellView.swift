@@ -52,8 +52,8 @@ final class SidebarCellView: NSTableCellView {
         spinner.isIndeterminate = true
         spinner.isDisplayedWhenStopped = false
         for view in [icon, label, ejectButton, spinner] { addSubview(view) }
-        imageView = icon
-        textField = label
+        // `imageView` and `textField` stay unset: on macOS 26 the cell then lays them out itself with constraints, which
+        // overrule `layout()` and let a long name run under the eject symbol.
         updateTint()
     }
 
@@ -123,6 +123,8 @@ final class SidebarCellView: NSTableCellView {
 
     /// The control itself, for tests.
     var ejectControlForTests: NSButton { ejectButton }
+    /// The eject symbol and the spinner, for tests that draw the name alone.
+    var ejectControlsForTests: [NSView] { [ejectButton, spinner] }
 
     @objc private func ejectPressed() {
         // The row may have been given to another volume since the press: then nothing happens.
