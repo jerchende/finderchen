@@ -14,7 +14,20 @@ final class Scratch {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     }
 
-    deinit { try? FileManager.default.removeItem(at: url) }
+    /// Pasteboards made for the test, released with it.
+    private var pasteboards: [NSPasteboard] = []
+
+    deinit {
+        try? FileManager.default.removeItem(at: url)
+        pasteboards.forEach { $0.releaseGlobally() }
+    }
+
+    /// A pasteboard of its own: no test touches the general one.
+    func pasteboard() -> NSPasteboard {
+        let pasteboard = NSPasteboard.withUniqueName()
+        pasteboards.append(pasteboard)
+        return pasteboard
+    }
 
     @discardableResult
     func folder(_ path: String) throws -> URL {
@@ -65,9 +78,9 @@ struct FakeTrasher: Trasher {
 @MainActor
 func testServices(_ scratch: Scratch, opened: OpenerLog = OpenerLog()) throws -> Services {
     let support = try scratch.folder("support")
-    var services = Services.make(supportDirectory: support, trasher: FakeTrasher(folder: try scratch.folder("trash")))
+    var services = Services.make(
+        supportDirectory: support, trasher: FakeTrasher(folder: try scratch.folder("trash")), pasteboard: scratch.pasteboard())
     services.home = try scratch.folder("home")
-    services.pasteboard = NSPasteboard(name: NSPasteboard.Name("finderchen-test-\(UUID().uuidString)"))
     services.opener = { opened.urls.append($0) }
     services.freeSpace = { _ in 4_321_000 }
     services.isNetwork = { _ in false }

@@ -39,7 +39,8 @@ final class EditingTests: XCTestCase {
         for name in folders { try scratch.folder("a/" + name) }
         var services = try testServices(scratch)
         if noTrash {
-            let replaced = Services.make(supportDirectory: scratch.url.appendingPathComponent("support"), trasher: NoTrash())
+            let replaced = Services.make(
+                supportDirectory: scratch.url.appendingPathComponent("support"), trasher: NoTrash(), pasteboard: scratch.pasteboard())
             services.operations = replaced.operations
         }
         let manager = WindowManager(services: services, showsWindows: false)
@@ -480,13 +481,13 @@ final class EditingTests: XCTestCase {
         let titles = menu.items.map { $0.isSeparatorItem ? "-" : $0.title }
         XCTAssertEqual(Array(titles.suffix(4)), ["-", "In den Papierkorb", "-", "Neuer Ordner"])
         let empty = ContextMenu.menu(for: [], in: s.folder, actions: s.window.list.contextActions)
-        XCTAssertEqual(empty.items.map(\.title), ["Neuer Ordner", "Pfad kopieren"])
+        XCTAssertEqual(empty.items.map(\.title), ["Einfügen", "Neuer Ordner", "Pfad kopieren"])
         // The entry acts on the item it was built for, whatever is selected now.
         s.window.list.showSelection(["b.txt"])
         menu.fire(at: titles.firstIndex(of: "In den Papierkorb")!)
         waitUntil { !s.exists("a.txt") }
         XCTAssertTrue(s.exists("b.txt"))
-        empty.fire(at: 0)
+        empty.fire(at: 1)
         waitUntil { s.window.renameSession?.item.name == "Neuer Ordner" }
     }
 

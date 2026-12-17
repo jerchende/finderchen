@@ -119,7 +119,8 @@ final class TextStyle {
 /// Base of the cells: they draw their content themselves (no subviews, no text fields), so
 /// putting a row on screen costs one draw call per cell.
 class DrawnCellView: NSTableCellView {
-    fileprivate var dimmed = false
+    /// Pale like hidden files: hidden, or cut.
+    fileprivate(set) var dimmed = false
 
     override func viewDidChangeEffectiveAppearance() { needsDisplay = true }
 
@@ -176,7 +177,7 @@ final class NameCellView: DrawnCellView {
     private var generation = 0
 
     /// `icon` gets the callback for a later, better icon and returns the one to show now.
-    func configure(item: FileItem, filter: String, icon provider: (_ update: @escaping (NSImage) -> Void) -> NSImage) {
+    func configure(item: FileItem, filter: String, cut: Bool = false, icon provider: (_ update: @escaping (NSImage) -> Void) -> NSImage) {
         identifier = Self.identifier
         generation += 1
         let current = generation
@@ -187,7 +188,7 @@ final class NameCellView: DrawnCellView {
             }
         }
         isLink = item.isSymlink
-        dimmed = item.isHidden
+        dimmed = item.isHidden || cut
         // A ":" on disk reads "/", as in the field in which the name is edited.
         text = FileNames.shown(item.displayName)
         if !filter.isEmpty, let range = matchRange(of: filter, in: text) {

@@ -302,7 +302,8 @@ final class OperationDialogTests: XCTestCase {
         }
         let scratch = try Scratch()
         let file = try scratch.file("a/x.txt", size: 3)
-        var services = Services.make(supportDirectory: try scratch.folder("support"), trasher: Refusing())
+        var services = Services.make(
+            supportDirectory: try scratch.folder("support"), trasher: Refusing(), pasteboard: scratch.pasteboard())
         let presenter = RecordingPresenter()
         services.dialogs = DialogQueue(presenter: presenter)
         let center = services.operations

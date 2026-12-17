@@ -70,7 +70,7 @@ public final class MeasuredBrowser {
 
     /// Own settings only: no favorites, no drives, the hint about Full Disk Access dismissed.
     public init(supportDirectory: URL, folder: URL) {
-        var services = Services.make(supportDirectory: supportDirectory, trasher: NoTrash())
+        var services = Services.make(supportDirectory: supportDirectory, trasher: NoTrash(), pasteboard: .withUniqueName())
         services.home = supportDirectory
         services.favorites.value = Favorites(folders: [])
         services.view.value.accessHintDismissed = true

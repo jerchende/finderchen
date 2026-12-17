@@ -31,6 +31,7 @@ final class WindowManager {
         services.dialogs.frontWindow = { [weak self] in self?.dialogWindow }
         services.operations.onFoldersChanged = { [weak self] folders in self?.reload(folders) }
         services.operations.onMoved = { [weak self] old, new in self?.moved(from: old, to: new) }
+        services.clipboard.onChange = { [weak self] in self?.controllers.forEach { $0.clipboardChanged() } }
     }
 
     // MARK: - Operations
@@ -77,6 +78,7 @@ final class WindowManager {
     private func moved(from old: URL, to new: URL) {
         // Commits on their way find their folder, whatever happened to their windows.
         for session in unfinishedRenames { session.folderMoved(from: old, to: new) }
+        services.clipboard.moved(from: old, to: new)
         var sorts = services.sorts.value
         sorts.move(from: old, to: new)
         if sorts != services.sorts.value { services.sorts.value = sorts }

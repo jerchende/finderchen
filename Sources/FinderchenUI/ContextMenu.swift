@@ -16,8 +16,15 @@ enum ContextMenu {
         /// Without them the menu has no "In den Papierkorb" and no "Neuer Ordner".
         var trash: ((URL, [FileItem]) -> Void)?
         var newFolder: ((URL, [FileItem]) -> Void)?
+        /// Without them the menu has no "Kopieren", "Ausschneiden" and "Einfügen".
+        var copy: ((URL, [FileItem]) -> Void)?
+        var cut: ((URL, [FileItem]) -> Void)?
+        /// Pastes into the folder the window shows, whatever the menu was built for.
+        var paste: ((URL, [FileItem]) -> Void)?
         /// The same rule as in the main menu: whether commands that change files are on.
         var canChangeFiles: () -> Bool = { true }
+        /// The same rule as in the main menu: whether "Einfügen" is on.
+        var canPaste: () -> Bool = { true }
     }
 
     /// No items stands for empty space: only the path of the shown folder can be copied.
@@ -33,6 +40,10 @@ enum ContextMenu {
             return item
         }
         let canChange = actions.canChangeFiles()
+        let hasClipboard = actions.copy != nil && actions.cut != nil && actions.paste != nil
+        func addPaste() {
+            if let paste = actions.paste { add(Strings.paste, paste).isEnabled = actions.canPaste() }
+        }
         if !items.isEmpty {
             add(Strings.open, actions.open)
             if items.count == 1 {
@@ -47,9 +58,16 @@ enum ContextMenu {
             if items.count == 1, let rename = actions.rename { add(Strings.rename, rename) }
         }
         guard !items.isEmpty else {
+            addPaste()
             if let newFolder = actions.newFolder { add(Strings.newFolder, newFolder).isEnabled = canChange }
             add(Strings.copyPath, actions.copyPath)
             return menu
+        }
+        if hasClipboard, let copy = actions.copy, let cut = actions.cut {
+            menu.addItem(.separator())
+            add(Strings.copy, copy)
+            add(Strings.cut, cut)
+            addPaste()
         }
         add(Strings.copyPath, actions.copyPath)
         if let trash = actions.trash {

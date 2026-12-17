@@ -397,7 +397,7 @@ extension BrowserWindowController {
 
     /// Starts a job whose questions show on this window, and says how it ended. `nil` from `start` means there
     /// was nothing to do. `ended` gets the outcome after the message, also when the window is closed.
-    private func run(
+    func run(
         _ kind: JobKind, requested: [URL], in folder: URL,
         start: @escaping @MainActor (OperationCenter, OperationDialogs) async -> OperationOutcome?,
         ended: @escaping @MainActor (OperationOutcome) -> Void = { _ in }
@@ -407,7 +407,8 @@ extension BrowserWindowController {
         let queue = services.dialogs
         let center = services.operations
         let elsewhere = showElsewhere
-        Task { @MainActor [weak self] in
+        // Immediate: the job exists in the turn of the key press, so a ⌘Z right after it finds it.
+        Task.immediate { @MainActor [weak self] in
             guard let outcome = await queue.run(dialogs, { await start(center, dialogs) }) else {
                 // Nothing to take back: no message, the one on screen stays.
                 self?.beep()
@@ -438,10 +439,12 @@ extension BrowserWindowController {
         if let sheet = end.sheet { services.dialogs.show(sheet, window: dialogWindow) { _ in } }
     }
 
-    /// Selects the items now when the list shows them all, else with the load that brings them.
-    private func select(_ urls: [URL], in folder: URL) {
+    /// Selects the items now when the list shows them all, else with the load that brings them. Names that stay
+    /// out of the list (a dot name while hidden files are off) are left out, so no wish waits for them.
+    func select(_ urls: [URL], in folder: URL) {
         guard isShowing(folder) else { return }
-        let names = Set(urls.map(\.lastPathComponent))
+        let names = Set(urls.map(\.lastPathComponent).filter { model.showHidden || !$0.hasPrefix(".") })
+        guard !names.isEmpty else { return }
         if names.isSubset(of: Set(list.items.map(\.name))) {
             list.showSelection(names)
         } else {

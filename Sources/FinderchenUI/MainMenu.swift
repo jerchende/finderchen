@@ -17,6 +17,7 @@ import AppKit
     func enterPath(_ sender: Any?)
     func newFolder(_ sender: Any?)
     func moveToTrash(_ sender: Any?)
+    func moveItemsHere(_ sender: Any?)
     func undoOperation(_ sender: Any?)
 }
 
@@ -88,12 +89,14 @@ enum MainMenu {
 
     private static func editMenu() -> NSMenu {
         let menu = NSMenu()
+        // `copy:`, `cut:` and `paste:` go down the responder chain: a text keeps them, also where it refuses them.
         // Not `undo:`: the window takes that before the controller sees it.
         add(menu, Strings.undo, #selector(BrowserActions.undoOperation(_:)), "z")
         menu.addItem(.separator())
         add(menu, Strings.cut, #selector(NSText.cut(_:)), "x")
         add(menu, Strings.copy, #selector(NSText.copy(_:)), "c")
         add(menu, Strings.paste, #selector(NSText.paste(_:)), "v")
+        add(menu, Strings.moveHere, #selector(BrowserActions.moveItemsHere(_:)), "v", [.command, .option])
         add(menu, Strings.selectAll, #selector(NSText.selectAll(_:)), "a")
         return menu
     }

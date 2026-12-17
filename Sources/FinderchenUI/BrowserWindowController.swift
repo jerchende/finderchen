@@ -224,6 +224,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// again when the window comes to the front.
     func windowDidBecomeKey(_ notification: Notification) {
         onBecomeKey?(self)
+        // Something else may have been copied while the app was in the background.
+        services.clipboard.refresh()
         let folder = model.folder
         let isNetwork = services.isNetwork
         cancelNetworkCheck?()

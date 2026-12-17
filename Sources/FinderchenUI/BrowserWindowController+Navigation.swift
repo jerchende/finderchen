@@ -98,6 +98,7 @@ extension BrowserWindowController {
             cleaningWanted = true
         }
         applyPending()
+        if change == .replaced { clipboardChanged() }
         // Once the first rows of a folder are on screen, never while it is only being opened.
         if cleaningWanted, model.state == .loaded {
             cleaningWanted = false

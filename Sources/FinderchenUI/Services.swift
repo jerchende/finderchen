@@ -15,9 +15,11 @@ struct Services {
     var operations: OperationCenter
     /// Where the questions of running jobs and their after-job sheets are shown, one at a time per window.
     var dialogs: DialogQueue
+    /// The copied and cut files, one for all windows. Tests give it a pasteboard of their own.
+    var clipboard: FileClipboard
     var names = DisplayNames()
     var home = FileManager.default.homeDirectoryForCurrentUser
-    var pasteboard: NSPasteboard = .general
+    var pasteboard: NSPasteboard { clipboard.pasteboard }
     /// Opens a file or package with its application.
     var opener: (URL) -> Void = Opener.open
     /// Whether Full Disk Access is granted: only called off the main thread.
@@ -57,9 +59,11 @@ struct Services {
         return home.appendingPathComponent("Library/Application Support/finderchen", isDirectory: true)
     }
 
-    /// The small settings files are read here, once at start. `trasher` is the Trash the operations use; only
-    /// the app passes the real one.
-    static func make(supportDirectory: URL = Services.defaultSupportDirectory, trasher: any Trasher) -> Services {
+    /// The small settings files are read here, once at start. `trasher` is the Trash the operations use and
+    /// `pasteboard` the one the clipboard works on; only the app passes the real ones.
+    static func make(
+        supportDirectory: URL = Services.defaultSupportDirectory, trasher: any Trasher, pasteboard: NSPasteboard = .general
+    ) -> Services {
         func file(_ name: String) -> URL { supportDirectory.appendingPathComponent(name) }
         let partials = PartialNames(installation: PartialNames.installation(in: supportDirectory))
         return Services(
@@ -69,7 +73,7 @@ struct Services {
             view: JSONStore(file: file("view.json"), default: ViewSettings()),
             icons: IconProvider(),
             operations: OperationCenter(environment: OperationEnvironment(trasher: trasher, partials: partials)),
-            dialogs: DialogQueue.shared)
+            dialogs: DialogQueue.shared, clipboard: FileClipboard(pasteboard: pasteboard))
     }
 
     /// Waits until every settings file is written.

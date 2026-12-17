@@ -376,11 +376,14 @@ final class PathBarTests: XCTestCase {
         XCTAssertFalse(window.validateMenuItem(open))
         XCTAssertFalse(window.validateMenuItem(enclosing))
 
-        // Command+A, C, X and V belong to the field editor: nothing in the window controller
-        // answers them, so they reach the text.
+        // Command+A, C, X and V belong to the field editor: it comes first in the chain and answers them. The window
+        // answers copy, cut and paste for the files, but refuses them while a text is edited.
+        XCTAssertFalse(window.responds(to: #selector(NSText.selectAll(_:))))
         for selector in [#selector(NSText.selectAll(_:)), #selector(NSText.copy(_:)), #selector(NSText.cut(_:)), #selector(NSText.paste(_:))] {
-            XCTAssertFalse(window.responds(to: selector))
             XCTAssertTrue(window.window?.firstResponder?.responds(to: selector) == true)
+        }
+        for selector in [#selector(NSText.copy(_:)), #selector(NSText.cut(_:)), #selector(NSText.paste(_:))] {
+            XCTAssertFalse(window.validateMenuItem(NSMenuItem(title: "", action: selector, keyEquivalent: "")))
         }
 
         window.pathBar.cancelEditing()

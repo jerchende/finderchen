@@ -55,6 +55,12 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     private let scrollView = NSScrollView()
     private let messageLabel = PassThroughLabel(labelWithString: "")
     let icons: IconProvider
+    /// The names of the rows that are cut, pale like hidden ones. The owner computes the set once per change of
+    /// folder or clipboard; a row only looks its name up.
+    var cutNames: Set<String> = [] {
+        didSet { if cutNames != oldValue { refreshVisibleRows() } }
+    }
+
     /// The rows the table shows: what the model reported last.
     private(set) var items: [FileItem]
     /// Set while the table is changed from the model so that it is not read back.
@@ -335,6 +341,18 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         syncing = false
     }
 
+    /// Fills the visible rows again, every column: a look that depends on more than the item changed.
+    private func refreshVisibleRows() {
+        guard isViewLoaded else { return }
+        let visible = table.rows(in: table.visibleRect)
+        guard visible.length > 0 else { return }
+        syncing = true
+        table.reloadData(
+            forRowIndexes: IndexSet(integersIn: visible.location..<(visible.location + visible.length)),
+            columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
+        syncing = false
+    }
+
     /// Selects these names (those that are shown) and scrolls to the first of them.
     func showSelection(_ names: Set<String>) {
         model.selection = names.intersection(items.map(\.name))
@@ -553,10 +571,11 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     /// Puts the item of `row` into a cell, new or already on screen.
     private func fill(_ cell: NSView, column: NSTableColumn, row: Int) {
         let item = items[row]
+        let cut = !cutNames.isEmpty && cutNames.contains(item.name)
         if let cell = cell as? NameCellView {
             let folder = model.folder
             let appearance = table.effectiveAppearance
-            cell.configure(item: item, filter: model.filter) { update in
+            cell.configure(item: item, filter: model.filter, cut: cut) { update in
                 icons.icon(for: item, in: folder, appearance: appearance, update: update)
             }
             return
@@ -564,11 +583,11 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         guard let cell = cell as? TextCellView else { return }
         switch Self.key(of: column) {
         case .modified:
-            cell.configure(Formatters.date(item.modified, now: Date()), column: .modified, identifier: column.identifier, hidden: item.isHidden)
+            cell.configure(Formatters.date(item.modified, now: Date()), column: .modified, identifier: column.identifier, hidden: item.isHidden || cut)
         case .size:
-            cell.configure(Formatters.size(item.size), column: .size, identifier: column.identifier, hidden: item.isHidden)
+            cell.configure(Formatters.size(item.size), column: .size, identifier: column.identifier, hidden: item.isHidden || cut)
         default:
-            cell.configure(FileKinds.name(for: item), column: .kind, identifier: column.identifier, hidden: item.isHidden)
+            cell.configure(FileKinds.name(for: item), column: .kind, identifier: column.identifier, hidden: item.isHidden || cut)
         }
     }
 

@@ -30,7 +30,8 @@ enum Strings {
     static let editMenu = "Bearbeiten"
     static let cut = "Ausschneiden"
     static let copy = "Kopieren"
-    static let paste = "Einsetzen"
+    static let paste = "Einfügen"
+    static let moveHere = "Hierher verschieben"
     static let selectAll = "Alles auswählen"
 
     // View / Go menus

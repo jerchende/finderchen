@@ -54,16 +54,19 @@ extension BrowserWindowController {
                 self?.preview.show(items, in: folder)
             }
         }
-        actions.copyPath = { [weak self] folder, items in self?.copy(ContextMenu.pathText(for: items, in: folder)) }
+        actions.copyPath = { [weak self] folder, items in self?.copyText(ContextMenu.pathText(for: items, in: folder)) }
+        actions.copy = { [weak self] folder, items in self?.copyToClipboard(items, in: folder, cut: false) }
+        actions.cut = { [weak self] folder, items in self?.copyToClipboard(items, in: folder, cut: true) }
+        actions.paste = { [weak self] _, _ in self?.pasteFiles(moving: false) }
+        actions.canPaste = { [weak self] in self?.canPasteFiles ?? false }
         actions.trash = { [weak self] folder, items in self?.trashFromMenu(items, in: folder) }
         actions.newFolder = { [weak self] folder, _ in self?.newFolderFromMenu(in: folder) }
         actions.canChangeFiles = { [weak self] in self?.canChangeFiles ?? false }
         return actions
     }
 
-    private func copy(_ text: String) {
-        services.pasteboard.clearContents()
-        services.pasteboard.setString(text, forType: .string)
+    private func copyText(_ text: String) {
+        services.clipboard.copyText(text)
     }
 
     // MARK: - Eject
@@ -146,7 +149,7 @@ extension BrowserWindowController {
     }
 
     @objc func copyPath(_ sender: Any?) {
-        copy(ContextMenu.pathText(for: list.selectedItems, in: model.folder))
+        copyText(ContextMenu.pathText(for: list.selectedItems, in: model.folder))
     }
 
     @objc func togglePreview(_ sender: Any?) {
@@ -186,6 +189,9 @@ extension BrowserWindowController {
     /// field, the filter): the arrows with Command or Option. One check for the whole menu; the keys of the
     /// other commands (⌘[, ⌘], ⌘R, ⇧⌘., ⌘N, ⌘W, ⌘Q) do not collide with anything in a text.
     private func belongsToText(_ item: NSMenuItem) -> Bool {
+        // The commands on files never take what a text has: copy, cut and paste go to the text before they get here,
+        // the move command has no meaning in it.
+        if isFileCommand(item.action), textHasFocus { return true }
         guard window?.firstResponder is NSText, let key = item.keyEquivalent.unicodeScalars.first else { return false }
         let arrows = [NSUpArrowFunctionKey, NSDownArrowFunctionKey, NSLeftArrowFunctionKey, NSRightArrowFunctionKey]
         return arrows.contains { Int(key.value) == $0 }
@@ -212,6 +218,9 @@ extension BrowserWindowController {
         case #selector(BrowserActions.moveToTrash(_:)):
             return window?.firstResponder is NSTextView || (canChangeFiles && !list.selectedItems.isEmpty)
         case #selector(BrowserActions.undoOperation(_:)): return validateUndo(item)
+        // They change no file and need no folder: they act on what is on screen, while another folder opens too.
+        case #selector(NSText.copy(_:)), #selector(NSText.cut(_:)): return !list.selectedItems.isEmpty
+        case #selector(NSText.paste(_:)), #selector(BrowserActions.moveItemsHere(_:)): return canPasteFiles
         case #selector(BrowserActions.toggleHiddenFiles(_:)):
             item.state = services.view.value.showHidden ? .on : .off
             return true

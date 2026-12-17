@@ -1,0 +1,110 @@
+import AppKit
+import FinderchenKit
+
+extension BrowserWindowController {
+    // MARK: - Copy and cut
+
+    /// Whether `action` is one of the four commands on files that a text must keep to itself.
+    func isFileCommand(_ action: Selector?) -> Bool {
+        action == #selector(NSText.copy(_:)) || action == #selector(NSText.cut(_:)) || action == #selector(NSText.paste(_:))
+            || action == #selector(BrowserActions.moveItemsHere(_:))
+    }
+
+    /// ⌘C, ⌘X and ⌘V reach the window through the responder chain, so a text that has the focus takes them first.
+    @objc func copy(_ sender: Any?) { if !textHasFocus { copyToClipboard(list.selectedItems, in: model.folder, cut: false) } }
+    @objc func cut(_ sender: Any?) { if !textHasFocus { copyToClipboard(list.selectedItems, in: model.folder, cut: true) } }
+    @objc func paste(_ sender: Any?) { if !textHasFocus { pasteFiles(moving: false) } }
+    @objc func moveItemsHere(_ sender: Any?) { if !textHasFocus { pasteFiles(moving: true) } }
+
+    /// A text (the field of a rename, the path field) has the focus: its commands are not ours, however they come.
+    var textHasFocus: Bool { window?.firstResponder is NSText || pathBar.isEditing }
+
+    /// Puts `items` of `folder` on the pasteboard. They change no file, so they work on a folder that is
+    /// being left, too. What is being renamed goes by its new name.
+    func copyToClipboard(_ items: [FileItem], in folder: URL, cut: Bool) {
+        guard !items.isEmpty else {
+            beep()
+            return
+        }
+        afterRenames(of: items) { [weak self] items in
+            guard let clipboard = self?.services.clipboard else { return }
+            let urls = items.map { folder.appendingPathComponent($0.name, isDirectory: $0.kind != .file) }
+            if cut { clipboard.cut(urls) } else { clipboard.copy(urls) }
+        }
+    }
+
+    /// The same rule in the main menu and the context menu: files can change here, and there are files to paste.
+    var canPasteFiles: Bool { canChangeFiles && services.clipboard.hasFiles }
+
+    /// The cut rows of the folder on screen: once per change of folder or clipboard.
+    func clipboardChanged() {
+        list.cutNames = services.clipboard.cutNames(in: model.folder)
+    }
+
+    // MARK: - Paste
+
+    /// ⌘V puts cut items here and copies the others; ⌥⌘V moves whatever is on the pasteboard. The target is the folder
+    /// on screen now. Contents that are being moved are reserved from this key press on, so that no second press, in
+    /// any window, moves them again.
+    func pasteFiles(moving: Bool) {
+        let clipboard = services.clipboard
+        guard canChangeFiles, !clipboard.isReserved else {
+            beep()
+            return
+        }
+        let urls = clipboard.read()
+        guard !urls.isEmpty else {
+            beep()
+            return
+        }
+        let folder = model.folder
+        let move = moving || clipboard.lastReadIsCut
+        guard move else {
+            transfer(urls, kind: .copy, into: folder)
+            return
+        }
+        // What lies in the folder already does not move.
+        let sources = urls.filter { !$0.deletingLastPathComponent().isSamePlace(as: folder) }
+        guard !sources.isEmpty else {
+            clipboard.takeCut()
+            return
+        }
+        guard let reservation = clipboard.reserve() else {
+            beep()
+            return
+        }
+        let started = transfer(
+            sources, kind: .move, into: folder, prepared: { clipboard.takeCut(reservation) },
+            ended: { clipboard.release(reservation) })
+        if !started { clipboard.release(reservation) }
+    }
+
+    /// Starts a transfer of `urls` into the folder on screen; pasting and, later, dropping use it. `prepared` runs
+    /// when the questions are answered, before the first change; `ended` runs when the job is over, however it ends.
+    /// The filter goes at `prepared`, and what was placed is selected at the end unless the user selected something
+    /// else meanwhile. Returns whether a job was started.
+    @discardableResult
+    func transfer(
+        _ urls: [URL], kind: TransferRequest.Kind, into folder: URL, prepared: @escaping () -> Void = {},
+        ended: @escaping () -> Void = {}
+    ) -> Bool {
+        guard canChangeFiles, folder.isSamePlace(as: model.folder), !urls.isEmpty else {
+            beep()
+            return false
+        }
+        let request = TransferRequest(kind: kind, sources: urls, folder: folder)
+        let before = Set(list.selectedItems.map(\.name))
+        run(.transfer(kind), requested: urls, in: folder, start: { [weak self] center, dialogs in
+            await center.transfer(request, decider: dialogs) {
+                if let self, self.isShowing(folder), !self.model.filter.isEmpty { self.list.clearFilter() }
+                prepared()
+            }
+        }, ended: { [weak self] outcome in
+            ended()
+            guard let self, !outcome.placed.isEmpty, self.isShowing(folder) else { return }
+            guard Set(self.list.selectedItems.map(\.name)) == before else { return }
+            self.select(outcome.placed, in: folder)
+        })
+        return true
+    }
+}
