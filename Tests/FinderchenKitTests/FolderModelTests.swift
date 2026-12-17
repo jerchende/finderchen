@@ -700,6 +700,7 @@ final class FolderModelTests: XCTestCase {
         let watcher = watchers.created[0]
 
         let finished = expectation(description: "changes done")
+        let start = ProcessInfo.processInfo.systemUptime
         DispatchQueue.global().async {
             for round in 1...100 {
                 content.value = [item("v\(round)")]
@@ -710,8 +711,10 @@ final class FolderModelTests: XCTestCase {
         }
         wait(for: [finished], timeout: 5)
         wait(probe, timeout: 3, for: "final state") { self.names(model) == ["v100"] }
-        // About 1 s of constant changes: one load per 0.2 s plus the first and the last.
-        XCTAssertLessThanOrEqual(reads.count, 9)
+        // One load per 0.2 s plus the first and the last. The changes take about 1 s, but several
+        // times as long on a slow machine, so the limit follows the time that really passed.
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        XCTAssertLessThanOrEqual(reads.count, Int(elapsed / 0.2) + 3)
         XCTAssertGreaterThan(reads.count, 2)
     }
 
