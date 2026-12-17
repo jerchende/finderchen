@@ -265,7 +265,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
                 let anchor = changingFilter ? nil : captureAnchor()
                 let old = items
                 items = model.rows
-                reloadTable()
+                if changingFilter { refillTable() } else { reloadTable() }
                 if let anchor { restore(anchor, from: old) } else if changingFilter { scroll(toContentY: 0) }
             }
             applyModelSelection()
@@ -281,6 +281,22 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     private func reloadTable() {
         syncing = true
         table.reloadData()
+        syncing = false
+        renderedFilter = model.filter
+    }
+
+    /// Shows `items` in the row views that are already there. Every typed character changes the
+    /// rows; `reloadData` would throw all row views away and make them again.
+    private func refillTable() {
+        syncing = true
+        table.noteNumberOfRowsChanged()
+        table.enumerateAvailableRowViews { [self] rowView, row in
+            guard row < items.count else { return }
+            (rowView as? FileRowView)?.item = items[row]
+            for (index, column) in table.tableColumns.enumerated() {
+                if let cell = table.view(atColumn: index, row: row, makeIfNecessary: false) { fill(cell, column: column, row: row) }
+            }
+        }
         syncing = false
         renderedFilter = model.filter
     }
@@ -519,29 +535,35 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let tableColumn, row < items.count else { return nil }
+        let cell: NSView = if Self.key(of: tableColumn) == .name {
+            tableView.makeView(withIdentifier: NameCellView.identifier, owner: nil) ?? NameCellView(frame: .zero)
+        } else {
+            tableView.makeView(withIdentifier: tableColumn.identifier, owner: nil) ?? TextCellView(frame: .zero)
+        }
+        fill(cell, column: tableColumn, row: row)
+        return cell
+    }
+
+    /// Puts the item of `row` into a cell, new or already on screen.
+    private func fill(_ cell: NSView, column: NSTableColumn, row: Int) {
         let item = items[row]
-        let key = Self.key(of: tableColumn)
-        if key == .name {
-            let cell = tableView.makeView(withIdentifier: NameCellView.identifier, owner: nil) as? NameCellView
-                ?? NameCellView(frame: .zero)
+        if let cell = cell as? NameCellView {
             let folder = model.folder
-            let appearance = tableView.effectiveAppearance
+            let appearance = table.effectiveAppearance
             cell.configure(item: item, filter: model.filter) { update in
                 icons.icon(for: item, in: folder, appearance: appearance, update: update)
             }
-            return cell
+            return
         }
-        let cell = tableView.makeView(withIdentifier: tableColumn.identifier, owner: nil) as? TextCellView
-            ?? TextCellView(frame: .zero)
-        switch key {
+        guard let cell = cell as? TextCellView else { return }
+        switch Self.key(of: column) {
         case .modified:
-            cell.configure(Formatters.date(item.modified, now: Date()), column: .modified, identifier: tableColumn.identifier, hidden: item.isHidden)
+            cell.configure(Formatters.date(item.modified, now: Date()), column: .modified, identifier: column.identifier, hidden: item.isHidden)
         case .size:
-            cell.configure(Formatters.size(item.size), column: .size, identifier: tableColumn.identifier, hidden: item.isHidden)
+            cell.configure(Formatters.size(item.size), column: .size, identifier: column.identifier, hidden: item.isHidden)
         default:
-            cell.configure(FileKinds.name(for: item), column: .kind, identifier: tableColumn.identifier, hidden: item.isHidden)
+            cell.configure(FileKinds.name(for: item), column: .kind, identifier: column.identifier, hidden: item.isHidden)
         }
-        return cell
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {

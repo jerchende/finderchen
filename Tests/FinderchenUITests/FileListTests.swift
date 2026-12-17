@@ -168,6 +168,69 @@ final class FileListTests: XCTestCase {
         XCTAssertEqual(h.names.count, 5)
     }
 
+    /// Making rows again for every typed character costs more than the filter itself.
+    func testTypingKeepsTheRowViewsAndRefillsThem() {
+        let items: [FileItem] = (0..<200).map { index in
+            let name = index % 3 == 0 ? "xb \(index).data" : "z \(index).data"
+            return file(name, size: Int64(index) * 1000)
+        }
+        let h = Harness(items)
+        h.open(waitingFor: 200)
+        let table = h.list.table
+        func rowView(_ row: Int) -> FileRowView? { table.rowView(atRow: row, makeIfNecessary: false) as? FileRowView }
+        func checkShownRows(line: UInt = #line) {
+            h.list.view.layoutSubtreeIfNeeded()
+            var shown = 0
+            table.enumerateAvailableRowViews { view, row in
+                shown += 1
+                let item = h.list.items[row]
+                XCTAssertEqual((view as? FileRowView)?.item, item, line: line)
+                XCTAssertEqual((table.view(atColumn: 0, row: row, makeIfNecessary: false) as? NameCellView)?.text, item.name, line: line)
+                XCTAssertEqual(
+                    (table.view(atColumn: 2, row: row, makeIfNecessary: false) as? TextCellView)?.text,
+                    Formatters.size(item.size), line: line)
+            }
+            XCTAssertGreaterThan(shown, 10, line: line)
+        }
+        checkShownRows()
+        let before = (0..<10).map { rowView($0) }
+        XCTAssertFalse(before.contains { $0 == nil })
+
+        h.type("x")
+        checkShownRows()
+        XCTAssertEqual(table.numberOfRows, 67)
+        for row in 0..<10 { XCTAssertTrue(rowView(row) === before[row], "row \(row) was made again") }
+
+        h.escape()
+        checkShownRows()
+        XCTAssertEqual(table.numberOfRows, 200)
+        for row in 0..<10 { XCTAssertTrue(rowView(row) === before[row], "row \(row) was made again") }
+    }
+
+    /// Columns hidden while typing must not come back with the content of other rows.
+    func testColumnsHiddenWhileTypingReturnWithTheRightContent() {
+        let items: [FileItem] = (0..<60).map { index in
+            file(index % 3 == 0 ? "xb \(index).data" : "a \(index).data", size: Int64(index) * 1000)
+        }
+        let h = Harness(items)
+        h.open(waitingFor: 60)
+        let table = h.list.table
+        func resize(_ width: CGFloat) {
+            h.window.setContentSize(NSSize(width: width, height: 640))
+            h.list.view.layoutSubtreeIfNeeded()
+        }
+        resize(300)
+        XCTAssertTrue(table.tableColumns[2].isHidden)
+        h.type("x")
+        h.list.view.layoutSubtreeIfNeeded()
+        resize(1000)
+        XCTAssertFalse(table.tableColumns[2].isHidden)
+        for row in 0..<10 {
+            let cell = table.view(atColumn: 2, row: row, makeIfNecessary: true) as? TextCellView
+            XCTAssertEqual(cell?.text, Formatters.size(h.list.items[row].size))
+        }
+    }
+
     func testBackspaceOnEmptyFilterDoesNothing() {
         let h = Harness(sample())
         h.open(waitingFor: 5)
