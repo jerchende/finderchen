@@ -40,4 +40,19 @@ final class StatisticsTests: XCTestCase {
         // Information rows may be empty.
         XCTAssertEqual(ExitCode.of(rows: [row([], target: nil)], screenWasUnusable: false), 0)
     }
+
+    func testLongestFramePerRunDecidesTheScrollTarget() {
+        let runs: [[Double]] = [[1, 2, 30, 3], [4, 5, 6, 7], [9, 8, 2, 1]]
+        let series = Series.longestFrames(ofRuns: runs)
+        XCTAssertEqual(series.values, [30, 7, 9])
+        XCTAssertEqual(series.median, 9)
+        XCTAssertEqual(series.maximum, 30)
+        // One bad run among three does not miss the target; two do.
+        XCTAssertFalse(row(series.values, target: 16.7).missed)
+        let twoBad = Series.longestFrames(ofRuns: [[1, 40], [2, 3], [1, 20]])
+        XCTAssertTrue(row(twoBad.values, target: 16.7).missed)
+        // A run without frames adds nothing, so a series without runs has no value (an error).
+        XCTAssertTrue(Series.longestFrames(ofRuns: []).values.isEmpty)
+        XCTAssertEqual(ExitCode.of(rows: [row(Series.longestFrames(ofRuns: []).values, target: 16.7)], screenWasUnusable: false), 3)
+    }
 }

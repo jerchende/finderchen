@@ -12,6 +12,12 @@ struct Series {
     }
 
     var maximum: Double { values.max() ?? .nan }
+
+    /// One value per run: the longest frame of that run. Their median is what a scroll target
+    /// without hiccups is held against; a single long frame in most runs shows there.
+    static func longestFrames(ofRuns runs: [[Double]]) -> Series {
+        Series(values: runs.compactMap { $0.max() })
+    }
 }
 
 /// One line of the result table. `target` nil: shown as information only.
