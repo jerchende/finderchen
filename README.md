@@ -109,4 +109,6 @@ Während der Messung den Mac nicht benutzen: Das Messfenster liegt vorn und nimm
 swift test
 ```
 
+Dieselben Tests laufen bei jedem Push und jedem Pull Request auf GitHub (`.github/workflows/tests.yml`).
+
 Die Tests legen ihre Daten in temporären Ordnern an und fassen weder Standardprogramme noch Papierkorb oder eigene Einstellungen an. Die Tests mit echten Laufwerken (Disk-Images) sind abgeschaltet und laufen nur mit der Umgebungsvariable `FINDERCHEN_DISK_TESTS=1`.
