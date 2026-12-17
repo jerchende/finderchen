@@ -292,6 +292,36 @@ final class PathBarTests: XCTestCase {
         XCTAssertNil(window.pathBar.errorText)
     }
 
+    func testShortcutsOfTheListStandDownWhileThePathIsEdited() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        try scratch.folder("a/inner")
+        let window = BrowserWindowController(folder: a, select: ["inner"], services: try testServices(scratch))
+        window.waitForRows(of: a)
+        waitUntil { window.list.selectedItems.map(\.name) == ["inner"] }
+        let open = NSMenuItem(title: "", action: #selector(BrowserActions.openSelection(_:)), keyEquivalent: "")
+        let enclosing = NSMenuItem(title: "", action: #selector(BrowserActions.goToEnclosingFolder(_:)), keyEquivalent: "")
+        XCTAssertTrue(window.validateMenuItem(open))
+        XCTAssertTrue(window.validateMenuItem(enclosing))
+
+        // In the field Command+Down and Command+Up move the cursor; the list must not react.
+        window.enterPath(nil)
+        XCTAssertTrue(window.pathBar.isEditing)
+        XCTAssertFalse(window.validateMenuItem(open))
+        XCTAssertFalse(window.validateMenuItem(enclosing))
+
+        // Command+A, C, X and V belong to the field editor: nothing in the window controller
+        // answers them, so they reach the text.
+        for selector in [#selector(NSText.selectAll(_:)), #selector(NSText.copy(_:)), #selector(NSText.cut(_:)), #selector(NSText.paste(_:))] {
+            XCTAssertFalse(window.responds(to: selector))
+            XCTAssertTrue(window.window?.firstResponder?.responds(to: selector) == true)
+        }
+
+        window.pathBar.cancelEditing()
+        XCTAssertTrue(window.validateMenuItem(open))
+        XCTAssertTrue(window.validateMenuItem(enclosing))
+    }
+
     func testFolderEntryNavigatesAndLateAnswerAfterEscIsIgnored() throws {
         let scratch = try Scratch()
         let a = try scratch.folder("a")

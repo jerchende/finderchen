@@ -699,8 +699,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         switch item.action {
         case #selector(BrowserActions.goBack(_:)): return history.canGoBack
         case #selector(BrowserActions.goForward(_:)): return history.canGoForward
-        case #selector(BrowserActions.goToEnclosingFolder(_:)): return model.folder.standardizedFileURL.path != "/"
-        case #selector(BrowserActions.openSelection(_:)): return !list.selectedItems.isEmpty
+        // In the path field Command+Up and Command+Down move the cursor.
+        case #selector(BrowserActions.goToEnclosingFolder(_:)): return !pathBar.isEditing && model.folder.standardizedFileURL.path != "/"
+        case #selector(BrowserActions.openSelection(_:)): return !pathBar.isEditing && !list.selectedItems.isEmpty
         case #selector(BrowserActions.togglePreview(_:)): return preview.isOpen || !list.selectedItems.isEmpty
         case #selector(BrowserActions.ejectVolume(_:)): return ejectableVolume != nil
         case #selector(BrowserActions.toggleHiddenFiles(_:)):
