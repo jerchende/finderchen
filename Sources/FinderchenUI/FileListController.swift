@@ -14,6 +14,10 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     var onSort: ((FinderchenKit.SortOrder.Key) -> Void)?
     /// Space was pressed with a selection.
     var onPreview: (([FileItem]) -> Void)?
+    /// The entries of the context menu; the window fills them in.
+    var contextActions = ContextMenu.Actions()
+    /// The selection of the table changed, by the user or from the model.
+    var onSelectionChange: (() -> Void)?
     /// Called after the list has processed a change of the model.
     var onModelChange: ((FolderModel.Change) -> Void)?
 
@@ -41,12 +45,12 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         }
     }
 
-    private let model: FolderModel
+    let model: FolderModel
     private let scrollView = NSScrollView()
     private let messageLabel = PassThroughLabel(labelWithString: "")
-    private let icons: IconProvider
+    let icons: IconProvider
     /// The rows the table shows: what the model reported last.
-    private var items: [FileItem]
+    private(set) var items: [FileItem]
     /// Set while the table is changed from the model so that it is not read back.
     private var syncing = false
     /// True from a typed filter character until the next arrow, click or Esc.
@@ -142,6 +146,10 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         table.onText = { [unowned self] in typed($0) }
         table.onKey = { [unowned self] key, _ in handle(key) }
         table.onNavigation = { [unowned self] in typing = false }
+        table.menuProvider = { [unowned self] row in
+            typing = false
+            return contextMenu(forRow: row)
+        }
         table.onMouseDown = { [unowned self] event in
             typing = false
             // The selection a double click belongs to is the one from before its first click.
@@ -531,6 +539,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
+        defer { onSelectionChange?() }
         guard !syncing else { return }
         model.selection = Set(selectedItems.map(\.name))
         refreshChrome()

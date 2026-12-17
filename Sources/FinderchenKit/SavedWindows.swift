@@ -16,8 +16,18 @@ public struct SavedWindow: Codable, Equatable {
 
 public struct ViewSettings: Codable, Equatable {
     public var showHidden: Bool
+    /// The hint about Full Disk Access was answered (either button); it does not come again by itself.
+    public var accessHintDismissed: Bool
 
-    public init(showHidden: Bool = false) {
+    public init(showHidden: Bool = false, accessHintDismissed: Bool = false) {
         self.showHidden = showHidden
+        self.accessHintDismissed = accessHintDismissed
+    }
+
+    /// Files written by older versions lack the newer keys.
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        showHidden = try values.decodeIfPresent(Bool.self, forKey: .showHidden) ?? false
+        accessHintDismissed = try values.decodeIfPresent(Bool.self, forKey: .accessHintDismissed) ?? false
     }
 }

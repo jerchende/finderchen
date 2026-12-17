@@ -1,31 +1,6 @@
 import AppKit
 import FinderchenKit
 
-extension URL {
-    /// Same folder by path; no file access.
-    func isSamePlace(as other: URL) -> Bool {
-        standardizedFileURL.path == other.standardizedFileURL.path
-    }
-
-    /// "/Volumes/X" for a folder on another volume, "/" for the rest; no file access.
-    var volumeKey: String { mountedVolume ?? "/" }
-
-    /// "/Volumes/X" for a folder on a mounted volume, nil for everything else.
-    var mountedVolume: String? {
-        let parts = standardizedFileURL.pathComponents
-        if parts.count >= 3, parts[1] == "Volumes" { return "/Volumes/" + parts[2] }
-        return nil
-    }
-
-    /// True for the folder itself and everything below it; no file access.
-    func contains(_ other: URL) -> Bool {
-        let base = standardizedFileURL.path
-        let path = other.standardizedFileURL.path
-        if base == "/" { return true }
-        return path == base || path.hasPrefix(base + "/")
-    }
-}
-
 /// One browser window: path bar, file list and the navigation between folders.
 ///
 /// `model.folder` belongs to the rows the user sees, `model.requestedFolder` is the folder being
@@ -63,12 +38,15 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     private let services: Services
     private let sidebarSource: SidebarSource
     let sidebar: SidebarController
-    private let split = NSSplitViewController()
+    private let split = BrowserSplitController()
     private var splitObserver: NSObjectProtocol?
     private var lastSidebarWidth: Double?
     private var isClosed = false
     /// Shows the sheet for a failed eject; tests replace it.
     var presentSheet: ((NSAlert) -> Void)?
+    /// Asks before many items open at once and calls `proceed` on "Öffnen"; tests replace it.
+    var confirmOpening: ((_ count: Int, _ proceed: @escaping () -> Void) -> Void)?
+    let preview = PreviewController()
 
     /// A navigation that has not finished: from the request until the rows are shown and the
     /// selection and scroll position are applied.
@@ -163,6 +141,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         }
 
         list.onOpen = { [weak self] items, newWindow in self?.open(items, newWindow: newWindow) }
+        split.preview = preview
+        list.onPreview = { [weak self] _ in self?.preview.toggle() }
+        list.onSelectionChange = { [weak self] in self?.preview.selectionChanged() }
+        list.contextActions = contextActions()
+        preview.selection = { [weak self] in (self?.model.folder ?? URL(fileURLWithPath: "/"), self?.list.selectedItems ?? []) }
+        preview.moveSelection = { [weak self] delta in self?.list.moveSelection(by: delta) }
+        preview.iconFrame = { [weak self] item in self?.list.iconFrameOnScreen(of: item.name) }
+        preview.iconImage = { [weak self] item in self?.list.iconImage(of: item) }
         list.onSort = { [weak self] key in self?.headerClicked(key) }
         list.onModelChange = { [weak self] change in self?.modelChanged(change) }
         pathBar.onSelect = { [weak self] url in self?.go(to: url) }
@@ -231,6 +217,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
 
     private func modelChanged(_ change: FolderModel.Change) {
+        preview.selectionChanged()
         let first = pending?.awaitsFirstChange == true
         if first { pending?.awaitsFirstChange = false }
         if change == .replaced || first {
@@ -453,16 +440,50 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     // MARK: - Opening
 
     /// One folder opens here (or in a new window), several in new windows; files go to the opener.
-    func open(_ items: [FileItem], newWindow: Bool) {
-        let base = model.folder
+    /// More than `openLimit` items ask first. `folder` is the folder the items belong to, when
+    /// that is not the one shown any more (a menu that was built earlier).
+    func open(_ items: [FileItem], newWindow: Bool, in folder: URL? = nil) {
+        let base = folder ?? model.folder
+        guard items.count > Self.openLimit else {
+            perform(items, newWindow: newWindow, in: base)
+            return
+        }
+        let proceed = { [weak self] in self?.perform(items, newWindow: newWindow, in: base) }
+        if let confirmOpening {
+            confirmOpening(items.count) { proceed() }
+        } else {
+            OpenConfirmation.ask(count: items.count, on: window) { proceed() }
+        }
+    }
+
+    private func perform(_ items: [FileItem], newWindow: Bool, in base: URL) {
         func url(_ item: FileItem) -> URL { base.appendingPathComponent(item.name, isDirectory: item.kind == .folder) }
         let folders = items.filter { $0.kind == .folder }
         if folders.count == 1, items.count == 1, !newWindow {
             go(to: url(folders[0]))
             return
         }
-        for folder in folders.prefix(Self.openLimit) { requestNewWindow(url(folder)) }
+        for folder in folders { requestNewWindow(url(folder)) }
         for item in items where item.kind != .folder { services.opener(url(item)) }
+    }
+
+    /// The entries of the context menu of the list.
+    private func contextActions() -> ContextMenu.Actions {
+        var actions = ContextMenu.Actions()
+        actions.open = { [weak self] folder, items in self?.open(items, newWindow: false, in: folder) }
+        actions.openInNewWindow = { [weak self] folder, items in self?.open(items, newWindow: true, in: folder) }
+        actions.showPackage = { [weak self] folder, items in
+            guard let item = items.first else { return }
+            self?.go(to: folder.appendingPathComponent(item.name, isDirectory: true))
+        }
+        actions.preview = { [weak self] _, _ in self?.preview.toggle() }
+        actions.copyPath = { [weak self] folder, items in self?.copy(ContextMenu.pathText(for: items, in: folder)) }
+        return actions
+    }
+
+    private func copy(_ text: String) {
+        services.pasteboard.clearContents()
+        services.pasteboard.setString(text, forType: .string)
     }
 
     // MARK: - Sidebar
@@ -633,14 +654,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
 
     @objc func copyPath(_ sender: Any?) {
-        let base = model.folder.standardizedFileURL.path
-        let selected = list.selectedItems
-        // Built from the path: URL methods may ask the file system about every item.
-        let prefix = base == "/" ? "/" : base + "/"
-        let paths = selected.isEmpty ? [base] : selected.map { prefix + $0.name }
-        services.pasteboard.clearContents()
-        services.pasteboard.setString(paths.joined(separator: "\n"), forType: .string)
+        copy(ContextMenu.pathText(for: list.selectedItems, in: model.folder))
     }
+
+    @objc func togglePreview(_ sender: Any?) {
+        preview.toggle()
+    }
+
 
     @objc func toggleHiddenFiles(_ sender: Any?) {
         services.view.value.showHidden.toggle()
@@ -675,6 +695,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         case #selector(BrowserActions.goForward(_:)): return history.canGoForward
         case #selector(BrowserActions.goToEnclosingFolder(_:)): return model.folder.standardizedFileURL.path != "/"
         case #selector(BrowserActions.openSelection(_:)): return !list.selectedItems.isEmpty
+        case #selector(BrowserActions.togglePreview(_:)): return preview.isOpen || !list.selectedItems.isEmpty
         case #selector(BrowserActions.ejectVolume(_:)): return ejectableVolume != nil
         case #selector(BrowserActions.toggleHiddenFiles(_:)):
             item.state = services.view.value.showHidden ? .on : .off
@@ -687,6 +708,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     func windowWillClose(_ notification: Notification) {
         isClosed = true
+        preview.windowWillClose()
         if let splitObserver { NotificationCenter.default.removeObserver(splitObserver) }
         splitObserver = nil
         list.statusBar.clearMessage()
@@ -736,62 +758,5 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
         return true
-    }
-}
-
-/// Path bar on top of the list; the bar sits in the transparent title bar.
-private final class BrowserContentController: NSViewController {
-    private let pathBar: PathBar
-    private let list: FileListController
-
-    init(pathBar: PathBar, list: FileListController) {
-        self.pathBar = pathBar
-        self.list = list
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func loadView() {
-        let container = ContentView()
-        container.pathBar = pathBar
-        addChild(list)
-        container.list = list.view
-        container.addSubview(list.view)
-        container.addSubview(container.separator)
-        container.addSubview(pathBar)
-        view = container
-    }
-}
-
-private final class ContentView: NSView {
-    var pathBar: PathBar!
-    var list: NSView!
-    let separator = NSBox()
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        separator.boxType = .separator
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func layout() {
-        super.layout()
-        var barHeight = PathBar.height
-        var inset: CGFloat = 12
-        if let zoom = window?.standardWindowButton(.zoomButton), zoom.superview != nil {
-            let frame = convert(zoom.bounds, from: zoom)
-            // The bar is as tall as it takes to centre it on the window buttons.
-            barHeight = max(barHeight - 4, ((bounds.height - frame.midY) * 2).rounded())
-            // Without a sidebar the buttons are above the bar: leave them room.
-            if frame.maxX > 0 { inset = frame.maxX + 12 }
-        }
-        pathBar.leadingInset = inset
-        pathBar.frame = NSRect(x: 0, y: bounds.height - barHeight, width: bounds.width, height: barHeight)
-        separator.frame = NSRect(x: 0, y: bounds.height - barHeight - 1, width: bounds.width, height: 1)
-        list.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(bounds.height - barHeight - 1, 0))
     }
 }

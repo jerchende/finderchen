@@ -20,6 +20,8 @@ final class AppMenuTests: XCTestCase {
             ("Versteckte Dateien zeigen", ".", [.command, .shift]),
             ("Pfad kopieren", "c", [.command, .option]),
             ("Auswerfen", "e", .command),
+            ("Vorschau", "y", .command),
+            ("Festplattenvollzugriff …", "", []),
         ]
         for (title, key, modifiers) in expected {
             let item = items.first { $0.title == title }

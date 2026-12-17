@@ -12,12 +12,14 @@ enum Strings {
     static let hideOthers = "Andere ausblenden"
     static let showAll = "Alle einblenden"
     static let quit = "finderchen beenden"
+    static let diskAccessMenu = "Festplattenvollzugriff …"
 
     // File menu
     static let fileMenu = "Ablage"
     static let newWindow = "Neues Fenster"
     static let open = "Öffnen"
     static let copyPath = "Pfad kopieren"
+    static let preview = "Vorschau"
     static let eject = "Auswerfen"
     static let closeWindow = "Fenster schließen"
 
@@ -91,6 +93,19 @@ enum Strings {
     static func accessibilityRow(name: String, modified: String, size: String, kind: String) -> String {
         "\(name), \(kind), \(size), geändert \(modified)"
     }
+
+    // Context menu and opening
+    static let showPackageContents = "Paketinhalt zeigen"
+    static let cancel = "Abbrechen"
+    static func confirmOpen(_ count: Int) -> String { "Wirklich \(count) Objekte öffnen?" }
+
+    // Full Disk Access
+    static let accessHintTitle = "finderchen braucht Festplattenvollzugriff"
+    static let accessHintText =
+        "Sonst fragt macOS für viele Ordner einzeln nach, und manche bleiben leer. Schalte finderchen in den Systemeinstellungen unter „Datenschutz & Sicherheit“ ein und starte es danach neu."
+    static let openSystemSettings = "Systemeinstellungen öffnen"
+    static let later = "Später"
+    static let accessGranted = "finderchen hat Festplattenvollzugriff."
 
     // Sidebar
     static let favorites = "Favoriten"

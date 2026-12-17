@@ -197,9 +197,15 @@ final class NameCellView: DrawnCellView {
         needsDisplay = true
     }
 
+    /// Where the icon is drawn, in the cell's coordinates.
+    var iconRect: NSRect {
+        let side = Self.iconSize
+        return NSRect(x: ListMetrics.sidePadding, y: ((bounds.height - side) / 2).rounded(), width: side, height: side)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let side = Self.iconSize
-        let iconRect = NSRect(x: ListMetrics.sidePadding, y: ((bounds.height - side) / 2).rounded(), width: side, height: side)
+        let iconRect = iconRect
         icon?.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: dimmed ? 0.55 : 1)
         if isLink, let badge = Self.badge(look: look, dark: IconProvider.isDark(effectiveAppearance)) {
             let target = NSRect(x: iconRect.minX, y: iconRect.minY, width: 8, height: 8)

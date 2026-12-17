@@ -112,6 +112,7 @@ final class WindowManager {
         saveState()
         isQuitting = true
         services.windows.flush()
+        services.view.flush()
     }
 
     private func closed(_ controller: BrowserWindowController) {
@@ -136,6 +137,13 @@ final class WindowManager {
             for await released in group where !released { all = false }
             return all
         }
+    }
+
+    /// The window a sheet can go on: the key window if it is one of ours, else the first browser
+    /// window on screen.
+    var frontWindow: NSWindow? {
+        let windows = controllers.compactMap(\.window).filter { $0.isVisible && !$0.isMiniaturized }
+        return windows.first { $0.isKeyWindow } ?? windows.first
     }
 
     // MARK: - Dock

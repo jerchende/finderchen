@@ -466,7 +466,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
 }
 
 /// A context menu item that runs a closure.
-private final class ActionItem: NSMenuItem {
+final class ActionItem: NSMenuItem {
     private let handler: () -> Void
 
     init(_ title: String, handler: @escaping () -> Void) {

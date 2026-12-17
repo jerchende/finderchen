@@ -233,7 +233,7 @@ final class BrowserWindowTests: XCTestCase {
         XCTAssertTrue(log.urls.isEmpty)
     }
 
-    func testSeveralFoldersOpenInNewWindowsUpToTen() throws {
+    func testSeveralFoldersOpenInNewWindowsAfterConfirmation() throws {
         let scratch = try Scratch()
         let a = try scratch.folder("a")
         for number in 0..<12 { try scratch.folder("a/dir \(number)") }
@@ -242,13 +242,108 @@ final class BrowserWindowTests: XCTestCase {
         let window = controller(at: a, try testServices(scratch, opened: log))
         var opened: [URL] = []
         window.onOpenInNewWindow = { opened.append($0) }
+        var asked: [Int] = []
+        var proceed: (() -> Void)?
+        window.confirmOpening = { count, go in asked.append(count); proceed = go }
         window.open(window.model.rows, newWindow: false)
-        XCTAssertEqual(opened.count, 10)
+        XCTAssertEqual(asked, [13])
+        XCTAssertTrue(opened.isEmpty)
+        XCTAssertTrue(log.urls.isEmpty)
+        proceed?()
+        XCTAssertEqual(opened.count, 12)
         XCTAssertEqual(log.urls, [a.appendingPathComponent("note.txt")])
         XCTAssertTrue(window.model.folder.isSamePlace(as: a))
         opened = []
+        asked = []
         window.open([window.model.rows[0]], newWindow: true)
         XCTAssertEqual(opened, [a.appendingPathComponent("dir 0", isDirectory: true)])
+        XCTAssertTrue(asked.isEmpty)
+    }
+
+    func testCancellingTheConfirmationOpensNothing() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        for number in 0..<11 { try scratch.file("a/f\(number).txt") }
+        let log = OpenerLog()
+        let window = controller(at: a, try testServices(scratch, opened: log))
+        window.confirmOpening = { _, _ in }
+        window.open(window.model.rows, newWindow: false)
+        XCTAssertTrue(log.urls.isEmpty)
+    }
+
+    func testTenItemsOpenWithoutAsking() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        for number in 0..<10 { try scratch.file("a/f\(number).txt") }
+        let log = OpenerLog()
+        let window = controller(at: a, try testServices(scratch, opened: log))
+        window.confirmOpening = { _, _ in XCTFail("must not ask for ten") }
+        window.open(window.model.rows, newWindow: false)
+        XCTAssertEqual(log.urls.count, 10)
+    }
+
+    func testReturnAndCommandDownAskToo() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        for number in 0..<11 { try scratch.file("a/f\(number).txt") }
+        let window = controller(at: a, try testServices(scratch))
+        var asked = 0
+        window.confirmOpening = { _, _ in asked += 1 }
+        window.list.table.selectAll(nil)
+        window.openSelection(nil)
+        XCTAssertEqual(asked, 1)
+    }
+
+    func testContextMenuOpenActsOnTheFolderItWasBuiltFor() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        try scratch.file("a/one.txt")
+        let b = try scratch.folder("b")
+        let log = OpenerLog()
+        let window = controller(at: a, try testServices(scratch, opened: log))
+        let menu = window.list.contextMenu(forRow: 0)
+        window.go(to: b)
+        window.waitForRows(of: b)
+        menu.performActionForItem(at: 0)
+        XCTAssertEqual(log.urls, [a.appendingPathComponent("one.txt")])
+    }
+
+    func testShowPackageContentsOpensItLikeAFolder() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        try scratch.folder("a/Thing.app/Contents")
+        let log = OpenerLog()
+        let window = controller(at: a, try testServices(scratch, opened: log))
+        let menu = window.list.contextMenu(forRow: 0)
+        XCTAssertEqual(menu.items.map(\.title), ["Öffnen", "Paketinhalt zeigen", "", "Vorschau", "Pfad kopieren"])
+        menu.performActionForItem(at: 1)
+        let package = a.appendingPathComponent("Thing.app", isDirectory: true)
+        window.waitForRows(of: package)
+        XCTAssertEqual(window.model.rows.map(\.name), ["Contents"])
+        XCTAssertTrue(log.urls.isEmpty)
+        window.goToEnclosingFolder(nil)
+        window.waitForRows(of: a)
+        XCTAssertEqual(window.list.selectedItems.map(\.name), ["Thing.app"])
+    }
+
+    func testContextMenuCopyPathWritesPlainTextOnly() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        try scratch.folder("a/dir")
+        try scratch.file("a/one.txt")
+        let services = try testServices(scratch)
+        let window = controller(at: a, services)
+        window.list.table.selectAll(nil)
+        let menu = window.list.contextMenu(forRow: 0)
+        menu.performActionForItem(at: menu.numberOfItems - 1)
+        XCTAssertEqual(services.pasteboard.string(forType: .string), "\(a.path)/dir\n\(a.path)/one.txt")
+        // The system adds its own names for plain text; no file URL or anything else is written.
+        let types = Set((services.pasteboard.types ?? []).map(\.rawValue))
+        XCTAssertTrue(types.isSubset(of: ["public.utf8-plain-text", "NSStringPboardType"]), "\(types)")
+        XCTAssertEqual(services.pasteboard.pasteboardItems?.count, 1)
+        let empty = window.list.contextMenu(forRow: -1)
+        empty.performActionForItem(at: 0)
+        XCTAssertEqual(services.pasteboard.string(forType: .string), a.path)
     }
 
     func testTitleAndFreeSpace() throws {

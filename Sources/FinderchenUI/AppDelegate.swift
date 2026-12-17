@@ -4,6 +4,7 @@ import AppKit
 public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var services: Services?
     private var manager: WindowManager?
+    private var accessHint: AccessHint?
 
     /// The app target creates the delegate outside the main actor.
     public nonisolated override init() {
@@ -17,6 +18,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         self.services = services
         self.manager = manager
         manager.restore()
+        let hint = AccessHint(services: services) { [weak manager] in manager?.frontWindow }
+        accessHint = hint
+        // After the first window is on screen; the check itself runs in the background.
+        hint.checkAtStart()
         NSApp.activate()
     }
 
@@ -39,6 +44,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// ⌘N without a browser window in front.
     @objc func newBrowserWindow(_ sender: Any?) {
         openHomeWindow()
+    }
+
+    /// "Festplattenvollzugriff …" in the app menu.
+    @objc func showDiskAccessHint(_ sender: Any?) {
+        accessHint?.showOnRequest()
     }
 
     private func openHomeWindow() {

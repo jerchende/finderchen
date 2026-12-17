@@ -14,6 +14,8 @@ final class FileTableView: NSTableView, NSTextInputClient {
     /// An arrow, Page Up/Down or other navigation key was pressed.
     var onNavigation: (() -> Void)?
     var onMouseDown: ((NSEvent) -> Void)?
+    /// The context menu for a row, -1 for empty space.
+    var menuProvider: ((Int) -> NSMenu?)?
 
     private var marked: NSAttributedString?
     private var textArrived = false
@@ -23,6 +25,10 @@ final class FileTableView: NSTableView, NSTextInputClient {
     override func mouseDown(with event: NSEvent) {
         onMouseDown?(event)
         super.mouseDown(with: event)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        menuProvider?(row(at: convert(event.locationInWindow, from: nil)))
     }
 
     // MARK: - Keys

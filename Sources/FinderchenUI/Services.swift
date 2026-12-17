@@ -15,6 +15,10 @@ struct Services {
     var pasteboard: NSPasteboard = .general
     /// Opens a file or package with its application.
     var opener: (URL) -> Void = Opener.open
+    /// Whether Full Disk Access is granted: only called off the main thread.
+    var diskAccess: @Sendable () -> Bool = { DiskAccess.isGranted() }
+    /// Opens a URL with the system (the page of the system settings); tests only record it.
+    var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
     var eject: (Volume) async throws -> Void = { try await Ejector.eject($0) }
     /// Reads the file system: only called off the main thread.
     var volumes: @Sendable () -> [Volume] = { Volumes.mounted() }
