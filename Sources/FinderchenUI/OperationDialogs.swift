@@ -261,6 +261,8 @@ final class DialogPanel: NSPanel {
             buttons.append(view)
         }
         for view in buttons.reversed() { row.addArrangedSubview(view) }
+        // Space presses the button with the focus: that is the default one, never the one that deletes.
+        if let index = content.buttons.firstIndex(where: \.isDefault) { initialFirstResponder = buttons[index] }
 
         let body = NSStackView(views: [icon, column])
         body.orientation = .horizontal
@@ -516,12 +518,21 @@ final class DialogQueue {
                 binding = nil
             }
             known = Set(jobs.map(\.id))
-            bound = bound.filter { known.contains($0.key) && $0.value.dialogs != nil }
-            for job in jobs where job.isCancelled {
-                guard let dialogs = bound[job.id]?.dialogs else { continue }
-                bound[job.id] = nil
+            // A question never outlives its job: a job that is cancelled, or has ended in any phase, closes its
+            // dialogs, and its worker gets its answer.
+            var ending: [OperationDialogs] = []
+            for (id, entry) in bound {
+                guard let dialogs = entry.dialogs else {
+                    bound[id] = nil
+                    continue
+                }
+                guard jobs.first(where: { $0.id == id })?.isCancelled != false else { continue }
+                bound[id] = nil
+                ending.append(dialogs)
+            }
+            if !ending.isEmpty {
                 // Not from inside the center's notice.
-                DispatchQueue.main.async { MainActor.assumeIsolated { dialogs.cancel() } }
+                DispatchQueue.main.async { MainActor.assumeIsolated { ending.forEach { $0.cancel() } } }
             }
         }
         onJobsChanged?()

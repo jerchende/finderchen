@@ -13,6 +13,7 @@ struct JobEnd {
         if let done = Self.done(kind, requested: requested, outcome: outcome) {
             parts.append(outcome.isCancelled ? "\(Strings.cancelledSoFar) \(done)" : done)
         }
+        if !outcome.vanished.isEmpty { parts.append(Strings.vanished(outcome.vanished)) }
         if !outcome.skipped.isEmpty { parts.append(Strings.skipped(outcome.skipped)) }
         if !outcome.keptOriginals.isEmpty { parts.append(Strings.keptOriginals(outcome.keptOriginals)) }
         status = parts.isEmpty ? nil : parts.joined(separator: " ")
@@ -21,18 +22,16 @@ struct JobEnd {
         }
     }
 
-    /// What happened, or `nil` for nothing (and for undo, whose result the selection shows).
+    /// What happened, or `nil` for nothing. An undo says so only when it took back everything.
     private static func done(_ kind: JobKind, requested: [URL], outcome: OperationOutcome) -> String? {
         switch kind {
         case .trash:
-            let trashed = trashedItems(requested: requested, outcome: outcome)
             var parts: [String] = []
-            if !trashed.isEmpty { parts.append(Strings.trashed(trashed)) }
-            // Without a failure or a cancel, everything that was neither trashed nor skipped was deleted for good.
-            if !outcome.isCancelled, outcome.failure == nil {
-                let deleted = requested.count - trashed.count - outcome.skipped.count
-                if deleted > 0 { parts.append(Strings.deletedForGood(deleted)) }
+            if !outcome.trashed.isEmpty {
+                // ⌘Z only brings back what has a step for it.
+                parts.append(Strings.trashed(outcome.trashed, undoable: outcome.undo.count >= outcome.trashed.count))
             }
+            if !outcome.deletedForGood.isEmpty { parts.append(Strings.deletedForGood(outcome.deletedForGood.count)) }
             return parts.isEmpty ? nil : parts.joined(separator: " ")
         case let .transfer(transfer):
             let placed = outcome.placed.filter { transfer == .copy || !requested.contains($0) }
@@ -42,20 +41,11 @@ struct JobEnd {
             case .move: return Strings.moved(placed)
             case .receive: return Strings.received(placed)
             }
-        case .undo, .newFolder:
+        case let .undo(action):
+            return outcome.isCancelled || outcome.failure != nil ? nil : Strings.undone(action)
+        case .newFolder:
             return nil
         }
-    }
-
-    /// The items that went to the Trash: the originals its undo steps name, else as many of the requested ones.
-    private static func trashedItems(requested: [URL], outcome: OperationOutcome) -> [URL] {
-        let originals = outcome.undo.compactMap { step -> URL? in
-            if case let .moveBack(_, original, _, _) = step { return original }
-            return nil
-        }
-        if originals.count == outcome.undo.count { return originals }
-        let remaining = requested.filter { !outcome.skipped.contains($0) }
-        return Array(remaining.prefix(outcome.undo.count))
     }
 
     private static func sheet(for failure: FileFailure, kind: JobKind, outcome: OperationOutcome) -> DialogContent {

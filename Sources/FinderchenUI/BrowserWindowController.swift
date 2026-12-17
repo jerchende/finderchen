@@ -75,6 +75,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     weak var lastDialogs: OperationDialogs?
     /// A new folder whose field opens as soon as the list shows its row.
     var pendingNewFolder: (folder: URL, name: String)?
+    /// Paths of rows whose trash has not ended: ⌘⌫ again never selects them, so it never trashes them twice.
+    var trashing: [String: Int] = [:]
 
     /// A navigation that has not finished: from the request until the rows are shown and the
     /// selection and scroll position are applied.

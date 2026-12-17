@@ -265,9 +265,30 @@ extension Strings {
 
     // MARK: After a job
 
-    static func trashed(_ urls: [URL]) -> String {
-        if urls.count == 1 { return "\(quoted(urls[0].lastPathComponent)) in den Papierkorb gelegt. ⌘Z holt es zurück." }
-        return "\(objects(urls.count)) in den Papierkorb gelegt. ⌘Z holt sie zurück."
+    /// `undoable` false when not everything has a step for ⌘Z.
+    static func trashed(_ urls: [URL], undoable: Bool = true) -> String {
+        if urls.count == 1 {
+            let done = "\(quoted(urls[0].lastPathComponent)) in den Papierkorb gelegt."
+            return undoable ? done + " ⌘Z holt es zurück." : done
+        }
+        let done = "\(objects(urls.count)) in den Papierkorb gelegt."
+        return undoable ? done + " ⌘Z holt sie zurück." : done
+    }
+
+    /// Items that were gone already when the Trash came to them.
+    static func vanished(_ urls: [URL]) -> String {
+        urls.count == 1 ? "\(quoted(urls[0].lastPathComponent)) gibt es nicht mehr." : "\(objects(urls.count)) gibt es nicht mehr."
+    }
+
+    /// An undo that took back everything.
+    static func undone(_ action: UndoEntry.Action) -> String {
+        switch action {
+        case .rename: "Umbenennen rückgängig gemacht."
+        case let .move(count): "Verschieben von \(objectsDative(count)) rückgängig gemacht."
+        case let .copy(count): "Kopieren von \(objectsDative(count)) rückgängig gemacht."
+        case let .trash(count): "\(objects(count)) aus dem Papierkorb zurückgeholt."
+        case .newFolder: "Neuer Ordner rückgängig gemacht."
+        }
     }
 
     static func deletedForGood(_ count: Int) -> String { "\(objects(count)) endgültig gelöscht." }
@@ -309,7 +330,6 @@ extension Strings {
     }
 
     static let undoGivenUp = "Dieser Schritt wird übersprungen; ⌘Z macht mit dem davor weiter."
-    static let jobFailed = "Der Vorgang wurde nicht ausgeführt."
     static let newFolderFailed = "Der neue Ordner wurde nicht angelegt."
 }
 

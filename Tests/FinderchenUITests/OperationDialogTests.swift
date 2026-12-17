@@ -142,6 +142,7 @@ final class OperationDialogTests: XCTestCase {
         XCTAssertEqual(buttons.map(\.title), ["Beide behalten", "Ersetzen", "Überspringen", "Abbrechen"])
         XCTAssertEqual(buttons.first { $0.title == "Beide behalten" }?.keyEquivalent, "\r")
         XCTAssertEqual(buttons.first { $0.title == "Abbrechen" }?.keyEquivalent, "\u{1b}")
+        XCTAssertTrue(panel.initialFirstResponder === buttons.first { $0.title == "Beide behalten" })
         XCTAssertEqual(panel.texts.filter { $0 == "neuer" }.count, 1)
         XCTAssertTrue(panel.texts.contains("3 Byte") && panel.texts.contains("1 KB"))
         XCTAssertGreaterThanOrEqual(panel.images.filter { $0.image != nil }.count, 2, "an icon per file")
@@ -166,6 +167,9 @@ final class OperationDialogTests: XCTestCase {
         XCTAssertTrue(delete?.hasDestructiveAction == true)
         XCTAssertEqual(panel.buttons.first { $0.title == "Abbrechen" }?.keyEquivalent, "\r")
         XCTAssertNil(panel.forAllBox)
+        XCTAssertTrue(
+            panel.initialFirstResponder === panel.buttons.first { $0.title == "Abbrechen" },
+            "Space presses the default button, never the one that deletes")
         panel.cancelOperation(nil)
         XCTAssertEqual(answers.map(\.choice), [.cancel])
     }
@@ -318,6 +322,83 @@ final class OperationDialogTests: XCTestCase {
         XCTAssertTrue(center.jobs.isEmpty)
     }
 
+    /// A center whose jobs the queue follows, with a trash of its own.
+    private func followed(_ scratch: Scratch) throws -> (center: OperationCenter, queue: DialogQueue, presenter: RecordingPresenter) {
+        let services = try testServices(scratch)
+        services.dialogs.follow(services.operations)
+        return (services.operations, services.dialogs, services.recorded)
+    }
+
+    /// A file in a folder that cannot be read: its first look asks.
+    private func unreadable(_ scratch: Scratch, _ name: String) throws -> URL {
+        let file = try scratch.file("closed \(name)/\(name)", size: 3)
+        let folder = file.deletingLastPathComponent()
+        XCTAssertEqual(chmod(folder.path, 0), 0)
+        addTeardownBlock { chmod(folder.path, 0o755) }
+        return file
+    }
+
+    func testCancellingATrashWhileItsFirstLookAsksClosesTheQuestion() throws {
+        let scratch = try Scratch()
+        let file = try unreadable(scratch, "x.txt")
+        let (center, queue, presenter) = try followed(scratch)
+        let dialogs = OperationDialogs(window: { nil }, kind: .trash, queue: queue)
+        var outcome: OperationOutcome?
+        Task { outcome = await queue.run(dialogs) { await center.trash([file], decider: dialogs) } }
+        waitUntil { presenter.open.count == 1 }
+        XCTAssertEqual(center.jobs.first?.state, .asking)
+        center.cancel(try XCTUnwrap(center.jobs.first?.id))
+        waitUntil { outcome != nil }
+        waitUntil { presenter.open.isEmpty }
+        XCTAssertEqual(outcome?.isCancelled, true)
+        XCTAssertEqual(queue.waitingCount, 0)
+    }
+
+    func testCancellingATransferWhileItAsksAboutAConflictClosesTheQuestion() throws {
+        let scratch = try Scratch()
+        let source = try scratch.file("from/x.txt", size: 3)
+        let target = try scratch.folder("to")
+        try scratch.file("to/x.txt", size: 5)
+        let (center, queue, presenter) = try followed(scratch)
+        let dialogs = OperationDialogs(window: { nil }, kind: .transfer(.copy), queue: queue)
+        var outcome: OperationOutcome?
+        let request = TransferRequest(kind: .copy, sources: [source], folder: target)
+        Task { outcome = await queue.run(dialogs) { await center.transfer(request, decider: dialogs, prepared: {}) } }
+        waitUntil { presenter.open.count == 1 }
+        XCTAssertEqual(center.jobs.first?.state, .asking)
+        center.cancel(try XCTUnwrap(center.jobs.first?.id))
+        waitUntil { outcome != nil }
+        waitUntil { presenter.open.isEmpty }
+        XCTAssertEqual(outcome?.isCancelled, true)
+        XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("x.txt")).count, 5)
+    }
+
+    func testAQuestionWaitingInLineEndsWithItsJob() throws {
+        let scratch = try Scratch()
+        let first = try unreadable(scratch, "a.txt")
+        let second = try unreadable(scratch, "b.txt")
+        let (center, queue, presenter) = try followed(scratch)
+        let target = window()
+        var outcomes: [String: OperationOutcome] = [:]
+        for (name, file) in [("a", first), ("b", second)] {
+            let dialogs = OperationDialogs(window: { target }, kind: .trash, queue: queue)
+            Task { outcomes[name] = await queue.run(dialogs) { await center.trash([file], decider: dialogs) } }
+            waitUntil { center.jobs.count == (name == "a" ? 1 : 2) }
+        }
+        waitUntil { presenter.open.count == 1 && queue.waitingCount == 1 }
+        let shown = presenter.open[0]
+        // The one in line goes, the shown one stays.
+        center.cancel(center.jobs[1].id)
+        waitUntil { outcomes["b"] != nil }
+        waitUntil { queue.waitingCount == 0 }
+        XCTAssertFalse(shown.isClosed)
+        XCTAssertEqual(presenter.shown.count, 1)
+        center.cancel(center.jobs[0].id)
+        waitUntil { outcomes["a"] != nil }
+        waitUntil { shown.isClosed }
+        XCTAssertEqual(outcomes.values.map(\.isCancelled), [true, true])
+    }
+
     func testQuittingAnswersEveryWaitingQuestionWithCancel() {
         let presenter = RecordingPresenter()
         let queue = DialogQueue(presenter: presenter)
@@ -377,11 +458,9 @@ final class OperationDialogTests: XCTestCase {
         try scratch.file("a/x.txt", size: 3)
         let services = try testServices(scratch)
         let manager = WindowManager(services: services, showsWindows: false)
-        weak var weakWindow: BrowserWindowController?
         weak var weakDialogs: OperationDialogs?
         do {
             let controller = manager.newWindow(at: folder)
-            weakWindow = controller
             controller.waitForRows(of: folder)
             controller.list.showSelection(["x.txt"])
             controller.moveToTrash(nil)
@@ -397,6 +476,5 @@ final class OperationDialogTests: XCTestCase {
         // A closed window controller is not released in a test process already before this stage (checked on the
         // base commit), so the window side is checked through what could hold it: the dialogs, released above, and
         // their window closure, which holds the controller weakly.
-        _ = weakWindow
     }
 }

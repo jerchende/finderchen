@@ -222,6 +222,62 @@ final class EditingTests: XCTestCase {
         XCTAssertEqual(s.beeps.count, 0)
     }
 
+    private func selected(_ s: Setup) -> [String] { s.window.list.selectedItems.map(\.name) }
+
+    func testTrashAgainAndAgainMovesTheSelectionAtOnceAndNeverTrashesTwice() throws {
+        let s = try setup(files: ["a.txt", "b.txt", "c.txt"])
+        s.window.list.showSelection(["a.txt"])
+        s.window.moveToTrash(nil)
+        XCTAssertEqual(selected(s), ["b.txt"], "at the key press")
+        s.window.moveToTrash(nil)
+        XCTAssertEqual(selected(s), ["c.txt"])
+        s.window.moveToTrash(nil)
+        XCTAssertEqual(selected(s), [], "nothing left that is not on its way")
+        s.window.moveToTrash(nil)
+        XCTAssertEqual(s.beeps.count, 1)
+        waitUntil { s.trashed == ["a.txt", "b.txt", "c.txt"] && s.services.operations.jobs.isEmpty }
+        waitUntil { s.window.model.rows.isEmpty }
+        XCTAssertTrue(s.dialogs.shown.isEmpty, "no question")
+        // Three jobs, three messages; which one ends last is not fixed.
+        XCTAssertTrue(s.window.list.statusBar.messageText?.hasSuffix("in den Papierkorb gelegt. ⌘Z holt es zurück.") == true)
+    }
+
+    func testWhatATrashLeftBehindIsSelectedAgainUnlessTheUserChoseOther() throws {
+        let s = try setup(files: ["a.txt", "b.txt", "c.txt"])
+        let locked = s.url("a.txt").path
+        XCTAssertEqual(lchflags(locked, UInt32(UF_IMMUTABLE)), 0)
+        defer { lchflags(locked, 0) }
+        s.window.list.showSelection(["a.txt"])
+        s.window.moveToTrash(nil)
+        XCTAssertEqual(selected(s), ["b.txt"])
+        waitUntil { s.dialogs.open.count == 1 }
+        s.dialogs.open[0].press(.skip)
+        waitUntil { s.services.operations.jobs.isEmpty && s.window.list.statusBar.messageText != nil }
+        waitUntil { self.selected(s) == ["a.txt"] }
+
+        s.window.list.statusBar.clearMessage()
+        s.window.moveToTrash(nil)
+        waitUntil { s.dialogs.open.count == 1 }
+        s.window.list.showSelection(["c.txt"])
+        s.dialogs.open[0].press(.skip)
+        waitUntil { s.services.operations.jobs.isEmpty && s.window.list.statusBar.messageText != nil }
+        s.window.model.reload()
+        waitUntil { s.window.model.state == .loaded }
+        XCTAssertEqual(selected(s), ["c.txt"], "the user chose another row meanwhile")
+        XCTAssertTrue(s.exists("a.txt"))
+    }
+
+    func testAnItemGoneBeforeTheTrashIsNoQuestion() throws {
+        let s = try setup(files: ["a.txt", "b.txt"])
+        s.window.list.showSelection(["b.txt"])
+        // In the same turn of the main thread: the list does not know yet.
+        try FileManager.default.removeItem(at: s.url("b.txt"))
+        s.window.moveToTrash(nil)
+        waitUntil { s.window.list.statusBar.messageText != nil }
+        XCTAssertEqual(s.window.list.statusBar.messageText, "„b.txt“ gibt es nicht mehr.")
+        XCTAssertTrue(s.dialogs.shown.isEmpty)
+    }
+
     func testTrashWithoutASelectionBeeps() throws {
         let s = try setup(files: ["a.txt"])
         s.window.list.showSelection([])
@@ -323,6 +379,7 @@ final class EditingTests: XCTestCase {
         waitUntil { other.model.selection == ["a.txt", "b.txt"] && other.list.selectedItems.count == 2 }
         waitUntil { s.window.model.rows.count == 3 }
         XCTAssertFalse(s.window.model.selection.contains("a.txt"), "other windows only reload")
+        XCTAssertEqual(other.list.statusBar.messageText, "2 Objekte aus dem Papierkorb zurückgeholt.")
         XCTAssertTrue(s.dialogs.shown.isEmpty)
         // Nothing left: beeps.
         other.undoOperation(nil)
@@ -456,12 +513,16 @@ final class EditingTests: XCTestCase {
     func testWhatAJobLeftBehindIsAlwaysSaidOnce() {
         let urls = ["a.txt", "b.txt", "c.txt"].map { URL(fileURLWithPath: "/demo/" + $0) }
         let step = UndoStep.recreateFolder(urls[0], path: urls[0].path)
-        let trash = JobEnd(.trash, requested: urls, outcome: outcome { $0.undo = [step, step, step] })
+        let trash = JobEnd(.trash, requested: urls, outcome: outcome {
+            $0.undo = [step, step, step]
+            $0.trashed = urls
+        })
         XCTAssertEqual(trash.status, "3 Objekte in den Papierkorb gelegt. ⌘Z holt sie zurück.")
         XCTAssertNil(trash.sheet)
 
         let skipped = JobEnd(.trash, requested: urls, outcome: outcome {
             $0.undo = [step]
+            $0.trashed = [urls[0]]
             $0.skipped = [urls[1], urls[2]]
         })
         XCTAssertEqual(skipped.status, "„a.txt“ in den Papierkorb gelegt. ⌘Z holt es zurück. " + Strings.skipped([urls[1], urls[2]]))
@@ -509,6 +570,48 @@ final class EditingTests: XCTestCase {
         let behind = JobEnd(.undo(.rename), requested: [], outcome: outcome { $0.isCancelled = true })
         XCTAssertNil(behind.status)
         XCTAssertNil(behind.sheet)
+    }
+
+    func testTheTrashSaysWhatWentWhereAlsoAfterACancel() {
+        let urls = ["a.txt", "b.txt", "c.txt"].map { URL(fileURLWithPath: "/demo/" + $0) }
+        let vanished = JobEnd(.trash, requested: [urls[1]], outcome: outcome { $0.vanished = [urls[1]] })
+        XCTAssertEqual(vanished.status, "„b.txt“ gibt es nicht mehr.")
+        let three = JobEnd(.trash, requested: urls, outcome: outcome { $0.vanished = urls })
+        XCTAssertEqual(three.status, "3 Objekte gibt es nicht mehr.")
+
+        let deleted = JobEnd(.trash, requested: urls, outcome: outcome {
+            $0.deletedForGood = [urls[0]]
+            $0.failure = FileFailure(url: urls[1], reason: .locked)
+            $0.isCancelled = true
+        })
+        XCTAssertEqual(deleted.status, "Abgebrochen. Bis dahin: 1 Objekt endgültig gelöscht.")
+        XCTAssertNil(deleted.sheet)
+        let refused = JobEnd(.trash, requested: urls, outcome: outcome {
+            $0.deletedForGood = [urls[0], urls[1]]
+            $0.failure = FileFailure(url: urls[2], reason: .noPermission)
+        })
+        XCTAssertEqual(refused.status, "2 Objekte endgültig gelöscht.")
+
+        // Trashed without a stamp: it went, but ⌘Z cannot bring it back.
+        let unstamped = JobEnd(.trash, requested: urls, outcome: outcome { $0.trashed = [urls[0]] })
+        XCTAssertEqual(unstamped.status, "„a.txt“ in den Papierkorb gelegt.")
+    }
+
+    func testASuccessfulUndoSaysSo() {
+        let expected: [(UndoEntry.Action, String)] = [
+            (.rename, "Umbenennen rückgängig gemacht."),
+            (.move(3), "Verschieben von 3 Objekten rückgängig gemacht."),
+            (.move(1), "Verschieben von 1 Objekt rückgängig gemacht."),
+            (.copy(2), "Kopieren von 2 Objekten rückgängig gemacht."),
+            (.copy(1), "Kopieren von 1 Objekt rückgängig gemacht."),
+            (.trash(3), "3 Objekte aus dem Papierkorb zurückgeholt."),
+            (.trash(1), "1 Objekt aus dem Papierkorb zurückgeholt."),
+            (.newFolder, "Neuer Ordner rückgängig gemacht."),
+        ]
+        for (action, text) in expected {
+            XCTAssertEqual(JobEnd(.undo(action), requested: [], outcome: OperationOutcome()).status, text)
+        }
+        XCTAssertNil(JobEnd(.undo(.rename), requested: [], outcome: outcome { $0.isCancelled = true }).status)
     }
 }
 

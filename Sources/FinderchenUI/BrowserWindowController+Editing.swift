@@ -251,7 +251,7 @@ extension BrowserWindowController {
             return
         }
         let folder = model.folder
-        run(.undo(action), requested: [], in: folder) { center, dialogs in await center.undo(decider: dialogs) }
+        run(.undo(action), requested: [], in: folder, start: { center, dialogs in await center.undo(decider: dialogs) })
     }
 
     /// The undo item follows the history whenever the menu is looked at; while a text is edited it is the text's.
@@ -340,26 +340,48 @@ extension BrowserWindowController {
 
     // MARK: Trash
 
-    /// Moves `items` of `folder` to the Trash without asking. Afterwards the row after them is selected (the one
-    /// before when there is none), so that ⌘⌫ can follow ⌘⌫; that is decided now, at the key press.
+    /// Moves `items` of `folder` to the Trash without asking. The selection moves at once to the row after them (the
+    /// one before when there is none), skipping rows whose trash is still on its way, so that ⌘⌫ can follow ⌘⌫;
+    /// with nothing left it is empty. What the job leaves behind is selected again when it ends, unless the user
+    /// selected something else meanwhile.
     func trash(_ items: [FileItem], in folder: URL) {
         guard canChangeFiles, folder.isSamePlace(as: model.folder), !items.isEmpty else {
             beep()
             return
         }
         let names = Set(items.map(\.name))
+        let paths = names.map { folder.appendingPathComponent($0).path }
         let rows = list.items
+        func leaving(_ row: FileItem) -> Bool {
+            names.contains(row.name) || trashing[folder.appendingPathComponent(row.name).path] != nil
+        }
         let positions = rows.indices.filter { names.contains(rows[$0].name) }
         var next: String?
-        if let last = positions.last { next = rows[(last + 1)...].first { !names.contains($0.name) }?.name }
-        if next == nil, let first = positions.first { next = rows[..<first].last { !names.contains($0.name) }?.name }
-        afterRenames(of: items) { [weak self] items in self?.startTrash(items, in: folder, next: next) }
+        if let last = positions.last { next = rows[(last + 1)...].first { !leaving($0) }?.name }
+        if next == nil, let first = positions.first { next = rows[..<first].last { !leaving($0) }?.name }
+        let moved = Set(next.map { [$0] } ?? [])
+        list.showSelection(moved)
+        for path in paths { trashing[path, default: 0] += 1 }
+        afterRenames(of: items) { [weak self] items in
+            self?.startTrash(items, in: folder, paths: paths, selected: moved)
+        }
     }
 
-    private func startTrash(_ items: [FileItem], in folder: URL, next: String?) {
+    private func startTrash(_ items: [FileItem], in folder: URL, paths: [String], selected: Set<String>) {
         let urls = items.map { folder.appendingPathComponent($0.name, isDirectory: $0.kind != .file) }
-        if isShowing(folder) { model.select(whenShown: next.map { [$0] } ?? []) }
-        run(.trash, requested: urls, in: folder) { center, dialogs in await center.trash(urls, decider: dialogs) }
+        run(.trash, requested: urls, in: folder, start: { center, dialogs in
+            await center.trash(urls, decider: dialogs)
+        }, ended: { [weak self] outcome in
+            guard let self else { return }
+            for path in paths {
+                self.trashing[path, default: 1] -= 1
+                if self.trashing[path] == 0 { self.trashing[path] = nil }
+            }
+            let gone = Set((outcome.trashed + outcome.deletedForGood + outcome.vanished).map(\.path))
+            let left = urls.filter { !gone.contains($0.path) }
+            guard !left.isEmpty, self.isShowing(folder), Set(self.list.selectedItems.map(\.name)) == selected else { return }
+            self.select(left, in: folder)
+        })
     }
 
     /// "In den Papierkorb" and "Neuer Ordner" in the context menu, built for `items` of `folder`.
@@ -369,10 +391,11 @@ extension BrowserWindowController {
     // MARK: Jobs
 
     /// Starts a job whose questions show on this window, and says how it ended. `nil` from `start` means there
-    /// was nothing to do.
+    /// was nothing to do. `ended` gets the outcome after the message, also when the window is closed.
     private func run(
         _ kind: JobKind, requested: [URL], in folder: URL,
-        _ start: @escaping @MainActor (OperationCenter, OperationDialogs) async -> OperationOutcome?
+        start: @escaping @MainActor (OperationCenter, OperationDialogs) async -> OperationOutcome?,
+        ended: @escaping @MainActor (OperationOutcome) -> Void = { _ in }
     ) {
         let dialogs = OperationDialogs(window: dialogWindow, kind: kind, queue: services.dialogs)
         lastDialogs = dialogs
@@ -388,19 +411,15 @@ extension BrowserWindowController {
             guard let self else {
                 if let status = end.status { elsewhere?(status) }
                 if let sheet = end.sheet { queue.show(sheet, window: { nil }) { _ in } }
+                ended(outcome)
                 return
             }
             self.showEnd(end)
-            switch kind {
-            case .trash where !outcome.skipped.isEmpty:
-                // What stayed stays selected.
-                self.select(outcome.skipped, in: folder)
-            case .undo:
+            ended(outcome)
+            if case .undo = kind {
                 // What came back, here if this window shows its folder; other windows only reload.
                 let shown = outcome.placed.filter { $0.deletingLastPathComponent().isSamePlace(as: self.model.folder) }
                 if !shown.isEmpty { self.select(shown, in: self.model.folder) }
-            default:
-                break
             }
         }
     }
