@@ -45,6 +45,10 @@ struct Services {
     var networkChecks = Lookups<Bool>()
     /// Resolves and checks dropped items: the folder to use, or nil.
     var dropChecks = Lookups<URL?>()
+    /// Resolves the items of a drag and compares their volume with a target's, once per drag and target.
+    var dragChecks = Lookups<DropCoordinator.Facts?>()
+    /// Whether an item (first) lies on the volume of a folder (second); only called off the main thread.
+    var sameVolume: @Sendable (URL, URL) -> Bool = { OperationEnvironment.sameDevice($0, $1) }
 
     nonisolated static let supportDirectoryVariable = "FINDERCHEN_SUPPORT_DIR"
 

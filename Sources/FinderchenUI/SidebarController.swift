@@ -26,6 +26,12 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     /// A drop contained something that cannot be a favorite.
     /// `timedOut`: an item could not be checked in time.
     var onRefusedDrop: ((_ timedOut: Bool) -> Void)?
+    /// What a drop on a favourite or a device would do now; the owner asks its `DropCoordinator`.
+    var onDropUpdate: ((NSDraggingInfo, URL) -> NSDragOperation)?
+    /// The mouse is where nothing is moved or copied.
+    var onDropWithdraw: ((NSDraggingInfo) -> Void)?
+    /// The drop on a favourite or a device; returns whether it was taken.
+    var onDrop: ((NSDraggingInfo, URL) -> Bool)?
     /// Called after a mouse click that moved the keyboard focus here: the owner takes it back.
     var returnFocus: (() -> Void)? {
         get { table.returnFocus }
@@ -438,10 +444,23 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         }
     }
 
+    /// The folder a drop onto `row` goes into: a favourite that exists or a device that is still there.
+    private func dropFolder(row: Int) -> URL? {
+        guard let entry = entry(at: row), isUsable(entry) else { return nil }
+        return url(of: entry)
+    }
+
+    /// Onto a favourite or a device, items are moved or copied as the `DropCoordinator` decides; a dragged favourite
+    /// has no such target. Between favourites, items are linked as before.
     func tableView(
         _ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation operation: NSTableView.DropOperation
     ) -> NSDragOperation {
-        guard let payload = hoverPayload(of: info) else { return [] }
+        let payload = hoverPayload(of: info)
+        if operation == .on, case .urls = payload, let folder = dropFolder(row: row) {
+            return onDropUpdate?(info, folder) ?? []
+        }
+        onDropWithdraw?(info)
+        guard let payload else { return [] }
         return dropOperation(for: payload, row: row, operation: operation, sourceMask: info.draggingSourceOperationMask)
     }
 
@@ -467,6 +486,10 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
     func tableView(
         _ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int, dropOperation: NSTableView.DropOperation
     ) -> Bool {
+        if dropOperation == .on {
+            guard case .urls = hoverPayload(of: info), let folder = dropFolder(row: row) else { return false }
+            return onDrop?(info, folder) ?? false
+        }
         guard dropOperation == .above, let payload = dropPayload(of: info) else { return false }
         return acceptDrop(payload, row: row)
     }

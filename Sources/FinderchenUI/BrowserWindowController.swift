@@ -77,6 +77,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     var pendingNewFolder: (folder: URL, name: String)?
     /// Paths of rows whose trash has not ended: ⌘⌫ again never selects them, so it never trashes them twice.
     var trashing: [String: Int] = [:]
+    /// The drops on the list, the path bar and the sidebar of this window.
+    lazy var drops = DropCoordinator(services: services, sidebar: sidebarSource)
 
     /// A navigation that has not finished: from the request until the rows are shown and the
     /// selection and scroll position are applied.
@@ -186,6 +188,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         pathBar.onForward = { [weak self] in self?.goForward(nil) }
         pathBar.onSubmit = { [weak self] text in self?.submitPath(text) }
         pathBar.onEndEditing = { [weak self] in self?.pathEditingEnded() }
+        wireDragging()
 
         window.title = services.names.names(for: [folder], slot: nameSlots.title, resolved: { [weak self] names in
             if let self, self.titleFolder == nil { self.window?.title = names[0] }

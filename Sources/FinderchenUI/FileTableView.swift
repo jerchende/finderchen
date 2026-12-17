@@ -36,6 +36,14 @@ final class FileTableView: NSTableView, NSTextInputClient {
 
     override var acceptsFirstResponder: Bool { true }
 
+    /// Where the drop that is hovering goes, as the list last set it: -1 for the whole list.
+    private(set) var dropTarget: (row: Int, operation: NSTableView.DropOperation)?
+
+    override func setDropRow(_ row: Int, dropOperation: NSTableView.DropOperation) {
+        dropTarget = (row, dropOperation)
+        super.setDropRow(row, dropOperation: dropOperation)
+    }
+
     override func mouseDown(with event: NSEvent) {
         onMouseDown?(event)
         super.mouseDown(with: event)

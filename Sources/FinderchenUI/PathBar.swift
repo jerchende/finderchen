@@ -148,6 +148,12 @@ final class PathBar: NSView, NSTextFieldDelegate {
     var onSubmit: ((String) -> Void)?
     /// The text field was closed by Esc or by losing the focus.
     var onEndEditing: (() -> Void)?
+    /// What a drop on the folder of a segment would do now; the owner asks its `DropCoordinator`.
+    var onDropUpdate: ((NSDraggingInfo, URL) -> NSDragOperation)?
+    /// The mouse is over no segment.
+    var onDropWithdraw: ((NSDraggingInfo) -> Void)?
+    /// The drop on the folder of a segment; returns whether it was taken.
+    var onDrop: ((NSDraggingInfo, URL) -> Bool)?
 
     /// Space the window buttons take on the left, set by the owner.
     var leadingInset: CGFloat = 12 {
@@ -198,6 +204,23 @@ final class PathBar: NSView, NSTextFieldDelegate {
         forwardButton.action = #selector(forwardPressed)
 
         pathArea.onClickInFreeArea = { [unowned self] in beginEditing(text: currentPath) }
+        pathArea.dropTarget = { [unowned self] point in segment(at: point) }
+        pathArea.onDropUpdate = { [unowned self] info, index in
+            guard let index else {
+                highlightDrop(on: nil)
+                onDropWithdraw?(info)
+                return []
+            }
+            let operation = onDropUpdate?(info, segments[index].url) ?? []
+            // Lit only where something would happen.
+            highlightDrop(on: operation.isEmpty ? nil : index)
+            return operation
+        }
+        pathArea.onDrop = { [unowned self] info, index in
+            highlightDrop(on: nil)
+            guard let index else { return false }
+            return onDrop?(info, segments[index].url) ?? false
+        }
         addSubview(pathArea)
 
         ellipsisButton.title = Strings.collapsedSegments
@@ -301,6 +324,19 @@ final class PathBar: NSView, NSTextFieldDelegate {
     @objc private func menuItemChosen(_ sender: NSMenuItem) {
         guard segments.indices.contains(sender.tag) else { return }
         onSelect?(segments[sender.tag].url)
+    }
+
+    /// The segment under `point` of the path strip that takes drops: every visible one, the last one too; not
+    /// "…" and not the gaps.
+    private func segment(at point: NSPoint) -> Int? {
+        for (index, button) in buttons.enumerated() where !button.isHidden && button.frame.contains(point) {
+            return segments.indices.contains(index) ? index : nil
+        }
+        return nil
+    }
+
+    private func highlightDrop(on index: Int?) {
+        for (position, button) in buttons.enumerated() { button.isDropTarget = position == index }
     }
 
     @objc private func backPressed() { onBack?() }
@@ -550,6 +586,11 @@ final class TitleBarGesture {
 /// segments and the gaps between them it stays as it is.
 final class PathArea: NSView {
     var onClickInFreeArea: (() -> Void)?
+    /// The index of the segment under a point of this view that takes drops, if any.
+    var dropTarget: ((NSPoint) -> Int?)?
+    /// What a drop at the segment (nil: none) would do; also called with nil when the drag leaves.
+    var onDropUpdate: ((NSDraggingInfo, Int?) -> NSDragOperation)?
+    var onDrop: ((NSDraggingInfo, Int?) -> Bool)?
     var separatorXs: [CGFloat] = []
     /// From the end of the last segment to the right edge.
     var freeArea: NSRect = .zero {
@@ -567,6 +608,37 @@ final class PathArea: NSView {
     private static let help = Strings.editPathHelp as NSString
 
     override var mouseDownCanMoveWindow: Bool { false }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    // MARK: Dropping on segments
+
+    private func segment(of info: NSDraggingInfo) -> Int? {
+        dropTarget?(convert(info.draggingLocation, from: nil))
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        onDropUpdate?(sender, segment(of: sender)) ?? []
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        guard let sender else { return }
+        _ = onDropUpdate?(sender, nil)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { true }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        onDrop?(sender, segment(of: sender)) ?? false
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -632,6 +704,8 @@ final class PathArea: NSView {
 private final class SegmentButton: NSButton {
     var isLast = false
     private var hovering = false { didSet { if hovering != oldValue { needsDisplay = true } } }
+    /// A drag hovers here and would be dropped into this folder.
+    var isDropTarget = false { didSet { if isDropTarget != oldValue { needsDisplay = true } } }
     private var tracking: NSTrackingArea?
 
     init() {
@@ -665,7 +739,10 @@ private final class SegmentButton: NSButton {
     override var wantsUpdateLayer: Bool { true }
 
     override func updateLayer() {
-        layer?.backgroundColor = hovering ? NSColor.quaternaryLabelColor.cgColor : nil
+        layer?.backgroundColor =
+            isDropTarget
+            ? NSColor.selectedContentBackgroundColor.withAlphaComponent(0.35).cgColor
+            : hovering ? NSColor.quaternaryLabelColor.cgColor : nil
     }
 
     override func drawFocusRingMask() {}

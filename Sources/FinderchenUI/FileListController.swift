@@ -26,6 +26,12 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     var onSelectionChange: (() -> Void)?
     /// Called after the list has processed a change of the model.
     var onModelChange: ((FolderModel.Change) -> Void)?
+    /// What a drop on `target` would do now, while the mouse moves; the owner asks its `DropCoordinator`.
+    var onDropUpdate: ((NSDraggingInfo, URL) -> NSDragOperation)?
+    /// The mouse is where nothing is taken.
+    var onDropWithdraw: ((NSDraggingInfo) -> Void)?
+    /// The drop on `target`; returns whether it was taken.
+    var onDrop: ((NSDraggingInfo, URL) -> Bool)?
 
     var freeBytes: Int64? {
         get { statusBar.freeBytes }
@@ -154,6 +160,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         table.doubleAction = #selector(doubleClicked(_:))
         table.setDraggingSourceOperationMask(Self.externalDragMask, forLocal: false)
         table.setDraggingSourceOperationMask(Self.localDragMask, forLocal: true)
+        table.registerForDraggedTypes([.fileURL])
         table.setAccessibilityLabel(Strings.accessibilityList)
         table.onText = { [unowned self] in typed($0) }
         table.onKey = { [unowned self] key, _ in handle(key) }
@@ -606,6 +613,38 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         guard row < items.count else { return nil }
         let item = items[row]
         return model.folder.appendingPathComponent(item.name, isDirectory: item.kind != .file) as NSURL
+    }
+
+    // MARK: - Dropping
+
+    /// Where a drop at `row` goes: a folder row is the folder itself; a file, a package, the gap between rows and
+    /// the free area are the folder on screen (-1, the whole list). Nothing while the list shows an error or
+    /// another folder is opening.
+    private func dropTarget(row: Int, operation: NSTableView.DropOperation) -> (row: Int, url: URL)? {
+        guard model.state == .loaded, model.requestedFolder.isSamePlace(as: model.folder) else { return nil }
+        if operation == .on, row >= 0, row < items.count, items[row].kind == .folder, !items[row].isSymlink {
+            return (row, model.folder.appendingPathComponent(items[row].name, isDirectory: true))
+        }
+        return (-1, model.folder)
+    }
+
+    func tableView(
+        _ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
+        proposedDropOperation dropOperation: NSTableView.DropOperation
+    ) -> NSDragOperation {
+        guard let target = dropTarget(row: row, operation: dropOperation) else {
+            onDropWithdraw?(info)
+            return []
+        }
+        tableView.setDropRow(target.row, dropOperation: .on)
+        return onDropUpdate?(info, target.url) ?? []
+    }
+
+    func tableView(
+        _ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int, dropOperation: NSTableView.DropOperation
+    ) -> Bool {
+        guard let target = dropTarget(row: row, operation: dropOperation) else { return false }
+        return onDrop?(info, target.url) ?? false
     }
 
     // MARK: - Columns

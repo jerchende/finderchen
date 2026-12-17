@@ -33,6 +33,12 @@ extension BrowserWindowController {
         }
     }
 
+    /// Files can change in `folder`. For the folder on screen that is `canChangeFiles`; another folder, the target of
+    /// a drop, only must not lie on a volume that is being ejected.
+    func canChangeFiles(in folder: URL) -> Bool {
+        folder.isSamePlace(as: model.folder) ? canChangeFiles : sidebarSource.ejectionRefusal(for: folder) == nil
+    }
+
     /// The same rule in the main menu and the context menu: files can change here, and there are files to paste.
     var canPasteFiles: Bool { canChangeFiles && services.clipboard.hasFiles }
 
@@ -80,16 +86,17 @@ extension BrowserWindowController {
         if !started { clipboard.release(reservation) }
     }
 
-    /// Starts a transfer of `urls` into the folder on screen; pasting and, later, dropping use it. `prepared` runs
-    /// when the questions are answered, before the first change; `ended` runs when the job is over, however it ends.
-    /// The filter goes at `prepared`, and what was placed is selected at the end unless the user selected something
+    /// Starts a transfer of `urls` into `folder`: the folder on screen for a paste, any folder for a drop. Its
+    /// questions and its message belong to this window. `prepared` runs when the questions are answered, before the
+    /// first change; `ended` runs when the job is over, however it ends. Only where this window shows the folder,
+    /// the filter goes at `prepared` and what was placed is selected at the end, unless the user selected something
     /// else meanwhile. Returns whether a job was started.
     @discardableResult
     func transfer(
         _ urls: [URL], kind: TransferRequest.Kind, into folder: URL, prepared: @escaping () -> Void = {},
         ended: @escaping () -> Void = {}
     ) -> Bool {
-        guard canChangeFiles, folder.isSamePlace(as: model.folder), !urls.isEmpty else {
+        guard canChangeFiles(in: folder), !urls.isEmpty else {
             beep()
             return false
         }
