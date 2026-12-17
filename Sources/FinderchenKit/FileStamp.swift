@@ -37,22 +37,25 @@ public struct FileStamp: Equatable, Sendable {
     }
 
     /// Whether `info` shows the item this stamp was taken of, for undo of a move: the same device and inode,
-    /// or a regular file on the same device whose creation date lies less than a millisecond apart. Most apps
-    /// save a document by swapping in a new file, which keeps the creation date but not the inode. A missing
-    /// creation date never matches; folders and links keep the inode rule.
-    /// A creation date counts only with a sub-second part on both sides: whole seconds are shared by many
-    /// files (HFS+ keeps nothing finer; on APFS setting the modification date before the creation date pulls
-    /// it back, as unpacking archives, `cp -p` or `rsync -t` do). Known limitation: on HFS+, and for documents
-    /// whose creation date is a whole second, a document saved by swapping is refused as changed.
+    /// or a regular file on the same device whose creation date lies less than a microsecond apart. Most apps
+    /// save a document by swapping in a new file, which keeps the creation date (to some tens of nanoseconds)
+    /// but not the inode. Folders and links keep the inode rule.
+    /// A creation date counts only when it is finer than a millisecond on both sides: coarser ones are shared by
+    /// many files (HFS+ keeps whole seconds, ExFAT 10 ms steps that a burst of files shares; on APFS setting
+    /// the modification date before the creation date pulls it back to a whole second, as unpacking archives,
+    /// `cp -p` or `rsync -t` do). A missing creation date never matches.
+    /// Known limitations: on ExFAT and HFS+, and for documents whose creation date is no finer than a
+    /// millisecond, a document saved by swapping is refused as changed. ExFAT does not keep the creation date
+    /// through such a save anyway.
     func isSameItem(_ info: stat) -> Bool {
         if info.st_dev == device, UInt64(info.st_ino) == inode { return true }
         guard isRegularFile, info.st_mode & S_IFMT == S_IFREG, info.st_dev == device,
-            createdNanoseconds != 0, info.st_birthtimespec.tv_nsec != 0
+            createdNanoseconds % 1_000_000 != 0, info.st_birthtimespec.tv_nsec % 1_000_000 != 0
         else { return false }
         let created = Int64(createdSeconds) * 1_000_000_000 + Int64(createdNanoseconds)
         let now = Int64(info.st_birthtimespec.tv_sec) * 1_000_000_000 + Int64(info.st_birthtimespec.tv_nsec)
         guard created > 0, now > 0 else { return false }
-        return abs(now - created) < 1_000_000
+        return abs(now - created) < 1_000
     }
 }
 

@@ -44,6 +44,8 @@ final class UndoSaveTests: XCTestCase {
                 if across { f.isSameVolume = { _, _ in false } }
                 try f.write("a", "src/A.txt")
                 try f.temp.folder("dst")
+                // Finer than a millisecond for sure: about one real creation date in a thousand is not.
+                setBirthTime(f.url("src/A.txt"), timespec(tv_sec: 1_700_000_000, tv_nsec: 123_456_789))
                 let entry = try f.entry(.move, ["src/A.txt"], to: "dst")
                 let inode = try FileStamp.read(f.url("dst/A.txt")).inode
                 try save("saved by an app", to: f.url("dst/A.txt"), by: way, scratch: f.url("scratch.txt"))
@@ -117,6 +119,38 @@ final class UndoSaveTests: XCTestCase {
         XCTAssertEqual(outcome.failure?.reason, .changed)
         XCTAssertEqual(remaining?.steps, entry.steps)
         XCTAssertEqual(treeSnapshot(f.root), before)
+    }
+
+    /// A foreign file at the moved file's place, whose creation date is set to `foreign` after the move, with the
+    /// moved file's creation date set to `own` before it.
+    private func assertForeignFileRefused(own: timespec, foreign: timespec, file: StaticString = #filePath, line: UInt = #line) throws {
+        let f = try TransferFixture()
+        try f.write("a", "src/A.txt")
+        try f.temp.folder("dst")
+        setBirthTime(f.url("src/A.txt"), own)
+        let entry = try f.entry(.move, ["src/A.txt"], to: "dst")
+        try FileManager.default.removeItem(at: f.url("dst/A.txt"))
+        try f.write("another file", "dst/A.txt")
+        setBirthTime(f.url("dst/A.txt"), foreign)
+        let before = treeSnapshot(f.root)
+
+        let (remaining, outcome) = f.undo(entry)
+
+        XCTAssertEqual(outcome.failure?.reason, .changed, file: file, line: line)
+        XCTAssertEqual(remaining?.steps, entry.steps, file: file, line: line)
+        XCTAssertEqual(treeSnapshot(f.root), before, file: file, line: line)
+    }
+
+    func testSameTenMillisecondStepIdentifiesNothing() throws {
+        // ExFAT keeps creation dates in 10 ms steps; files written in one burst share one.
+        let step = timespec(tv_sec: 1_700_000_000, tv_nsec: 770_000_000)
+        try assertForeignFileRefused(own: step, foreign: step)
+    }
+
+    func testCreationDatesTwoMicrosecondsApartAreDifferentFiles() throws {
+        try assertForeignFileRefused(
+            own: timespec(tv_sec: 1_700_000_000, tv_nsec: 123_456_789),
+            foreign: timespec(tv_sec: 1_700_000_000, tv_nsec: 123_458_789))
     }
 
     /// Known limitation: HFS+ keeps creation dates in whole seconds, so a document saved by swapping is refused.
