@@ -25,7 +25,10 @@ final class WindowManager {
         sidebar.isUsingVolume = { [weak self] volume in
             self?.controllers.contains { volume.contains($0.model.folder) || volume.contains($0.model.requestedFolder) } ?? false
         }
-        // `onChange` of the center stays free for the display of running jobs.
+        // The dialogs follow the jobs, so that a cancelled job closes its dialog; they hand every change of the
+        // center on through `dialogs.onJobsChanged`, which stays free for the display of running jobs.
+        services.dialogs.follow(services.operations)
+        services.dialogs.frontWindow = { [weak self] in self?.dialogWindow }
         services.operations.onFoldersChanged = { [weak self] folders in self?.reload(folders) }
         services.operations.onMoved = { [weak self] old, new in self?.moved(from: old, to: new) }
     }
@@ -168,8 +171,10 @@ final class WindowManager {
         }
     }
 
-    /// Writes the state and keeps it: windows that close from now on belong to quitting.
+    /// Writes the state and keeps it: windows that close from now on belong to quitting. Every question of a job
+    /// that is still open gets its answer: cancel.
     func prepareForQuit() {
+        services.dialogs.answerAll()
         saveState()
         isQuitting = true
         services.flushStores()
@@ -204,6 +209,14 @@ final class WindowManager {
     var frontWindow: NSWindow? {
         let windows = controllers.compactMap(\.window).filter { $0.isVisible && !$0.isMiniaturized }
         return windows.first { $0.isKeyWindow } ?? windows.first
+    }
+
+    /// The window a dialog goes to when the window of its job is closed or minimized: the key window, else the
+    /// one used last, else any open one.
+    var dialogWindow: NSWindow? {
+        let open = controllers.filter { !$0.isClosed && $0.window?.isMiniaturized == false }
+        let front = open.first { $0.window?.isKeyWindow == true } ?? recent.last { open.contains($0) } ?? open.last
+        return front?.window
     }
 
     // MARK: - Dock

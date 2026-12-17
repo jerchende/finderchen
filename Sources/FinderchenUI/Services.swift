@@ -13,6 +13,8 @@ struct Services {
     /// Every file operation of every window. No default: whoever makes services names the Trash it uses, so that
     /// no test can reach the user's own.
     var operations: OperationCenter
+    /// Where the questions of running jobs and their after-job sheets are shown, one at a time per window.
+    var dialogs: DialogQueue
     var names = DisplayNames()
     var home = FileManager.default.homeDirectoryForCurrentUser
     var pasteboard: NSPasteboard = .general
@@ -66,7 +68,8 @@ struct Services {
             windows: JSONStore(file: file("windows.json"), default: []),
             view: JSONStore(file: file("view.json"), default: ViewSettings()),
             icons: IconProvider(),
-            operations: OperationCenter(environment: OperationEnvironment(trasher: trasher, partials: partials)))
+            operations: OperationCenter(environment: OperationEnvironment(trasher: trasher, partials: partials)),
+            dialogs: DialogQueue.shared)
     }
 
     /// Waits until every settings file is written.

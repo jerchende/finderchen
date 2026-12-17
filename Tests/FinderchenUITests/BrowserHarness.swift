@@ -76,7 +76,48 @@ func testServices(_ scratch: Scratch, opened: OpenerLog = OpenerLog()) throws ->
     services.favorites.value = Favorites(folders: [])
     services.volumes = { [] }
     services.eject = { volume in throw EjectError(volumeName: volume.name, reason: .notEjectable) }
+    // No dialog ever reaches the screen: tests read and answer them here.
+    services.dialogs = DialogQueue(presenter: RecordingPresenter())
     return services
+}
+
+/// Stands in for the sheets: records every dialog with the window it was meant for, and answers it on request.
+@MainActor
+final class RecordingPresenter: DialogPresenter {
+    final class Shown: DialogHandle {
+        let content: DialogContent
+        weak var window: NSWindow?
+        /// Whether it was meant for a window at all (else a free panel).
+        let onWindow: Bool
+        private(set) var isClosed = false
+        private let answer: (DialogAnswer) -> Void
+
+        init(content: DialogContent, window: NSWindow?, answer: @escaping (DialogAnswer) -> Void) {
+            self.content = content
+            self.window = window
+            onWindow = window != nil
+            self.answer = answer
+        }
+
+        func close() { isClosed = true }
+
+        /// Like a click on the button with this answer.
+        func press(_ choice: DialogChoice, forAll: Bool = false) { answer(DialogAnswer(choice: choice, forAll: forAll)) }
+    }
+
+    private(set) var shown: [Shown] = []
+    var open: [Shown] { shown.filter { !$0.isClosed } }
+
+    func present(_ content: DialogContent, on window: NSWindow?, answer: @escaping (DialogAnswer) -> Void) -> DialogHandle {
+        let entry = Shown(content: content, window: window, answer: answer)
+        shown.append(entry)
+        return entry
+    }
+}
+
+extension Services {
+    /// The dialogs of `testServices`.
+    var recorded: RecordingPresenter { dialogs.presenter as! RecordingPresenter }
 }
 
 extension BrowserWindowController {

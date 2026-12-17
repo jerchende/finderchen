@@ -228,3 +228,135 @@ extension Strings {
         }
     }
 }
+
+// MARK: - New folder, Trash, undo
+
+extension Strings {
+    static let newFolder = "Neuer Ordner"
+    /// The name of a new folder; the next free one is "Neuer Ordner 2".
+    static let newFolderName = "Neuer Ordner"
+    static let moveToTrash = "In den Papierkorb"
+    static let undo = "Rückgängig"
+
+    /// "1 Objekt", "3 Objekte".
+    private static func objects(_ count: Int) -> String { count == 1 ? "1 Objekt" : "\(count) Objekte" }
+    /// "1 Objekt", "3 Objekten" (after "von").
+    private static func objectsDative(_ count: Int) -> String { count == 1 ? "1 Objekt" : "\(count) Objekten" }
+
+    /// The undo item of the Edit menu for the entry ⌘Z takes back next; "Rückgängig" without one.
+    static func undoTitle(for action: UndoEntry.Action?) -> String {
+        switch action {
+        case nil: undo
+        case .rename: "Umbenennen rückgängig"
+        case let .move(count): "Verschieben von \(objectsDative(count)) rückgängig"
+        case let .copy(count): "Kopieren von \(objectsDative(count)) rückgängig"
+        case let .trash(count): "Papierkorb: \(objects(count)) zurückholen"
+        case .newFolder: "Neuer Ordner rückgängig"
+        }
+    }
+
+    /// "„a“", "„a“ und „b“", "„a“, „b“, „c“ und 2 weitere": at most three names.
+    static func someNames(_ urls: [URL]) -> String {
+        let names = urls.prefix(3).map { quoted($0.lastPathComponent) }
+        let rest = urls.count - names.count
+        if rest > 0 { return names.joined(separator: ", ") + " und \(rest) " + (rest == 1 ? "weiteres" : "weitere") }
+        return joined(names)
+    }
+
+    // MARK: After a job
+
+    static func trashed(_ urls: [URL]) -> String {
+        if urls.count == 1 { return "\(quoted(urls[0].lastPathComponent)) in den Papierkorb gelegt. ⌘Z holt es zurück." }
+        return "\(objects(urls.count)) in den Papierkorb gelegt. ⌘Z holt sie zurück."
+    }
+
+    static func deletedForGood(_ count: Int) -> String { "\(objects(count)) endgültig gelöscht." }
+    /// "„a“ kopiert.", "3 Objekte kopiert."
+    private static func done(_ urls: [URL], _ verb: String) -> String {
+        urls.count == 1 ? "\(quoted(urls[0].lastPathComponent)) \(verb)." : "\(objects(urls.count)) \(verb)."
+    }
+
+    static func copied(_ urls: [URL]) -> String { done(urls, "kopiert") }
+    static func moved(_ urls: [URL]) -> String { done(urls, "verschoben") }
+    static func received(_ urls: [URL]) -> String { done(urls, "abgelegt") }
+    static let cancelledSoFar = "Abgebrochen. Bis dahin:"
+
+    /// What a job left in place because the user skipped it (after a question or a conflict).
+    static func skipped(_ urls: [URL]) -> String {
+        if urls.count == 1 { return "\(quoted(urls[0].lastPathComponent)) wurde übersprungen und ist geblieben, wo es war." }
+        return "\(objects(urls.count)) wurden übersprungen und sind geblieben, wo sie waren: \(someNames(urls))."
+    }
+
+    /// Originals of a move across volumes that stayed although their copy is complete.
+    static func keptOriginals(_ urls: [URL]) -> String {
+        if urls.count == 1 {
+            return "Das Original von \(quoted(urls[0].lastPathComponent)) ist geblieben, weil sich dort etwas geändert hat oder es sich nicht entfernen ließ."
+        }
+        return "\(urls.count) Originale sind geblieben, weil sich dort etwas geändert hat oder sie sich nicht entfernen ließen."
+    }
+
+    /// Title of the sheet for an undo that took back nothing (`partly` false) or only some of its steps.
+    static func undoRefused(_ action: UndoEntry.Action, partly: Bool) -> String {
+        let what: String
+        switch action {
+        case .rename: what = "Das Umbenennen"
+        case let .move(count): what = "Das Verschieben von \(objectsDative(count))"
+        case let .copy(count): what = "Das Kopieren von \(objectsDative(count))"
+        case let .trash(count): what = "Das Zurückholen von \(objectsDative(count)) aus dem Papierkorb"
+        case .newFolder: what = "Das Anlegen des neuen Ordners"
+        }
+        return partly ? "\(what) ließ sich nur zum Teil rückgängig machen." : "\(what) ließ sich nicht rückgängig machen."
+    }
+
+    static let undoGivenUp = "Dieser Schritt wird übersprungen; ⌘Z macht mit dem davor weiter."
+    static let jobFailed = "Der Vorgang wurde nicht ausgeführt."
+    static let newFolderFailed = "Der neue Ordner wurde nicht angelegt."
+}
+
+// MARK: - Dialogs
+
+extension Strings {
+    static let keepBoth = "Beide behalten"
+    static let replace = "Ersetzen"
+    static let merge = "Zusammenführen"
+    static let skip = "Überspringen"
+    static let retry = "Nochmal"
+    static let deleteForGood = "Endgültig löschen"
+    static let forAll = "Für alle weiteren übernehmen"
+    static let newer = "neuer"
+    static let existing = "Vorhanden"
+    static let incoming = "Kommt dazu"
+
+    /// Title of the conflict dialog.
+    static func conflict(_ name: String, folders: Bool) -> String {
+        folders ? "Den Ordner \(quoted(name)) gibt es hier schon." : "\(quoted(name)) gibt es hier schon."
+    }
+
+    /// What the buttons of the conflict dialog do, where that is not plain.
+    static func conflictDetail(_ pair: Conflict.Pair, sourceIsFolder: Bool) -> String? {
+        switch pair {
+        case .files:
+            return nil
+        case .folders:
+            return "Ersetzen legt den ganzen vorhandenen Ordner in den Papierkorb, und der neue nimmt seinen Platz ein. Zusammenführen legt den Inhalt beider zusammen. Überspringen lässt den ganzen neuen Ordner aus."
+        case .mixed:
+            let replace = sourceIsFolder
+                ? "Ersetzen legt die vorhandene Datei in den Papierkorb."
+                : "Ersetzen legt den ganzen vorhandenen Ordner in den Papierkorb."
+            return sourceIsFolder ? replace + " Überspringen lässt den ganzen neuen Ordner aus." : replace
+        }
+    }
+
+    static let failureQuestion = "Nochmal versuchen, nur dies überspringen oder den ganzen Vorgang abbrechen?"
+
+    /// The question before deleting for good on a volume without Trash.
+    static func confirmDeletion(_ urls: [URL]) -> String {
+        if urls.count == 1 { return "\(quoted(urls[0].lastPathComponent)) endgültig löschen?" }
+        return "\(objects(urls.count)) endgültig löschen?"
+    }
+
+    static func confirmDeletionDetail(_ urls: [URL]) -> String {
+        let names = urls.count == 1 ? "" : "\(someNames(urls)). "
+        return names + "Auf diesem Laufwerk gibt es keinen Papierkorb. Das lässt sich nicht rückgängig machen."
+    }
+}
