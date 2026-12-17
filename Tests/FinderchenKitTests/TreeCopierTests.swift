@@ -615,6 +615,89 @@ final class TreeCopierTests: XCTestCase {
         XCTAssertEqual(try text(target.appendingPathComponent("a.txt")), "a")
     }
 
+    func testForeignItemUnderTheNameIsNeverRemoved() throws {
+        try skipWhenRoot()
+        for inner in [false, true] {
+            let temp = try TempFolder()
+            defer { unlock(temp.url) }
+            let folder = temp.url.appendingPathComponent("source")
+            let file = folder.appendingPathComponent("a.txt")
+            try write("mine", to: file)
+            let source = inner ? folder : file
+            let target = temp.url.appendingPathComponent("target")
+            let foreign = inner ? target.appendingPathComponent("a.txt") : target
+
+            var failures: [FileFailure] = []
+            var copier = copier(onFailure: { failures.append($0); return .skip })
+            // Another program takes the name after the check, and copyfile then fails for another reason.
+            copier.beforeCopyfile = { url in
+                guard url.lastPathComponent == foreign.lastPathComponent, !self.exists(foreign) else { return }
+                try? self.write("foreign", to: foreign)
+                chmod(file.path, 0)
+            }
+            let result = try copier.copy(source, to: target)
+
+            XCTAssertEqual(failures, [FileFailure(url: file, reason: .noPermission)], "inner: \(inner)")
+            XCTAssertEqual(result.skipped, [file])
+            XCTAssertEqual(try text(foreign), "foreign", "inner: \(inner)")
+        }
+    }
+
+    func testNamesMeetingInsideTheNewTreeAreTaken() throws {
+        let temp = try TempFolder()
+        let source = temp.url.appendingPathComponent("source")
+        for name in ["a.txt", "b.txt", "c.txt"] { try write(name, to: source.appendingPathComponent(name)) }
+        let target = temp.url.appendingPathComponent("target")
+
+        var failures: [FileFailure] = []
+        var copier = copier(onFailure: { failures.append($0); return .skip })
+        copier.beforeCopyfile = { url in
+            switch url.lastPathComponent {
+            case "a.txt": try? self.write("foreign b", to: target.appendingPathComponent("b.txt"))  // seen before copyfile
+            case "c.txt": try? self.write("foreign c", to: url)  // only copyfile sees it
+            default: break
+            }
+        }
+        let result = try copier.copy(source, to: target)
+
+        XCTAssertEqual(failures, ["b.txt", "c.txt"].map { FileFailure(url: target.appendingPathComponent($0), reason: .taken) })
+        XCTAssertEqual(result.skipped, ["b.txt", "c.txt"].map { source.appendingPathComponent($0) })
+        XCTAssertEqual(try text(target.appendingPathComponent("a.txt")), "a.txt")
+        XCTAssertEqual(try text(target.appendingPathComponent("b.txt")), "foreign b")
+        XCTAssertEqual(try text(target.appendingPathComponent("c.txt")), "foreign c")
+    }
+
+    func testFolderReplacedByALinkIsChanged() throws {
+        let temp = try TempFolder()
+        let source = temp.url.appendingPathComponent("source")
+        let sub = source.appendingPathComponent("sub")
+        let outside = temp.url.appendingPathComponent("outside")
+        try write("aaa", to: sub.appendingPathComponent("a.txt"))
+        try write("bbb", to: sub.appendingPathComponent("b.txt"))
+        try write("zzzzz", to: source.appendingPathComponent("z.txt"))
+        try write("outside b", to: outside.appendingPathComponent("b.txt"))
+
+        var swapped = false
+        var failures: [FileFailure] = []
+        let bytes = Shared<Int64>(0)
+        let copier = copier(bytes: bytes, onBytes: { _ in
+            guard !swapped else { return }
+            swapped = true
+            try? FileManager.default.moveItem(at: sub, to: temp.url.appendingPathComponent("sub before"))
+            XCTAssertEqual(symlink(outside.path, sub.path), 0)
+        }, onFailure: { failures.append($0); return .skip })
+        let target = temp.url.appendingPathComponent("target")
+        let result = try copier.copy(source, to: target)
+
+        // Its children may fail on their own first; the folder itself must count as changed.
+        XCTAssertEqual(failures.last, FileFailure(url: sub, reason: .changed))
+        XCTAssertEqual(result.skipped, [sub], "the folder covers its children")
+        XCTAssertFalse(result.entries.contains { $0.source.path.hasPrefix(sub.path) })
+        XCTAssertFalse(exists(target.appendingPathComponent("sub")))
+        XCTAssertEqual(bytes.value, 5, "the skipped folder's bytes are taken back")
+        XCTAssertEqual(try text(outside.appendingPathComponent("b.txt")), "outside b")
+    }
+
     // MARK: - Clones
 
     func testClonesOnSameVolume() throws {
@@ -641,6 +724,12 @@ final class TreeCopierTests: XCTestCase {
         try write("note", to: tree.appendingPathComponent("a.txt"))
         setAttribute("net.example.note", Data("kept".utf8), on: tree.appendingPathComponent("a.txt"))
         setTimes(tree.appendingPathComponent("a.txt"), seconds: 1_000_000_000, nanoseconds: 0)
+        let doomed = temp.url.appendingPathComponent("doomed")
+        try write("inner", to: doomed.appendingPathComponent("a folder/b.txt"))
+        setAttribute("net.example.note", Data("folder".utf8), on: doomed.appendingPathComponent("a folder"))
+        setAttribute("net.example.note", Data("file".utf8), on: doomed.appendingPathComponent("a folder/b.txt"))
+        setAttribute("net.example.note", Data("root".utf8), on: doomed)
+        XCTAssertEqual(mkfifo(doomed.appendingPathComponent("z pipe").path, 0o644), 0)
 
         for fileSystem in ["ExFAT", "HFS+"] {
             try OwnImage.with(size: "100m", fileSystem: fileSystem) { image in
@@ -654,7 +743,32 @@ final class TreeCopierTests: XCTestCase {
                 XCTAssertEqual(bytes.value, 4, fileSystem)
                 XCTAssertEqual(attribute("net.example.note", of: copied), Data("kept".utf8), fileSystem)
                 XCTAssertEqual(info(copied)?.st_mtimespec.tv_sec, 1_000_000_000, fileSystem)
+
+                // Attributes change inode numbers on ExFAT; the copy must still be recognised as its own.
+                let cancelled = image.mountPoint.appendingPathComponent("cancelled tree")
+                XCTAssertThrowsError(try copier(onFailure: { _ in .cancel }).copy(doomed, to: cancelled)) {
+                    XCTAssertTrue($0 is Cancelled, fileSystem)
+                }
+                XCTAssertFalse(exists(cancelled), fileSystem)
             }
+        }
+    }
+
+    func testFullAttributeStoreIsVolumeFull() throws {
+        try requireDiskTests()
+        let temp = try TempFolder()
+        let file = temp.url.appendingPathComponent("many attributes.txt")
+        try write("x", to: file)
+        for index in 0..<300 {
+            setAttribute("net.example.attribute\(index)", Data(repeating: UInt8(index % 251), count: 1000), on: file)
+        }
+        try OwnImage.with(fileSystem: "ExFAT") { image in
+            var failures: [FileFailure] = []
+            let target = image.mountPoint.appendingPathComponent("copy.txt")
+            let result = try copier(onFailure: { failures.append($0); return .skip }).copy(file, to: target)
+            XCTAssertEqual(failures, [FileFailure(url: file, reason: .volumeFull)])
+            XCTAssertEqual(result.skipped, [file])
+            XCTAssertFalse(exists(target))
         }
     }
 
