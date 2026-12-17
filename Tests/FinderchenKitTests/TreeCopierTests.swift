@@ -698,6 +698,50 @@ final class TreeCopierTests: XCTestCase {
         XCTAssertEqual(try text(outside.appendingPathComponent("b.txt")), "outside b")
     }
 
+    private let attributeNames = ["net.example.first", "net.example.second", XATTR_RESOURCEFORK_NAME]
+
+    /// An empty file whose only content is in attributes, the resource fork among them.
+    private func attributeOnlyFile(_ url: URL) throws {
+        try write("", to: url)
+        for (index, name) in attributeNames.enumerated() {
+            setAttribute(name, Data(repeating: UInt8(index + 1), count: 3000), on: url)
+        }
+    }
+
+    /// Cancels right before copyfile, so its first callback, the one for the first attribute, sees it.
+    /// copyfile answers a quit there by skipping the attribute and carrying on.
+    private func assertCancelAtTheFirstAttribute(in folder: URL, file: StaticString = #filePath, line: UInt = #line) throws {
+        let temp = try TempFolder()
+        let source = temp.url.appendingPathComponent("fork only")
+        try attributeOnlyFile(source)
+
+        let finished = folder.appendingPathComponent("finished")
+        var plain = copier()
+        plain.allowsCloning = false
+        _ = try plain.copy(source, to: finished)
+        for name in attributeNames {
+            XCTAssertEqual(attribute(name, of: finished), attribute(name, of: source), name, file: file, line: line)
+        }
+
+        let control = OperationControl()
+        var cancelling = copier(control)
+        cancelling.allowsCloning = false  // a clone has no callbacks
+        cancelling.beforeCopyfile = { _ in control.cancel() }
+        let target = folder.appendingPathComponent("cancelled")
+        XCTAssertThrowsError(try cancelling.copy(source, to: target), file: file, line: line) {
+            XCTAssertTrue($0 is Cancelled, "\($0)", file: file, line: line)
+        }
+        XCTAssertFalse(exists(target), file: file, line: line)
+        for (index, name) in attributeNames.enumerated() {
+            XCTAssertEqual(attribute(name, of: source), Data(repeating: UInt8(index + 1), count: 3000), file: file, line: line)
+        }
+    }
+
+    func testCancelAtTheFirstAttributeIsNotDone() throws {
+        let temp = try TempFolder()
+        try assertCancelAtTheFirstAttribute(in: temp.url)
+    }
+
     // MARK: - Clones
 
     func testClonesOnSameVolume() throws {
@@ -750,6 +794,15 @@ final class TreeCopierTests: XCTestCase {
                     XCTAssertTrue($0 is Cancelled, fileSystem)
                 }
                 XCTAssertFalse(exists(cancelled), fileSystem)
+            }
+        }
+    }
+
+    func testCancelAtTheFirstAttributeOnOtherFileSystems() throws {
+        try requireDiskTests()
+        for fileSystem in ["ExFAT", "HFS+"] {
+            try OwnImage.with(fileSystem: fileSystem) { image in
+                try assertCancelAtTheFirstAttribute(in: image.mountPoint)
             }
         }
     }

@@ -90,6 +90,9 @@ private struct Place {
 }
 
 /// Device and inode of an item this run created, so that only that very item is ever removed.
+/// On ExFAT the inode number comes from the item's first cluster: it changes while attributes are written,
+/// and a cluster freed by someone else can come back as the same number for another item. There the check
+/// narrows the window rather than closing it.
 private struct Identity: Equatable {
     let device: Int32
     let inode: UInt64
@@ -203,12 +206,21 @@ private final class CopyRun {
         let before = FileStamp(info)
         copier.beforeCopyfile?(target.url)
         progress.start()
-        let status = copyfile(source.path, target.path, progress.state, copyfile_flags_t(flags))
+        var status = copyfile(source.path, target.path, progress.state, copyfile_flags_t(flags))
         var code = errno
+        // Looked at right away when copyfile finished: it created the name exclusively a moment ago, and on
+        // ExFAT the number a callback saw may have changed since.
+        let created = status == 0 ? Identity(path: target.path) : progress.created
+        // A quit at an attribute's start only skips that attribute: copyfile carries on and reports success.
+        // A cancel or an error the callback saw is never a finished copy.
+        if status == 0, progress.wasCancelled || progress.errorCode != 0 {
+            status = -1
+            code = progress.wasCancelled ? ECANCELED : progress.errorCode
+        }
         if status != 0 {
             // Only a remainder that copyfile showed us as its own destination is removed; when that is
             // unknown it stays, because the name may belong to someone else by now.
-            if let created = progress.created { Self.removeTree(target.path, created: created) }
+            if let created { Self.removeTree(target.path, created: created) }
             report(-progress.reported)
             if progress.wasCancelled { throw Cancelled() }
             // After an error we answered with COPYFILE_QUIT, copyfile reports ECANCELED instead of the error.
@@ -216,8 +228,6 @@ private final class CopyRun {
             if code == EEXIST { throw isRoot ? TakenRoot() : FileFailure(url: target.url, reason: .taken) as Error }
             throw FileFailure(url: source.url, errno: code)
         }
-        // Looked at right away: copyfile created the name exclusively a moment ago.
-        let created = Identity(path: target.path)
         if isRoot { createdRoot = created }
         let size = info.st_mode & S_IFMT == S_IFREG ? before.size : 0
         report(size - progress.reported)  // a clone reports nothing on the way
@@ -365,7 +375,9 @@ private final class CopyRun {
     }
 
     /// Removes a tree this run created, including locked and read-only items, but only while `root` is still
-    /// the item with the identity it had when it was created. Never follows links.
+    /// the item with the identity it had when it was created. Never follows links. Inside the root it removes
+    /// everything, also an item another program put into the new folder meanwhile (reported as `.taken`):
+    /// the folder only exists because of this copy.
     static func removeTree(_ root: String, created: Identity) {
         guard Identity(path: root) == created else { return }
         var pending: [(path: String, emptied: Bool)] = [(root, false)]
