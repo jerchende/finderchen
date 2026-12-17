@@ -347,6 +347,14 @@ final class SidebarTests: XCTestCase {
         XCTAssertEqual(f.opened.map(\.0.lastPathComponent), ["Alpha"])
     }
 
+    func testClickOnTheEjectSymbolEjects() throws {
+        let scratch = try Scratch()
+        let f = try SidebarFixture(favorites: [], volumes: try two(scratch), existing: scratch)
+        try f.clickEject(row: f.row("Eins"))
+        XCTAssertEqual(f.ejectRequests.map(\.name), ["Eins"])
+        XCTAssertTrue(f.opened.isEmpty, "the symbol does not open the volume")
+    }
+
     func testEjectSymbolActsOnTheVolumeThatWasPressedWhenTheVolumesSwapPlaces() throws {
         let scratch = try Scratch()
         let pair = try two(scratch)
