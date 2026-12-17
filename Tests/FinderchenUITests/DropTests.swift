@@ -576,6 +576,25 @@ final class DropTests: XCTestCase {
         XCTAssertEqual(s.services.favorites.value.folders.count, 1, "no favourite was added")
     }
 
+    func testTheFolderOnScreenTakesNothingWhileAnotherOneOpensAlsoThroughTheSidebar() throws {
+        let s = try setup(favorites: ["b"])
+        let sidebar = s.b.sidebar
+        waitUntil { sidebar.rowInfos.contains { $0.title == "b" } }
+        let row = try XCTUnwrap(sidebar.rowInfos.firstIndex { $0.title == "b" })
+        let drag = s.drag(["a/x.txt"])
+        waitUntil { sidebar.tableView(sidebar.table, validateDrop: drag, proposedRow: row, proposedDropOperation: .on) == .move }
+        s.b.go(to: s.url("c"))
+        XCTAssertEqual(sidebar.tableView(sidebar.table, validateDrop: drag, proposedRow: row, proposedDropOperation: .on), [])
+        XCTAssertFalse(sidebar.tableView(sidebar.table, acceptDrop: drag, row: row, dropOperation: .on))
+        XCTAssertEqual(s.beeps.count, 0)
+        s.b.waitForRows(of: s.url("c"))
+        // Once another folder is on screen, b is a folder like any other.
+        waitUntil { sidebar.tableView(sidebar.table, validateDrop: drag, proposedRow: row, proposedDropOperation: .on) == .move }
+        XCTAssertTrue(sidebar.tableView(sidebar.table, acceptDrop: drag, row: row, dropOperation: .on))
+        waitUntil { s.exists("b/x.txt") }
+        idle(s)
+    }
+
     func testAMissingFavoriteAndADraggedFavoriteTakeNothing() throws {
         let s = try setup(favorites: ["c", "gone"])
         let sidebar = s.b.sidebar

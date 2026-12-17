@@ -193,7 +193,8 @@ final class DropCoordinator {
     // MARK: - Dropping
 
     /// Does what the last update of this drag offered for `target`, through the window's `transfer`. Refused when
-    /// that update was for another target or offered nothing, or when a volume is being ejected by now.
+    /// that update was for another target or offered nothing, or when the target can no longer change by now (a
+    /// volume is being ejected, the folder on screen is being left).
     func perform(_ info: NSDraggingInfo, target: URL, from window: BrowserWindowController) -> Bool {
         let key = Self.key(target)
         guard let drag, drag.sequence == info.draggingSequenceNumber, let offer = drag.offer, offer.target == key,
@@ -204,7 +205,7 @@ final class DropCoordinator {
         let move = offer.operation == .move
         // What lies in the target already does not move, as with ⌥⌘V.
         let sources = move ? facts.sources.filter { !$0.deletingLastPathComponent().isSamePlace(as: target) } : facts.sources
-        guard !sources.isEmpty else { return false }
+        guard !sources.isEmpty, window.canChangeFiles(in: target) else { return false }
         return window.transfer(sources, kind: move ? .move : .copy, into: target)
     }
 }

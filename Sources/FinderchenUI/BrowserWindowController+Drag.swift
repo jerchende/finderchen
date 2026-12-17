@@ -7,7 +7,13 @@ extension BrowserWindowController {
     /// The list, the path bar and the sidebar ask the window's `DropCoordinator`; the list drags its rows out.
     func wireDragging() {
         let update: (NSDraggingInfo, URL) -> NSDragOperation = { [weak self] info, target in
-            self?.drops.update(info, target: target) ?? []
+            guard let self else { return [] }
+            // The folder on screen takes nothing while another one opens or the list shows an error.
+            guard self.canChangeFiles(in: target) else {
+                self.drops.withdraw(info)
+                return []
+            }
+            return self.drops.update(info, target: target)
         }
         let withdraw: (NSDraggingInfo) -> Void = { [weak self] info in self?.drops.withdraw(info) }
         let drop: (NSDraggingInfo, URL) -> Bool = { [weak self] info, target in
