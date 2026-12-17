@@ -55,7 +55,9 @@ public enum DirectoryReader {
             var entry = UnsafeRawPointer(buffer)
             for _ in 0..<count {
                 let length = Int(entry.loadUnaligned(as: UInt32.self))
-                items.append(makeItem(parsing: entry, context: context))
+                let item = makeItem(parsing: entry, context: context)
+                // Our own half-written files are never shown, hidden files or not.
+                if !PartialNames.matches(item.name) { items.append(item) }
                 entry += length
             }
         }
@@ -118,7 +120,7 @@ public enum DirectoryReader {
                     String(cString: $0)
                 }
             }
-            if name == "." || name == ".." { continue }
+            if name == "." || name == ".." || PartialNames.matches(name) { continue }
 
             var raw = RawEntry()
             raw.name = name
