@@ -36,6 +36,7 @@ extension BrowserWindowController {
         list.showSelection([item.name])
         let session = RenameSession(list: list, item: item, operations: services.operations)
         session.report = renameReporter()
+        session.renamed = { [weak self] name in self?.showWhereRenamedItemWent(name) }
         session.neighbor = { [weak self] item, next in self?.neighbor(of: item, next) }
         session.onEnd = { [weak self, weak session] in self?.renameEnded(session) }
         renameSession = session
@@ -81,6 +82,16 @@ extension BrowserWindowController {
             } else {
                 elsewhere?(text)
             }
+        }
+    }
+
+    /// The new name does not show in the list: the filter hides it, or it begins with a dot. With both, the dot wins.
+    private func showWhereRenamedItemWent(_ name: String) {
+        guard !isClosed else { return }
+        if name.hasPrefix("."), !model.showHidden {
+            list.statusBar.showMessage(Strings.hiddenAsDotName(name))
+        } else if !model.filter.isEmpty, matchRange(of: model.filter, in: name) == nil {
+            list.statusBar.showMessage(Strings.hiddenByFilter(name))
         }
     }
 

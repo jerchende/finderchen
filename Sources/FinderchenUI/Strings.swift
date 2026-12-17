@@ -168,6 +168,11 @@ extension Strings {
 
     private static func quoted(_ name: String) -> String { "\u{201E}\(FileNames.shown(name))\u{201C}" }
 
+    /// After a rename the file is no longer in the list: hidden by the filter, or a dot name while hidden files
+    /// are not shown.
+    static func hiddenByFilter(_ name: String) -> String { "\(quoted(name)) ist vom Filter verdeckt." }
+    static func hiddenAsDotName(_ name: String) -> String { "\(quoted(name)) ist jetzt versteckt. ⇧⌘. zeigt es." }
+
     /// What the user typed as a name cannot be one.
     static func message(for problem: NameProblem, typed: String) -> String {
         switch problem {
@@ -185,7 +190,21 @@ extension Strings {
         case .taken: return "\(file) gibt es hier schon."
         case .gone: return "\(file) gibt es nicht mehr."
         case .noPermission: return "Dir fehlen die Rechte, um \(file) zu ändern."
-        default: return "Mit \(file) ist etwas schiefgegangen."
+        case .locked: return "\(file) ist gesperrt und lässt sich nicht ändern."
+        case .readOnlyVolume: return "\(file) liegt auf einem Laufwerk, das nur gelesen werden kann."
+        case .volumeFull: return "Auf dem Laufwerk ist nicht genug Platz für \(file)."
+        case .tooLargeForVolume: return "\(file) ist zu groß für dieses Laufwerk."
+        case .nameTooLong: return "Der Name \(file) ist zu lang."
+        case .invalidName: return "Der Name \(file) ist hier nicht erlaubt."
+        case .intoItself: return "\(file) lässt sich nicht in sich selbst ablegen."
+        case .containsSource: return "\(file) enthält das, was dorthin soll, und lässt sich so nicht ersetzen."
+        case .changed: return "\(file) hat sich inzwischen verändert. Es wurde nichts angefasst."
+        case .noTrash: return "Auf diesem Laufwerk gibt es keinen Papierkorb für \(file)."
+        case .unsupportedKind: return "\(file) ist von einer Art, die finderchen nicht bearbeiten kann."
+        case let .other(code):
+            if code == 0 { return "Mit \(file) ist etwas schiefgegangen." }
+            let text = NSError(domain: NSPOSIXErrorDomain, code: Int(code)).localizedDescription
+            return "Mit \(file) ist etwas schiefgegangen: \(text)"
         }
     }
 }

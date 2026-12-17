@@ -529,6 +529,111 @@ final class RenameTests: XCTestCase {
     }
 }
 
+/// What the status bar says after a rename, and the texts of every failure.
+extension RenameTests {
+    private func rename(_ name: String, to newName: String, in s: Setup) throws {
+        let session = try startRename(name, in: s.window)
+        type(newName, in: session)
+        enter(session)
+        waitUntil { s.exists(newName) && s.window.renameSession == nil }
+    }
+
+    func testAFilterThatHidesTheNewNameIsNamedAndLeavesNoSelection() throws {
+        let s = try setup(files: ["a1.txt", "a2.txt", "b.txt"])
+        s.window.model.filter = "a"
+        s.window.list.showSelection(["a1.txt"])
+        try rename("a1.txt", to: "x.txt", in: s)
+        XCTAssertEqual(s.window.list.statusBar.messageText, "„x.txt“ ist vom Filter verdeckt.")
+        waitUntil { s.window.model.rows.map(\.name) == ["a2.txt"] }
+        XCTAssertTrue(s.window.list.selectedItems.isEmpty)
+    }
+
+    func testANewNameThatTheFilterShowsIsNotMentionedAndSelected() throws {
+        let s = try setup(files: ["a1.txt", "a2.txt"])
+        s.window.model.filter = "a"
+        s.window.list.showSelection(["a1.txt"])
+        try rename("a1.txt", to: "a9.txt", in: s)
+        XCTAssertNil(s.window.list.statusBar.messageText)
+        waitUntil { s.window.list.selectedItems.map(\.name) == ["a9.txt"] }
+    }
+
+    func testADotNameIsNamedAsHiddenAndWinsOverTheFilter() throws {
+        let s = try setup(files: ["a.txt", "b.txt"])
+        try rename("a.txt", to: ".x", in: s)
+        XCTAssertEqual(s.window.list.statusBar.messageText, "„.x“ ist jetzt versteckt. ⇧⌘. zeigt es.")
+        s.window.list.statusBar.clearMessage()
+        s.window.model.filter = "b"
+        s.window.list.showSelection(["b.txt"])
+        try rename("b.txt", to: ".y", in: s)
+        XCTAssertEqual(s.window.list.statusBar.messageText, "„.y“ ist jetzt versteckt. ⇧⌘. zeigt es.", "both at once: the dot wins")
+    }
+
+    func testADotNameIsNotMentionedWhileHiddenFilesAreShown() throws {
+        let s = try setup(files: ["a.txt"])
+        s.services.view.value.showHidden = true
+        s.window.applyViewSettings()
+        waitUntil { s.window.model.showHidden }
+        try rename("a.txt", to: ".x", in: s)
+        XCTAssertNil(s.window.list.statusBar.messageText)
+        waitUntil { s.window.list.selectedItems.map(\.name) == [".x"] }
+    }
+
+    func testEveryFailureNamesTheFileAndSaysWhyInPlainGerman() {
+        let url = URL(fileURLWithPath: "/tmp/demo/Bericht.pdf")
+        let reasons: [FileFailure.Reason] = [
+            .taken, .gone, .noPermission, .locked, .readOnlyVolume, .volumeFull, .tooLargeForVolume, .nameTooLong,
+            .invalidName, .intoItself, .containsSource, .changed, .noTrash, .unsupportedKind, .other(0), .other(EIO),
+        ]
+        var seen: Set<String> = []
+        for reason in reasons {
+            let text = Strings.message(for: FileFailure(url: url, reason: reason))
+            XCTAssertTrue(text.contains("„Bericht.pdf“"), "\(reason): \(text)")
+            XCTAssertTrue(text.hasSuffix(".") || reason == .other(EIO), "\(reason): \(text)")
+            for word in ["errno", "Volume", "Inode", "Error", "Fehlercode", "POSIX"] {
+                XCTAssertFalse(text.localizedCaseInsensitiveContains(word), "\(reason): \(text)")
+            }
+            XCTAssertTrue(seen.insert(text).inserted, "\(reason) has its own text")
+        }
+        XCTAssertEqual(Strings.message(for: FileFailure(url: url, reason: .taken)), "„Bericht.pdf“ gibt es hier schon.")
+        XCTAssertEqual(
+            Strings.message(for: FileFailure(url: url, reason: .noPermission)), "Dir fehlen die Rechte, um „Bericht.pdf“ zu ändern.")
+        XCTAssertEqual(Strings.message(for: FileFailure(url: url, reason: .other(0))), "Mit „Bericht.pdf“ ist etwas schiefgegangen.")
+        // An unknown code uses the text of the system for it.
+        let system = NSError(domain: NSPOSIXErrorDomain, code: Int(EIO)).localizedDescription
+        XCTAssertTrue(Strings.message(for: FileFailure(url: url, reason: .other(EIO))).contains(system))
+    }
+
+    func testAColonInAFailureNameReadsAsASlash() {
+        let url = URL(fileURLWithPath: "/tmp/demo/a:b.txt")
+        XCTAssertEqual(Strings.message(for: FileFailure(url: url, reason: .taken)), "„a/b.txt“ gibt es hier schon.")
+    }
+
+    func testNameProblemsHaveTextsOfTheirOwn() {
+        XCTAssertEqual(Strings.message(for: .empty, typed: ""), "Der Name darf nicht leer sein.")
+        XCTAssertEqual(Strings.message(for: .colon, typed: "a:b"), "Der Name darf keinen Doppelpunkt enthalten.")
+        XCTAssertEqual(Strings.message(for: .reserved, typed: ".."), "„..“ ist als Name nicht erlaubt.")
+    }
+
+    func testARealFailureShowsItsOwnTextInTheStatusBar() throws {
+        let s = try setup(files: ["a.txt"])
+        let locked = try s.scratch.folder("a/ro")
+        try Data(count: 1).write(to: locked.appendingPathComponent("f.txt"))
+        // Taking the write right away from the folder is a failure no name can fix.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path) }
+        s.window.model.reload()
+        waitUntil { s.window.model.rows.map(\.name) == ["ro", "a.txt"] }
+        let inside = BrowserWindowController(folder: locked, select: [], services: s.services)
+        inside.waitForRows(of: locked)
+        let session = try startRename("f.txt", in: inside)
+        type("g.txt", in: session)
+        enter(session)
+        waitUntil { session.phase == .editing && inside.list.statusBar.messageText != nil }
+        XCTAssertEqual(inside.list.statusBar.messageText, "Dir fehlen die Rechte, um „f.txt“ zu ändern.")
+        escape(session)
+    }
+}
+
 extension NSMenu {
     static func flattened(_ menu: NSMenu) -> [NSMenuItem] {
         menu.items.flatMap { [$0] + ($0.submenu.map(flattened) ?? []) }
