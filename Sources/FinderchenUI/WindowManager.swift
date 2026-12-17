@@ -171,7 +171,10 @@ final class WindowManager {
             switch command {
             case .pause: center.pause(id)
             case .resume: center.resume(id)
-            case .cancel: center.cancel(id)
+            case .cancel:
+                // ✕ is the user's choice: what the job leaves behind is given up.
+                services.dialogs.userCancelled(job: id)
+                center.cancel(id)
             case .showQuestion: services.dialogs.bringToFront(job: id)
             }
         case let .reception(id):

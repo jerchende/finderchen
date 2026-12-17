@@ -398,7 +398,7 @@ extension BrowserWindowController {
         let urls = items.map { folder.appendingPathComponent($0.name, isDirectory: $0.kind != .file) }
         run(.trash, requested: urls, in: folder, start: { center, dialogs in
             await center.trash(urls, decider: dialogs)
-        }, ended: { [weak self] outcome in
+        }, ended: { [weak self] outcome, _ in
             rows.end()
             guard let self else { return }
             let gone = Set((outcome.trashed + outcome.deletedForGood + outcome.vanished).map(\.path))
@@ -421,7 +421,7 @@ extension BrowserWindowController {
     func run(
         _ kind: JobKind, requested: [URL], in folder: URL, note: String? = nil,
         start: @escaping @MainActor (OperationCenter, OperationDialogs) async -> OperationOutcome?,
-        ended: @escaping @MainActor (OperationOutcome) -> Void = { _ in }
+        ended: @escaping @MainActor (OperationOutcome, OperationDialogs.GivenUp) -> Void = { _, _ in }
     ) {
         // The app quits: nothing new starts. The hand-off of a reception is no new job: it places files that have
         // arrived already, which would be lost otherwise.
@@ -448,11 +448,11 @@ extension BrowserWindowController {
             guard let self else {
                 if let status = end.status { elsewhere?(status) }
                 if let sheet = end.sheet { queue.show(sheet, window: { nil }) { _ in } }
-                ended(outcome)
+                ended(outcome, dialogs.givenUp)
                 return
             }
             self.showEnd(end)
-            ended(outcome)
+            ended(outcome, dialogs.givenUp)
             if case .undo = kind {
                 // What came back, here if this window shows its folder; other windows only reload.
                 let shown = outcome.placed.filter { $0.deletingLastPathComponent().isSamePlace(as: self.model.folder) }

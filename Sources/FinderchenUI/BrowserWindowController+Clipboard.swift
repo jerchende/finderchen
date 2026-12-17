@@ -83,7 +83,7 @@ extension BrowserWindowController {
         }
         let started = transfer(
             sources, kind: .move, into: folder, prepared: { clipboard.takeCut(reservation) },
-            ended: { clipboard.release(reservation) })
+            ended: { _ in clipboard.release(reservation) })
         if !started { clipboard.release(reservation) }
     }
 
@@ -97,7 +97,7 @@ extension BrowserWindowController {
     @discardableResult
     func transfer(
         _ urls: [URL], kind: TransferRequest.Kind, into folder: URL, note: String? = nil,
-        prepared: @escaping () -> Void = {}, ended: @escaping () -> Void = {}
+        prepared: @escaping () -> Void = {}, ended: @escaping (OperationDialogs.GivenUp) -> Void = { _ in }
     ) -> Bool {
         guard kind == .receive || canChangeFiles(in: folder), !urls.isEmpty else {
             beep()
@@ -110,8 +110,8 @@ extension BrowserWindowController {
                 if let self, self.isShowing(folder), !self.model.filter.isEmpty { self.list.clearFilter() }
                 prepared()
             }
-        }, ended: { [weak self] outcome in
-            ended()
+        }, ended: { [weak self] outcome, given in
+            ended(given)
             guard let self, !outcome.placed.isEmpty, self.isShowing(folder) else { return }
             guard Set(self.list.selectedItems.map(\.name)) == before else { return }
             self.select(outcome.placed, in: folder)

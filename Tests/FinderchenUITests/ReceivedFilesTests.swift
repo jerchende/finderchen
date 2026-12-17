@@ -1,0 +1,314 @@
+import AppKit
+import Darwin
+import XCTest
+@testable import FinderchenKit
+@testable import FinderchenUI
+
+/// A file that has arrived is never deleted unless the user said so: however the hand-off ends, it is placed, lies in
+/// "Empfangene Dateien" in the target, or was given up by the user (✕, "Abbrechen", "Überspringen" for a taken
+/// name). Each test looks at the disk at the end.
+@MainActor
+final class ReceivedFilesTests: XCTestCase {
+    @MainActor private struct Setup {
+        let scratch: Scratch
+        let services: Services
+        let manager: WindowManager
+        /// On "ziel", which holds x.txt.
+        let window: BrowserWindowController
+        let replies: Replies
+
+        func url(_ path: String) -> URL { scratch.url.appendingPathComponent(path) }
+        func names(_ folder: String) -> [String] {
+            ((try? FileManager.default.contentsOfDirectory(atPath: url(folder).path)) ?? []).sorted()
+        }
+        var center: OperationCenter { services.operations }
+        var dialogs: RecordingPresenter { services.recorded }
+        var message: String? { window.list.statusBar.messageText }
+        /// The question before quitting: the one free panel.
+        var question: RecordingPresenter.Shown? { dialogs.open.first { !$0.onWindow } }
+        /// Our folder in "ziel", while it is there.
+        var ours: URL? { names("ziel").first(where: PartialNames.matches).map { url("ziel/\($0)") } }
+    }
+
+    final class Replies { var answers: [Bool] = [] }
+
+    /// Locked files and folders without write permission, undone at the end so the scratch folder can go.
+    private var undo: [() -> Void] = []
+
+    override func tearDown() {
+        for step in undo.reversed() { step() }
+        undo = []
+        super.tearDown()
+    }
+
+    private func setup() throws -> Setup {
+        let scratch = try Scratch()
+        try scratch.file("ziel/x.txt", size: 1)
+        let services = try testServices(scratch)
+        let manager = WindowManager(services: services, showsWindows: false)
+        manager.isShowingJobs = { _ in true }
+        let target = scratch.url.appendingPathComponent("ziel")
+        let window = manager.newWindow(at: target)
+        window.waitForRows(of: target)
+        let replies = Replies()
+        manager.quitter.reply = { replies.answers.append($0) }
+        manager.quitter.settleTime = 0.2
+        return Setup(scratch: scratch, services: services, manager: manager, window: window, replies: replies)
+    }
+
+    /// The reception is over, our folder gone or kept, and no job runs.
+    private func done(_ s: Setup, file: StaticString = #filePath, line: UInt = #line) {
+        waitUntil(file: file, line: line) {
+            s.services.receptions.count == 0 && s.services.isSettled && s.ours == nil
+        }
+    }
+
+    /// Locks the file `name` in our folder right before the hand-off runs, so that moving it fails.
+    private func lockBeforeTheHandOff(_ s: Setup, _ name: String) {
+        let target = s.url("ziel")
+        s.center.hooks.beforeRun = { _ in
+            let ours = (try? FileManager.default.contentsOfDirectory(atPath: target.path))?.first(where: PartialNames.matches)
+            guard let ours else { return }
+            lchflags(target.path + "/" + ours + "/" + name, UInt32(UF_IMMUTABLE))
+        }
+        undo.append { [target] in
+            for found in FileManager.default.enumerator(atPath: target.path)?.allObjects as? [String] ?? [] {
+                lchflags(target.path + "/" + found, 0)
+            }
+        }
+    }
+
+    // MARK: - Kept
+
+    /// The hand-off meets an eject mark (as during the eject's device await): kept and named, not lost.
+    func testAHandOffRefusedByAnEjectMarkKeepsTheFile() throws {
+        let s = try setup()
+        let gate = Gate()
+        defer { gate.open() }
+        XCTAssertTrue(s.window.receive([FakePromise([.file("shot.png")], gate: gate)], into: s.url("ziel")))
+        s.center.markEjecting(s.url("ziel"), device: nil, name: "USB")
+        gate.open()
+        done(s)
+        s.center.unmarkEjecting(s.url("ziel"))
+        XCTAssertEqual(s.names("ziel"), ["Empfangene Dateien", "x.txt"])
+        XCTAssertEqual(s.names("ziel/Empfangene Dateien"), ["shot.png"])
+        waitUntil { s.message?.contains("„shot.png“ liegt in „Empfangene Dateien“.") == true }
+    }
+
+    func testSeveralKeptFilesAreCountedAndATakenFolderNameIsLeftAlone() throws {
+        let s = try setup()
+        try s.scratch.folder("ziel/Empfangene Dateien")
+        let gate = Gate()
+        defer { gate.open() }
+        let promise = FakePromise([.file("a.jpg"), .file("b.jpg"), .file("c.jpg")], gate: gate)
+        XCTAssertTrue(s.window.receive([promise], into: s.url("ziel")))
+        s.center.markEjecting(s.url("ziel"), device: nil, name: "USB")
+        gate.open()
+        done(s)
+        s.center.unmarkEjecting(s.url("ziel"))
+        XCTAssertEqual(s.names("ziel"), ["Empfangene Dateien", "Empfangene Dateien 2", "x.txt"])
+        XCTAssertEqual(s.names("ziel/Empfangene Dateien"), [])
+        XCTAssertEqual(s.names("ziel/Empfangene Dateien 2"), ["a.jpg", "b.jpg", "c.jpg"])
+        waitUntil { s.message?.contains("3 Dateien liegen in „Empfangene Dateien 2“.") == true }
+    }
+
+    /// The target folder goes away before the hand-off: the files cannot be placed nor given a name in the target;
+    /// they are named, and our folder stays where it went.
+    func testATargetMovedAwayKeepsOurFolderAndNamesTheFiles() throws {
+        let s = try setup()
+        let gate = Gate()
+        defer { gate.open() }
+        XCTAssertTrue(s.window.receive([FakePromise([.file("shot.png")], gate: gate)], into: s.url("ziel")))
+        // The file has arrived; the target goes right before the hand-off runs.
+        let (from, to) = (s.url("ziel"), s.url("weg"))
+        s.center.hooks.beforeRun = { _ in try? FileManager.default.moveItem(at: from, to: to) }
+        gate.open()
+        waitUntil { s.services.receptions.count == 0 && s.services.isSettled || !s.dialogs.open.isEmpty }
+        // A failure question, if any, is answered "Überspringen" by the user: that gives up nothing.
+        for question in s.dialogs.open where question.onWindow { question.press(.skip) }
+        waitUntil { s.services.receptions.count == 0 && s.services.isSettled }
+        let ours = try XCTUnwrap(s.names("weg").first(where: PartialNames.matches))
+        XCTAssertEqual(s.names("weg/\(ours)"), ["shot.png"])
+        waitUntil { s.message?.contains("„shot.png“ ist nicht angekommen.") == true }
+    }
+
+    /// The target loses its write permission before the hand-off: nothing can go there, so the file is named and
+    /// our folder stays.
+    func testATargetWithoutWritePermissionKeepsOurFolderAndNamesTheFile() throws {
+        let s = try setup()
+        let gate = Gate()
+        defer { gate.open() }
+        XCTAssertTrue(s.window.receive([FakePromise([.file("shot.png")], gate: gate)], into: s.url("ziel")))
+        let target = s.url("ziel").path
+        s.center.hooks.beforeRun = { _ in chmod(target, 0o555) }
+        undo.append { chmod(target, 0o755) }
+        gate.open()
+        waitUntil { s.services.receptions.count == 0 && s.services.isSettled || !s.dialogs.open.isEmpty }
+        for question in s.dialogs.open where question.onWindow { question.press(.skip) }
+        waitUntil { s.services.receptions.count == 0 && s.services.isSettled }
+        let ours = try XCTUnwrap(s.ours)
+        XCTAssertEqual(s.names("ziel/\(ours.lastPathComponent)"), ["shot.png"])
+        XCTAssertFalse(s.names("ziel").contains("Empfangene Dateien"))
+        waitUntil { s.message?.contains("„shot.png“ ist nicht angekommen.") == true }
+    }
+
+    /// A failure question answered by the app while it quits gives up nothing: the file is kept.
+    func testAFailureAnsweredWhileQuittingKeepsTheFile() throws {
+        let s = try setup()
+        lockBeforeTheHandOff(s, "shot.png")
+        XCTAssertTrue(s.window.receive([FakePromise([.file("shot.png")])], into: s.url("ziel")))
+        waitUntil { s.dialogs.open.count == 1 }
+        XCTAssertEqual(s.manager.quitter.shouldTerminate(), .terminateLater)
+        waitUntil { s.question != nil }
+        try XCTUnwrap(s.question).press(.quit)
+        waitUntil { s.replies.answers == [true] }
+        XCTAssertEqual(s.names("ziel"), ["Empfangene Dateien", "x.txt"])
+        XCTAssertEqual(s.names("ziel/Empfangene Dateien"), ["shot.png"])
+    }
+
+    // MARK: - Given up by the user
+
+    func testTheUsersCrossLetsTheFilesGo() throws {
+        let s = try setup()
+        let hold = DispatchSemaphore(value: 0)
+        defer { hold.signal() }
+        s.center.hooks.beforeRun = { _ in hold.wait() }
+        XCTAssertTrue(s.window.receive([FakePromise([.file("shot.png")])], into: s.url("ziel")))
+        waitUntil { !s.center.jobs.isEmpty }
+        let id = try XCTUnwrap(s.center.jobs.first?.id)
+        s.manager.perform(.cancel, on: .job(id))
+        hold.signal()
+        done(s)
+        XCTAssertEqual(s.names("ziel"), ["x.txt"])
+    }
+
+    func testTheUsersSkipForATakenNameLetsThatFileGo() throws {
+        let s = try setup()
+        XCTAssertTrue(s.window.receive([FakePromise([.file("x.txt"), .file("shot.png")])], into: s.url("ziel")))
+        waitUntil { s.dialogs.open.count == 1 }
+        s.dialogs.open[0].press(.skip)
+        done(s)
+        XCTAssertEqual(s.names("ziel"), ["shot.png", "x.txt"])
+        XCTAssertEqual(try String(contentsOf: s.url("ziel/x.txt"), encoding: .utf8).count, 1, "the old one stays")
+    }
+
+    // MARK: - Every end
+
+    private enum Fate: String { case placed, kept, gone }
+
+    /// One file that has arrived, through every end: placed, in "Empfangene Dateien", or let go by the user.
+    func testEveryEndPlacesKeepsOrLetsGoByTheUser() throws {
+        typealias Case = (name: String, file: String, run: (Setup) throws -> Void, fate: Fate)
+        let question = { (choice: DialogChoice) in { (s: Setup) in
+            waitUntil { s.dialogs.open.count == 1 }
+            s.dialogs.open[0].press(choice)
+        } }
+        let cases: [Case] = [
+            ("placed", "shot.png", { _ in }, .placed),
+            ("taken, keep both", "x.txt", question(.keepBoth), .placed),
+            ("taken, skip by the user", "x.txt", question(.skip), .gone),
+            ("taken, cancel by the user", "x.txt", question(.cancel), .gone),
+            ("failure, skip by the user", "locked.png", question(.skip), .kept),
+            ("failure, cancel by the user", "locked.png", question(.cancel), .gone),
+            ("taken, answered while quitting", "x.txt", { s in
+                waitUntil { s.dialogs.open.count == 1 }
+                XCTAssertEqual(s.manager.quitter.shouldTerminate(), .terminateLater)
+                waitUntil { s.question != nil }
+                try XCTUnwrap(s.question).press(.quit)
+                waitUntil { s.replies.answers == [true] }
+            }, .placed),
+            ("failure, answered while quitting", "locked.png", { s in
+                waitUntil { s.dialogs.open.count == 1 }
+                XCTAssertEqual(s.manager.quitter.shouldTerminate(), .terminateLater)
+                waitUntil { s.question != nil }
+                try XCTUnwrap(s.question).press(.quit)
+                waitUntil { s.replies.answers == [true] }
+            }, .kept),
+        ]
+        for item in cases {
+            let s = try setup()
+            if item.file == "locked.png" { lockBeforeTheHandOff(s, item.file) }
+            XCTAssertTrue(s.window.receive([FakePromise([.file(item.file)])], into: s.url("ziel")), item.name)
+            try item.run(s)
+            done(s)
+            let fate: Fate
+            if s.names("ziel/Empfangene Dateien") == [item.file] {
+                fate = .kept
+            } else if item.file == "x.txt" ? s.names("ziel").contains("x 2.txt") : s.names("ziel").contains(item.file) {
+                fate = .placed
+            } else {
+                fate = .gone
+            }
+            XCTAssertEqual(fate, item.fate, item.name)
+            for step in undo.reversed() { step() }
+            undo = []
+        }
+    }
+
+    // MARK: - Paused
+
+    /// The probe of the review: a hand-off asks, the user pauses it, then "Abbrechen und beenden": it goes on.
+    func testAPausedHandOffGoesOnAtCancelAndQuit() throws {
+        let s = try setup()
+        XCTAssertTrue(s.window.receive([FakePromise([.file("x.txt")])], into: s.url("ziel")))
+        waitUntil { s.dialogs.open.count == 1 }
+        let id = try XCTUnwrap(s.center.jobs.first?.id)
+        s.center.pause(id)
+        XCTAssertEqual(s.manager.quitter.shouldTerminate(), .terminateLater)
+        waitUntil { s.question != nil }
+        var namesAtAnswer: [[String]] = []
+        s.manager.quitter.reply = { answer in
+            s.replies.answers.append(answer)
+            namesAtAnswer.append(s.names("ziel"))
+        }
+        try XCTUnwrap(s.question).press(.quit)
+        waitUntil { !s.replies.answers.isEmpty }
+        XCTAssertEqual(s.replies.answers, [true])
+        XCTAssertEqual(namesAtAnswer, [["x 2.txt", "x.txt"]])
+    }
+
+    /// A hand-off waiting on its lane behind a paused one goes on too.
+    func testAHandOffWaitingBehindAPausedOneGoesOnAtCancelAndQuit() throws {
+        let s = try setup()
+        let hold = DispatchSemaphore(value: 0)
+        defer { hold.signal() }
+        let firstID = Box()
+        s.center.hooks.beforeRun = { id in if firstID.take(id) { hold.wait() } }
+        XCTAssertTrue(s.window.receive([FakePromise([.file("a.jpg")])], into: s.url("ziel")))
+        waitUntil { s.center.jobs.count == 1 }
+        let first = try XCTUnwrap(s.center.jobs.first?.id)
+        s.center.pause(first)
+        hold.signal()
+        // The second hand-off goes to the same lane, behind the paused one.
+        XCTAssertTrue(s.window.receive([FakePromise([.file("shot.png")])], into: s.url("ziel")))
+        // Longer than usual: the second file goes through three queues before its hand-off is a job.
+        waitUntil(15) { s.center.jobs.count == 2 }
+        if s.center.jobs.count != 2 {
+            XCTFail("jobs \(s.center.jobs.map(\.id)), receptions \(s.services.receptions.waiting), \(s.names("ziel"))")
+        }
+        XCTAssertEqual(s.manager.quitter.shouldTerminate(), .terminateLater)
+        waitUntil { s.question != nil }
+        var namesAtAnswer: [[String]] = []
+        s.manager.quitter.reply = { answer in
+            s.replies.answers.append(answer)
+            namesAtAnswer.append(s.names("ziel"))
+        }
+        try XCTUnwrap(s.question).press(.quit)
+        waitUntil { !s.replies.answers.isEmpty }
+        XCTAssertEqual(s.replies.answers, [true])
+        XCTAssertEqual(namesAtAnswer, [["a.jpg", "shot.png", "x.txt"]])
+    }
+
+    /// The first job id the hook sees, once.
+    final class Box: @unchecked Sendable {
+        private let lock = NSLock()
+        private var seen = false
+        func take(_ id: Int) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if seen { return false }
+            seen = true
+            return true
+        }
+    }
+}

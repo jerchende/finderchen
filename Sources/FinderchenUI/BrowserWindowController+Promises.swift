@@ -250,31 +250,45 @@ extension BrowserWindowController {
         reception.early = []
         let named = reportedNames.union(lost).union(strays).union(usedNames)
         let receptions = services.receptions
-        let finish = { [self] in
+        // However the hand-off ended (placed, refused, an eject mark, a failure, a question answered while
+        // quitting): what has arrived and was not given up by the user stays, in a visible folder of the target.
+        let finish = { [self] (given: OperationDialogs.GivenUp, extra: String?) in
+            let target = folder.target
             reception.work.async {
+                let kept = folder.keep(used.map(\.lastPathComponent), letGo: { name in
+                    given.lets(folder.url.appendingPathComponent(name)) { taken in
+                        var info = stat()
+                        return lstat(target.path + "/" + taken, &info) == 0
+                    }
+                }, as: Strings.receivedFolder)
+                // Does nothing once kept, or once our folder could not be given a name (it stays then).
                 let left = folder.remove()
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         if let entry = reception.entry { receptions.ended(entry) }
                         reception.entry = nil
+                        var parts: [String] = []
+                        switch kept {
+                        case let .kept(place, names): parts.append(Strings.keptReceived(names, in: place.lastPathComponent))
+                        case let .failed(names) where !names.isEmpty: parts.append(Strings.notDelivered(names.map(FileNames.shown)))
+                        default: break
+                        }
                         // Written after the end without a word: named before it went.
                         let unseen = left.filter { !named.contains($0) && !reception.namedLate.contains($0) }
                             .map(FileNames.shown)
-                        if !unseen.isEmpty { self.showEnd(status: Strings.notDelivered(unseen.sorted())) }
+                        if !unseen.isEmpty { parts.append(Strings.notDelivered(unseen.sorted())) }
+                        // A message here replaces the one of the end, so that one's note comes along.
+                        if !parts.isEmpty { parts.insert(contentsOf: [extra].compactMap { $0 }, at: 0) }
+                        if !parts.isEmpty { self.showEnd(status: parts.joined(separator: " ")) }
                     }
                 }
             }
         }
-        guard !used.isEmpty, transfer(used, kind: .receive, into: folder.target, note: note, ended: finish) else {
-            // The hand-off was refused: what arrived goes with our folder, and is named.
-            let lostToo = used.map { FileNames.shown($0.lastPathComponent) }
-            let all = (shown + lostToo).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-            if !all.isEmpty || unnamed > 0 {
-                showEnd(status: Strings.notDelivered(all, unnamed: unnamed))
-            } else if let note {
-                showEnd(status: note)
-            }
-            finish()
+        guard !used.isEmpty, transfer(used, kind: .receive, into: folder.target, note: note, ended: { finish($0, note) })
+        else {
+            // The hand-off was refused: what arrived is kept like any other that did not get placed.
+            if let note { showEnd(status: note) }
+            finish(OperationDialogs.GivenUp(), note)
             return
         }
     }

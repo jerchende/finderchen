@@ -61,4 +61,34 @@ final class OperationCenterQuitTests: XCTestCase {
         XCTAssertEqual(f.files.storedNames("too"), [])
         _ = await other.value
     }
+
+    func testAKeptJobThatIsPausedGoesOn() async throws {
+        let f = try CenterFixture()
+        try f.files.write("s", "slow.txt")
+        try f.files.write("t", "slow2.txt")
+        try f.files.temp.folder("to")
+        try f.files.temp.folder("too")
+        let hold = Hold(expectation(description: "the first queued copy runs"))
+        f.center.hooks.beforeRun = { _ in hold.wait() }
+        let first = f.copy(["slow.txt"], to: "to")
+        await fulfillment(of: [hold.reached], timeout: 30)
+        f.center.hooks.beforeRun = nil
+        let firstID = try XCTUnwrap(f.center.jobs.first?.id)
+        f.center.pause(firstID)
+        // A second one waits in the queue behind the paused one.
+        let second = f.copy(["slow2.txt"], to: "too")
+        await reach(f, "both jobs") { f.center.jobs.count == 2 }
+        let secondID = try XCTUnwrap(f.center.jobs.last?.id)
+        f.center.pause(secondID)
+        hold.release()
+        let all = Task { @MainActor in await f.center.cancelAll(keeping: { _ in true }) }
+        _ = await within("cancel all keeping both") { await all.value }
+        // Bounded: without the fix the paused jobs never end.
+        let firstOutcome = await within("first ended") { await first.value }
+        XCTAssertNil(try XCTUnwrap(firstOutcome).failure)
+        let secondOutcome = await within("second ended") { await second.value }
+        XCTAssertNil(try XCTUnwrap(secondOutcome).failure)
+        XCTAssertEqual(f.files.storedNames("to"), ["slow.txt"])
+        XCTAssertEqual(f.files.storedNames("too"), ["slow2.txt"])
+    }
 }

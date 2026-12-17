@@ -332,11 +332,14 @@ public final class OperationCenter {
     }
 
     /// Cancels every job but those `keeping` keeps, and returns once none runs any more (the kept ones too), so no
-    /// partial name of this process is left. Undos in line end first, untouched, from the last one: ending one never
-    /// lets another start.
+    /// partial name of this process is left. A kept job that is paused goes on: nobody would resume it otherwise.
+    /// Undos in line end first, untouched, from the last one: ending one never lets another start.
     public func cancelAll(keeping keep: (Job) -> Bool = { _ in false }) async {
         for record in undoLine.reversed() where !keep(record.job) { cancel(record.id) }
-        for id in order where !(records[id].map { keep($0.job) } ?? false) { cancel(id) }
+        for id in order {
+            guard let record = records[id] else { continue }
+            if keep(record.job) { resume(id) } else { cancel(id) }
+        }
         guard !records.isEmpty else { return }
         await withCheckedContinuation { idleWaiters.append($0) }
     }

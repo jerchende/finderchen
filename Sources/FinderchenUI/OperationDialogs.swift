@@ -370,6 +370,8 @@ final class DialogQueue {
         let window: @MainActor () -> NSWindow?
         weak var owner: OperationDialogs?
         let deliver: (DialogAnswer) -> Void
+        /// Told when the user, and not the app, gave the answer.
+        var byUser: ((DialogAnswer) -> Void)?
         var handle: DialogHandle?
         /// Where it is shown; `nil` while waiting or as a free panel.
         weak var target: NSWindow?
@@ -424,7 +426,7 @@ final class DialogQueue {
     /// owner's job is cancelled or the app quits.
     func show(
         _ content: DialogContent, window: @escaping @MainActor () -> NSWindow?, owner: OperationDialogs? = nil,
-        deliver: @escaping (DialogAnswer) -> Void
+        byUser: ((DialogAnswer) -> Void)? = nil, deliver: @escaping (DialogAnswer) -> Void
     ) {
         if owner?.isCancelled == true {
             deliver(.cancel)
@@ -434,7 +436,9 @@ final class DialogQueue {
             deliver(Self.answerWhileQuitting(content, owner: owner))
             return
         }
-        requests.append(Request(content: content, window: window, owner: owner, deliver: deliver))
+        let request = Request(content: content, window: window, owner: owner, deliver: deliver)
+        request.byUser = byUser
+        requests.append(request)
         pump()
     }
 
@@ -444,6 +448,9 @@ final class DialogQueue {
         guard let owner = bound[id]?.dialogs else { return }
         requests.first { $0.owner === owner && $0.isShown }?.handle?.bringToFront()
     }
+
+    /// The user cancelled job `id` (its ✕): what it leaves behind is given up.
+    func userCancelled(job id: Int) { bound[id]?.dialogs?.userGaveUpAll() }
 
     /// What the window that started job `id` asked for; nil for jobs no window's dialogs belong to.
     func kind(of id: Int) -> JobKind? { bound[id]?.dialogs?.kind }
@@ -492,6 +499,7 @@ final class DialogQueue {
         // A click on a dialog that was closed or answered meanwhile is no answer.
         guard request.isShown, request.presentation == presentation, requests.contains(where: { $0 === request })
         else { return }
+        request.byUser?(answer)
         end([request], with: answer)
     }
 
@@ -611,6 +619,52 @@ final class OperationDialogs: TransferDecider, @unchecked Sendable {
     private let queue: DialogQueue
     private let lock = NSLock()
     private var cancelled = false
+    private var given = GivenUp()
+
+    /// What the user, and only the user, gave up of the job's items: by ✕ or "Abbrechen" all of them, by
+    /// "Überspringen" in the question about a taken name that item (with "for all" every later one whose name is
+    /// taken). Answers the app gives (while quitting, for a cancelled job) give up nothing.
+    struct GivenUp: Equatable, Sendable {
+        var all = false
+        /// Paths of the items skipped.
+        var paths: Set<String> = []
+        var takenNames = false
+
+        /// Whether the item at `url` may go; `isTaken` tells whether its name is taken in the target (off the main
+        /// thread).
+        func lets(_ url: URL, isTaken: (String) -> Bool) -> Bool {
+            all || paths.contains(url.path) || (takenNames && isTaken(url.lastPathComponent))
+        }
+    }
+
+    var givenUp: GivenUp {
+        lock.lock()
+        defer { lock.unlock() }
+        return given
+    }
+
+    @MainActor
+    func userGaveUpAll() {
+        lock.lock()
+        given.all = true
+        lock.unlock()
+    }
+
+    @MainActor
+    private func userAnswered(_ answer: DialogAnswer, about source: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        switch answer.choice {
+        case .cancel:
+            given.all = true
+        case .skip:
+            guard let source else { return }
+            given.paths.insert(source)
+            if answer.forAll { given.takenNames = true }
+        default:
+            break
+        }
+    }
 
     /// `window` is the window the job was started from, `nil` once it is closed.
     @MainActor
@@ -636,7 +690,7 @@ final class OperationDialogs: TransferDecider, @unchecked Sendable {
     }
 
     func resolve(_ conflict: Conflict) -> (choice: ConflictChoice, forAll: Bool)? {
-        let answer = ask { .conflict(conflict) }
+        let answer = ask(about: conflict.source.url.path) { .conflict(conflict) }
         switch answer.choice {
         case .keepBoth: return (.keepBoth, answer.forAll)
         case .replace: return (.replace, answer.forAll)
@@ -660,12 +714,15 @@ final class OperationDialogs: TransferDecider, @unchecked Sendable {
     }
 
     /// On the job's thread: blocks until the one answer.
-    private func ask(_ content: @escaping @MainActor () -> DialogContent) -> DialogAnswer {
+    private func ask(about source: String? = nil, _ content: @escaping @MainActor () -> DialogContent) -> DialogAnswer {
         if isCancelled { return .cancel }
         let slot = AnswerSlot()
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
-                self.queue.show(content(), window: self.window, owner: self) { slot.answer($0) }
+                self.queue.show(
+                    content(), window: self.window, owner: self,
+                    byUser: { self.userAnswered($0, about: source) }
+                ) { slot.answer($0) }
             }
         }
         return slot.wait()

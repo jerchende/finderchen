@@ -425,6 +425,16 @@ extension Strings {
         return parts.joined(separator: " ")
     }
 
+    /// The visible folder in the target that keeps files that have arrived but could not be placed.
+    static let receivedFolder = "Empfangene Dateien"
+
+    /// Files that have arrived and lie in `folder` (a "Empfangene Dateien") in the target.
+    static func keptReceived(_ names: [String], in folder: String) -> String {
+        names.count == 1
+            ? "\(given(FileNames.shown(names[0]))) liegt in \(given(folder))."
+            : "\(names.count) Dateien liegen in \(given(folder))."
+    }
+
     /// A name another app gave, quoted as it is.
     private static func given(_ name: String) -> String { "\u{201E}\(name)\u{201C}" }
     static let cancelledSoFar = "Abgebrochen. Bis dahin:"
