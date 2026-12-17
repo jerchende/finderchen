@@ -39,6 +39,14 @@ final class PathBarTests: XCTestCase {
         XCTAssertEqual(clicked, [urls[2]])
     }
 
+    func testALongPathLeavesRoomToClick() {
+        let names = ["Benutzer", "ich", "Projekte", "Quartalsabschluss", "Belege", "Eingang"]
+        for width in stride(from: CGFloat(260), through: 900, by: 20) {
+            let (bar, _) = bar(width: width, names: names)
+            XCTAssertGreaterThanOrEqual(bar.pathAreaForTests.freeArea.width, PathBar.minimumFreeWidth, "at \(width)")
+        }
+    }
+
     func testCollapsedMenuListsHiddenSegments() {
         let names = ["Benutzer", "ich", "Projekte", "Quartalsabschluss", "Belege", "Eingang"]
         let (narrow, urls) = bar(width: 300, names: names)
@@ -181,10 +189,64 @@ final class PathBarTests: XCTestCase {
         XCTAssertEqual(TitleBarGesture.doubleClick(for: nil, legacyMinimize: true), .minimize)
     }
 
-    private func press(_ clickCount: Int, in window: NSWindow) -> NSEvent {
+    private func mouse(_ type: NSEvent.EventType, at point: NSPoint, clicks: Int = 1, in window: NSWindow) -> NSEvent {
         NSEvent.mouseEvent(
-            with: .leftMouseDown, location: NSPoint(x: 5, y: 5), modifierFlags: [], timestamp: 0,
-            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clickCount, pressure: 1)!
+            with: type, location: point, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
+    }
+
+    /// Places in the path in window coordinates: the middle of every visible segment, of every gap
+    /// between two of them, and of the free area.
+    private func places(in bar: PathBar) -> (segments: [NSPoint], gaps: [NSPoint], free: NSPoint) {
+        bar.window?.contentView?.layoutSubtreeIfNeeded()
+        let area = bar.pathAreaForTests
+        func point(_ x: CGFloat) -> NSPoint { area.convert(NSPoint(x: x, y: area.bounds.midY), to: nil) }
+        let frames = area.subviews.filter { !$0.isHidden }.map(\.frame).sorted { $0.minX < $1.minX }
+        return (frames.map { point($0.midX) }, area.separatorXs.map(point), point(area.freeArea.midX))
+    }
+
+    func testOnlyTheFreeAreaLightsUpAndExplainsItself() throws {
+        let scratch = try Scratch()
+        let deep = try scratch.folder("one/two")
+        let window = BrowserWindowController(folder: deep, select: [], services: try testServices(scratch))
+        window.waitForRows(of: deep)
+        waitUntil { window.pathBar.visibleTitles.last == "two" }
+        let host = try XCTUnwrap(window.window)
+        host.setContentSize(NSSize(width: 1400, height: 500))
+        let area = window.pathBar.pathAreaForTests
+        let places = places(in: window.pathBar)
+        XCTAssertGreaterThan(places.segments.count, 2)
+        XCTAssertEqual(places.gaps.count, places.segments.count - 1)
+
+        XCTAssertFalse(area.isHighlighted)
+        area.mouseEntered(with: mouse(.mouseMoved, at: places.segments[0], in: host))
+        XCTAssertFalse(area.isHighlighted)
+        for point in places.segments + places.gaps {
+            area.mouseMoved(with: mouse(.mouseMoved, at: places.free, in: host))
+            XCTAssertTrue(area.isHighlighted)
+            area.mouseMoved(with: mouse(.mouseMoved, at: point, in: host))
+            XCTAssertFalse(area.isHighlighted, "at \(point)")
+        }
+        XCTAssertNil(area.toolTip, "a tooltip of the whole strip would also show over the segments")
+
+        // Not left over when the path comes back after editing.
+        area.mouseMoved(with: mouse(.mouseMoved, at: places.free, in: host))
+        window.pathBar.beginEditing(text: "/")
+        window.pathBar.cancelEditing()
+        XCTAssertFalse(area.isHighlighted)
+    }
+
+    func testClickBetweenTheSegmentsDoesNotEdit() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        let window = BrowserWindowController(folder: a, select: [], services: try testServices(scratch))
+        window.waitForRows(of: a)
+        let host = try XCTUnwrap(window.window)
+        let gap = try XCTUnwrap(places(in: window.pathBar).gaps.first)
+        NSApp.postEvent(mouse(.leftMouseUp, at: gap, in: host), atStart: false)
+        window.pathBar.pathAreaForTests.mouseDown(with: mouse(.leftMouseDown, at: gap, in: host))
+        RunLoop.current.run(until: Date().addingTimeInterval(NSEvent.doubleClickInterval + 0.1))
+        XCTAssertFalse(window.pathBar.isEditing)
     }
 
     func testDoubleClickOnFreeAreaIsATitleBarClickNotAnEdit() throws {
@@ -195,7 +257,8 @@ final class PathBarTests: XCTestCase {
         let host = try XCTUnwrap(window.window)
         var doubleClicks = 0
         window.pathBar.pathAreaGesture.onDoubleClick = { _ in doubleClicks += 1 }
-        window.pathBar.pathAreaMouseDown(press(2, in: host))
+        let free = places(in: window.pathBar).free
+        window.pathBar.pathAreaForTests.mouseDown(with: mouse(.leftMouseDown, at: free, clicks: 2, in: host))
         XCTAssertEqual(doubleClicks, 1)
         RunLoop.current.run(until: Date().addingTimeInterval(NSEvent.doubleClickInterval + 0.1))
         XCTAssertFalse(window.pathBar.isEditing)
@@ -207,11 +270,9 @@ final class PathBarTests: XCTestCase {
         let window = BrowserWindowController(folder: a, select: [], services: try testServices(scratch))
         window.waitForRows(of: a)
         let host = try XCTUnwrap(window.window)
-        let up = NSEvent.mouseEvent(
-            with: .leftMouseUp, location: NSPoint(x: 5, y: 5), modifierFlags: [], timestamp: 0,
-            windowNumber: host.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
-        NSApp.postEvent(up, atStart: false)
-        window.pathBar.pathAreaMouseDown(press(1, in: host))
+        let free = places(in: window.pathBar).free
+        NSApp.postEvent(mouse(.leftMouseUp, at: free, in: host), atStart: false)
+        window.pathBar.pathAreaForTests.mouseDown(with: mouse(.leftMouseDown, at: free, in: host))
         XCTAssertFalse(window.pathBar.isEditing, "not before the double click interval has passed")
         waitUntil { window.pathBar.isEditing }
     }

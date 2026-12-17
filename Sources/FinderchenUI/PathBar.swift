@@ -126,7 +126,7 @@ enum PathSegments {
 }
 
 /// Back and forward buttons plus the path, in the title bar area. A click on a segment opens it;
-/// a click on the free area (or ⌘L) turns the path into a text field.
+/// a click on the free area behind it (or ⌘L) turns the path into a text field.
 final class PathBar: NSView, NSTextFieldDelegate {
     static let height: CGFloat = 40
     private static let font = NSFont.systemFont(ofSize: 13)
@@ -134,6 +134,8 @@ final class PathBar: NSView, NSTextFieldDelegate {
     private static let segmentPadding: CGFloat = 14
     private static let separatorWidth: CGFloat = 12
     private static let ellipsisWidth: CGFloat = 28
+    /// Kept free behind a path that fills the bar, so that there is always something to click.
+    static let minimumFreeWidth: CGFloat = 28
     private static let buttonSize = NSSize(width: 28, height: 26)
 
     /// A segment was clicked (the last one never reports).
@@ -163,7 +165,8 @@ final class PathBar: NSView, NSTextFieldDelegate {
     private let errorLabel = NSTextField(labelWithString: "")
     private let pathArea = PathArea()
     var pathAreaGesture: TitleBarGesture { pathArea.titleBar }
-    func pathAreaMouseDown(_ event: NSEvent) { pathArea.mouseDown(with: event) }
+    /// The strip with the segments, for tests.
+    var pathAreaForTests: PathArea { pathArea }
     private var segments: [(url: URL, name: String)] = []
     private var buttons: [SegmentButton] = []
     private let ellipsisButton = SegmentButton()
@@ -192,7 +195,6 @@ final class PathBar: NSView, NSTextFieldDelegate {
         backButton.action = #selector(backPressed)
         forwardButton.action = #selector(forwardPressed)
 
-        pathArea.toolTip = Strings.editPathHelp
         pathArea.onClickInFreeArea = { [unowned self] in beginEditing(text: currentPath) }
         addSubview(pathArea)
 
@@ -421,7 +423,7 @@ final class PathBar: NSView, NSTextFieldDelegate {
             return ceil(NSAttributedString(string: button.title, attributes: [.font: font]).size().width) + Self.segmentPadding
         }
         let plan = PathSegments.plan(
-            widths: widths, available: width - 8, separator: Self.separatorWidth, ellipsis: Self.ellipsisWidth)
+            widths: widths, available: width - 4 - Self.minimumFreeWidth, separator: Self.separatorWidth, ellipsis: Self.ellipsisWidth)
         collapsed = plan.hidden
         var x: CGFloat = 4
         separatorXs = []
@@ -449,6 +451,8 @@ final class PathBar: NSView, NSTextFieldDelegate {
         }
         ellipsisButton.isHidden = collapsed.isEmpty
         pathArea.separatorXs = separatorXs
+        let end = buttons.last?.frame.maxX ?? 0
+        pathArea.freeArea = NSRect(x: end, y: 0, width: max(width - end, 0), height: height)
         pathArea.needsDisplay = true
     }
 
@@ -535,37 +539,76 @@ final class TitleBarGesture {
     }
 }
 
-/// The strip the segments sit in: draws the separators and a hover hint, and takes clicks on the
-/// free space between and after the segments.
-private final class PathArea: NSView {
+/// The strip the segments sit in: draws the separators, and turns into a text field by a click on
+/// the free space after the last segment. Only there it lights up and explains itself; over the
+/// segments and the gaps between them it stays as it is.
+final class PathArea: NSView {
     var onClickInFreeArea: (() -> Void)?
     var separatorXs: [CGFloat] = []
-    private var hovering = false { didSet { if hovering != oldValue { needsDisplay = true } } }
+    /// From the end of the last segment to the right edge.
+    var freeArea: NSRect = .zero {
+        didSet {
+            guard freeArea != oldValue else { return }
+            removeAllToolTips()
+            if !freeArea.isEmpty { addToolTip(freeArea, owner: Self.help, userData: nil) }
+            // The segments may have changed under a resting pointer.
+            hoverAtPointer()
+        }
+    }
+    private(set) var isHighlighted = false { didSet { if isHighlighted != oldValue { needsDisplay = true } } }
     private var tracking: NSTrackingArea?
+    /// Tooltips do not retain their owner.
+    private static let help = Strings.editPathHelp as NSString
 
     override var mouseDownCanMoveWindow: Bool { false }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        let area = NSTrackingArea(
+            rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self)
         addTrackingArea(area)
         tracking = area
     }
 
-    override func mouseEntered(with event: NSEvent) { hovering = true }
-    override func mouseExited(with event: NSEvent) { hovering = false }
+    private func isFree(_ locationInWindow: NSPoint) -> Bool {
+        freeArea.contains(convert(locationInWindow, from: nil))
+    }
+
+    private func hoverAtPointer() {
+        guard let window, window.isKeyWindow, !isHiddenOrHasHiddenAncestor else {
+            isHighlighted = false
+            return
+        }
+        isHighlighted = isFree(window.mouseLocationOutsideOfEventStream)
+    }
+
+    override func mouseEntered(with event: NSEvent) { isHighlighted = isFree(event.locationInWindow) }
+    override func mouseMoved(with event: NSEvent) { isHighlighted = isFree(event.locationInWindow) }
+    override func mouseExited(with event: NSEvent) { isHighlighted = false }
+
+    /// While the text field is shown the pointer may go anywhere unnoticed.
+    override func viewDidHide() {
+        super.viewDidHide()
+        isHighlighted = false
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        hoverAtPointer()
+    }
 
     let titleBar = TitleBarGesture()
 
     override func mouseDown(with event: NSEvent) {
         guard let window else { return }
-        titleBar.mouseDown(event, in: window) { [weak self] in self?.onClickInFreeArea?() }
+        let edit: (() -> Void)? = isFree(event.locationInWindow) ? { [weak self] in self?.onClickInFreeArea?() } : nil
+        titleBar.mouseDown(event, in: window, singleClick: edit)
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if hovering {
-            NSColor.quaternaryLabelColor.withAlphaComponent(0.5).setFill()
+        if isHighlighted {
+            NSColor.quaternaryLabelColor.setFill()
             NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
         }
         let attributes: [NSAttributedString.Key: Any] = [
