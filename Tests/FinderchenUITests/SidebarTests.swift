@@ -281,6 +281,16 @@ final class SidebarTests: XCTestCase {
         XCTAssertEqual(f.services.favorites.value.folders.map(\.lastPathComponent), ["Gamma", "Beta", "Alpha"])
     }
 
+    func testFolderDraggedFromTheListCanBeLinkedIntoTheFavoritesButNeverCopiedOrMoved() throws {
+        let f = try fixture(["Alpha", "Beta"])
+        let urls = SidebarController.DropPayload.urls([f.scratch.url])
+        XCTAssertEqual(FileListController.localDragMask, NSDragOperation.link)
+        XCTAssertEqual(FileListController.externalDragMask, .copy, "other apps still get a copy")
+        let operation = f.controller.dropOperation(
+            for: urls, row: 2, operation: .above, sourceMask: FileListController.localDragMask)
+        XCTAssertEqual(operation, .link)
+    }
+
     func testDropOperationsNeverMoveOrCopyAndRefuseDevicesAndRows() throws {
         let f = try fixture(["Alpha", "Beta"], volumes: { [try self.device($0, "Extern", ejectable: true)] })
         let urls = SidebarController.DropPayload.urls([f.scratch.url])

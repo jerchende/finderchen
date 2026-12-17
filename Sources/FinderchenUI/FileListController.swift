@@ -5,6 +5,12 @@ import FinderchenKit
 /// It shows what `model` holds; the selection lives in `model.selection`, and typing changes
 /// `model.filter`. Navigation is left to the owner through the callbacks.
 final class FileListController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+    /// Other apps get a copy, as always.
+    static let externalDragMask: NSDragOperation = .copy
+    /// Inside finderchen the only use is dropping a folder into the favorites, which links it
+    /// and never moves or copies anything.
+    static let localDragMask: NSDragOperation = .link
+
     let table = FileTableView()
     let statusBar = StatusBar()
 
@@ -140,8 +146,8 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         table.delegate = self
         table.target = self
         table.doubleAction = #selector(doubleClicked(_:))
-        table.setDraggingSourceOperationMask(.copy, forLocal: false)
-        table.setDraggingSourceOperationMask([], forLocal: true)
+        table.setDraggingSourceOperationMask(Self.externalDragMask, forLocal: false)
+        table.setDraggingSourceOperationMask(Self.localDragMask, forLocal: true)
         table.setAccessibilityLabel(Strings.accessibilityList)
         table.onText = { [unowned self] in typed($0) }
         table.onKey = { [unowned self] key, _ in handle(key) }
