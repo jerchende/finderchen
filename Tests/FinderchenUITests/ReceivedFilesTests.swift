@@ -367,19 +367,26 @@ final class ReceivedFilesTests: XCTestCase {
     /// A hand-off waiting on its lane behind a paused one goes on too.
     func testAHandOffWaitingBehindAPausedOneGoesOnAtCancelAndQuit() throws {
         let s = try setup()
+        let entered = Box()
         let hold = DispatchSemaphore(value: 0)
         defer { hold.signal() }
         let firstID = Box()
-        s.center.hooks.beforeRun = { id in if firstID.take(id) { hold.wait() } }
+        s.center.hooks.beforeRun = { id in
+            if firstID.take(id) {
+                _ = entered.take(id)
+                hold.wait()
+            }
+        }
         XCTAssertTrue(s.window.receive([FakePromise([.file("a.jpg")])], into: s.url("ziel")))
-        waitUntil { s.center.jobs.count == 1 }
+        // Paused only once it holds its lane: paused while it still prepares, it would wait there, and the hook
+        // would hold the second hand-off instead.
+        waitUntil { entered.isTaken }
         let first = try XCTUnwrap(s.center.jobs.first?.id)
         s.center.pause(first)
         hold.signal()
         // The second hand-off goes to the same lane, behind the paused one.
         XCTAssertTrue(s.window.receive([FakePromise([.file("shot.png")])], into: s.url("ziel")))
-        // Longer than usual: the second file goes through three queues before its hand-off is a job.
-        waitUntil(15) { s.center.jobs.count == 2 }
+        waitUntil { s.center.jobs.count == 2 }
         if s.center.jobs.count != 2 {
             XCTFail("jobs \(s.center.jobs.map(\.id)), receptions \(s.services.receptions.waiting), \(s.names("ziel"))")
         }
@@ -400,6 +407,11 @@ final class ReceivedFilesTests: XCTestCase {
     final class Box: @unchecked Sendable {
         private let lock = NSLock()
         private var seen = false
+        var isTaken: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return seen
+        }
         func take(_ id: Int) -> Bool {
             lock.lock()
             defer { lock.unlock() }
