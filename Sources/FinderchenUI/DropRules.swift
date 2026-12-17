@@ -53,8 +53,8 @@ final class DropCoordinator {
         let token: Int
         /// The file URLs as the pasteboard holds them; references are not resolved yet.
         let addresses: [String]
-        /// Some item offers a promised file.
-        let hasPromises: Bool
+        /// How many items offer a promised file; an item that offers an address too counts here.
+        let promises: Int
         /// The answers by target path; `.some(nil)` when the items could not be resolved in time.
         var facts: [String: Facts?] = [:]
         var asked: Set<String> = []
@@ -62,11 +62,11 @@ final class DropCoordinator {
         var offer: (target: String, operation: NSDragOperation)?
         var cancels: [() -> Void] = []
 
-        init(sequence: Int, token: Int, addresses: [String], hasPromises: Bool) {
+        init(sequence: Int, token: Int, addresses: [String], promises: Int) {
             self.sequence = sequence
             self.token = token
             self.addresses = addresses
-            self.hasPromises = hasPromises
+            self.promises = promises
         }
     }
 
@@ -74,6 +74,15 @@ final class DropCoordinator {
     private let sidebar: SidebarSource
     private var drag: Drag?
     private var nextToken = 0
+
+    /// The promises of a drop, read from its pasteboard at the drop; tests give fakes.
+    var promisedFiles: (NSDraggingInfo) -> [PromisedFile] = { info in
+        info.draggingPasteboard.readObjects(forClasses: [NSFilePromiseReceiver.self]) as? [NSFilePromiseReceiver] ?? []
+    }
+
+    /// The pasteboard types a target registers: file URLs and the types of promised files.
+    static let draggedTypes: [NSPasteboard.PasteboardType] =
+        [.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
 
     init(services: Services, sidebar: SidebarSource) {
         self.services = services
@@ -112,30 +121,34 @@ final class DropCoordinator {
         for cancel in drag?.cancels ?? [] { cancel() }
         let promiseTypes = Set(NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) })
         var addresses: [String] = []
-        var hasPromises = false
+        var promises = 0
         for item in info.draggingPasteboard.pasteboardItems ?? [] {
             // A promise wins over an address the same item offers.
             if !promiseTypes.isDisjoint(with: item.types) {
-                hasPromises = true
+                promises += 1
             } else if let text = item.string(forType: .fileURL) {
                 addresses.append(text)
             }
         }
         nextToken += 1
-        let fresh = Drag(sequence: sequence, token: nextToken, addresses: addresses, hasPromises: hasPromises)
+        let fresh = Drag(sequence: sequence, token: nextToken, addresses: addresses, promises: promises)
         drag = fresh
         return fresh
     }
 
     private func decide(_ drag: Drag, mask: NSDragOperation, target: URL) -> NSDragOperation {
-        // Promised files are not taken yet.
-        guard !drag.hasPromises, !drag.addresses.isEmpty, !isEjecting(target) else { return [] }
+        // Promises and plain files mixed in one drag: nothing.
+        guard drag.promises == 0 || drag.addresses.isEmpty, drag.promises > 0 || !drag.addresses.isEmpty,
+            !isEjecting(target)
+        else { return [] }
         let key = Self.key(target)
         guard let known = drag.facts[key] else {
             ask(drag, target: target)
             return []
         }
         guard let facts = known else { return [] }
+        // Promised files are always copied, into a folder the background found moments ago.
+        if drag.promises > 0 { return mask.isDisjoint(with: [.copy, .move, .generic]) ? [] : .copy }
         // Into one of the dragged items or below it, or from a volume that is going away: nothing.
         guard !facts.sources.contains(where: { $0.contains(target) || isEjecting($0) }) else { return [] }
         let sameFolder = facts.sources.allSatisfy { $0.deletingLastPathComponent().isSamePlace(as: target) }
@@ -150,9 +163,15 @@ final class DropCoordinator {
         guard drag.asked.insert(key).inserted else { return }
         let addresses = drag.addresses
         let sameVolume = services.sameVolume
+        let isFolder = services.folderExists
+        let promised = drag.promises > 0
         let cancel = services.dragChecks.request(
             "drag:\(drag.token):\(key)", timeout: services.checkTimeout,
-            work: { Self.facts(of: addresses, target: target, sameVolume: sameVolume) }
+            work: {
+                // For promises only the target is looked at: it is there and a folder.
+                if promised { return isFolder(target) ? Facts(sources: [], sameVolume: true) : nil }
+                return Self.facts(of: addresses, target: target, sameVolume: sameVolume)
+            }
         ) { [weak drag] outcome in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
@@ -202,6 +221,10 @@ final class DropCoordinator {
             !facts.sources.contains(where: isEjecting)
         else { return false }
         drag.offer = nil
+        if drag.promises > 0 {
+            guard window.canChangeFiles(in: target) else { return false }
+            return window.receive(promisedFiles(info), into: target)
+        }
         let move = offer.operation == .move
         // What lies in the target already does not move, as with ⌥⌘V.
         let sources = move ? facts.sources.filter { !$0.deletingLastPathComponent().isSamePlace(as: target) } : facts.sources

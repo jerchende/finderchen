@@ -45,6 +45,8 @@ struct Services {
     var networkChecks = Lookups<Bool>()
     /// Resolves and checks dropped items: the folder to use, or nil.
     var dropChecks = Lookups<URL?>()
+    /// Promised files on their way, by target folder; one for all windows.
+    var receptions = OpenReceptions()
     /// Resolves the items of a drag and compares their volume with a target's, once per drag and target.
     var dragChecks = Lookups<DropCoordinator.Facts?>()
     /// Whether an item (first) lies on the volume of a folder (second); only called off the main thread.

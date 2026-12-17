@@ -163,7 +163,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         table.doubleAction = #selector(doubleClicked(_:))
         table.setDraggingSourceOperationMask(Self.externalDragMask, forLocal: false)
         table.setDraggingSourceOperationMask(Self.localDragMask, forLocal: true)
-        table.registerForDraggedTypes([.fileURL])
+        table.registerForDraggedTypes(DropCoordinator.draggedTypes)
         table.setAccessibilityLabel(Strings.accessibilityList)
         table.onText = { [unowned self] in typed($0) }
         table.onKey = { [unowned self] key, _ in handle(key) }

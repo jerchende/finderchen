@@ -611,7 +611,7 @@ final class PathArea: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        registerForDraggedTypes([.fileURL])
+        registerForDraggedTypes(DropCoordinator.draggedTypes)
     }
 
     @available(*, unavailable)

@@ -308,7 +308,7 @@ extension BrowserWindowController {
         }
     }
 
-    private static func failed(_ failure: FileFailure) -> OperationOutcome {
+    static func failed(_ failure: FileFailure) -> OperationOutcome {
         var outcome = OperationOutcome()
         outcome.failure = failure
         return outcome
@@ -404,8 +404,9 @@ extension BrowserWindowController {
 
     /// Starts a job whose questions show on this window, and says how it ended. `nil` from `start` means there
     /// was nothing to do. `ended` gets the outcome after the message, also when the window is closed.
+    /// `note` is added to the message of the end.
     func run(
-        _ kind: JobKind, requested: [URL], in folder: URL,
+        _ kind: JobKind, requested: [URL], in folder: URL, note: String? = nil,
         start: @escaping @MainActor (OperationCenter, OperationDialogs) async -> OperationOutcome?,
         ended: @escaping @MainActor (OperationOutcome) -> Void = { _ in }
     ) {
@@ -421,7 +422,8 @@ extension BrowserWindowController {
                 self?.beep()
                 return
             }
-            let end = JobEnd(kind, requested: requested, outcome: outcome)
+            var end = JobEnd(kind, requested: requested, outcome: outcome)
+            if let note { end.status = [end.status, note].compactMap { $0 }.joined(separator: " ") }
             guard let self else {
                 if let status = end.status { elsewhere?(status) }
                 if let sheet = end.sheet { queue.show(sheet, window: { nil }) { _ in } }

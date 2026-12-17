@@ -79,6 +79,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     var trashing: [String: Int] = [:]
     /// The drops on the list, the path bar and the sidebar of this window.
     lazy var drops = DropCoordinator(services: services, sidebar: sidebarSource)
+    /// Promised files on their way into a folder through this window (`receivingFiles`).
+    var receivingCount = 0
 
     /// A navigation that has not finished: from the request until the rows are shown and the
     /// selection and scroll position are applied.

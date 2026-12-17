@@ -21,6 +21,12 @@ final class StatusBar: NSView {
     var announce: ((String) -> Void)?
     /// A short message that replaces the counts, or nil.
     private(set) var messageText: String?
+    /// Something that goes on (files being received): shown instead of the counts while no message is.
+    var activityText: String? {
+        didSet { if activityText != oldValue { applyMessageVisibility() } }
+    }
+    /// What the bar shows instead of the counts now.
+    var shownText: String? { messageText ?? activityText }
 
     private var messageTimer: Timer?
     private var shownFilter = ""
@@ -104,7 +110,12 @@ final class StatusBar: NSView {
     }
 
     private func applyMessageVisibility() {
-        let showing = messageText != nil
+        let showing = shownText != nil
+        if messageText == nil, let activityText {
+            messageLabel.stringValue = activityText
+            messageLabel.toolTip = activityText
+            messageLabel.setAccessibilityLabel(activityText)
+        }
         messageLabel.isHidden = !showing
         countLabel.isHidden = showing
         freeLabel.isHidden = showing || freeBytes == nil

@@ -301,6 +301,19 @@ extension Strings {
     static func copied(_ urls: [URL]) -> String { done(urls, "kopiert") }
     static func moved(_ urls: [URL]) -> String { done(urls, "verschoben") }
     static func received(_ urls: [URL]) -> String { done(urls, "abgelegt") }
+
+    /// In the status bar while promised files of another app arrive.
+    static func receiving(_ count: Int) -> String { count == 1 ? "Empfange 1 Datei …" : "Empfange \(count) Dateien …" }
+
+    /// Promised files that did not arrive; `names` as the other app gave them, empty ones are counted.
+    static func notDelivered(_ names: [String]) -> String {
+        let named = names.filter { !$0.isEmpty }.map { URL(fileURLWithPath: "/").appendingPathComponent($0) }
+        if named.count < names.count || named.isEmpty {
+            return names.count == 1 ? "1 Datei ist nicht angekommen." : "\(names.count) Dateien sind nicht angekommen."
+        }
+        return named.count == 1
+            ? "\(quoted(named[0].lastPathComponent)) ist nicht angekommen." : "Nicht angekommen: \(someNames(named))."
+    }
     static let cancelledSoFar = "Abgebrochen. Bis dahin:"
 
     /// What a job left in place because the user skipped it (after a question or a conflict).

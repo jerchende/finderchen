@@ -105,7 +105,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         table.backgroundColor = .clear
         table.dataSource = self
         table.delegate = self
-        table.registerForDraggedTypes([.fileURL, Self.favoriteType])
+        table.registerForDraggedTypes(DropCoordinator.draggedTypes + [Self.favoriteType])
         // Reordering stays inside the app; nothing a user drags out of here can move a folder.
         table.setDraggingSourceOperationMask(.generic, forLocal: true)
         table.setDraggingSourceOperationMask([], forLocal: false)
@@ -444,6 +444,13 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         }
     }
 
+    /// Files or promised files, and no favourite of this list: what a favourite or a device takes. Types only.
+    private func isFileDrop(_ info: NSDraggingInfo) -> Bool {
+        let board = info.draggingPasteboard
+        guard board.string(forType: Self.favoriteType) == nil else { return false }
+        return !Set(board.types ?? []).isDisjoint(with: DropCoordinator.draggedTypes)
+    }
+
     /// The folder a drop onto `row` goes into: a favourite that exists or a device that is still there.
     private func dropFolder(row: Int) -> URL? {
         guard let entry = entry(at: row), isUsable(entry) else { return nil }
@@ -456,7 +463,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         _ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation operation: NSTableView.DropOperation
     ) -> NSDragOperation {
         let payload = hoverPayload(of: info)
-        if operation == .on, case .urls = payload, let folder = dropFolder(row: row) {
+        if operation == .on, isFileDrop(info), let folder = dropFolder(row: row) {
             return onDropUpdate?(info, folder) ?? []
         }
         onDropWithdraw?(info)
@@ -487,7 +494,7 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         _ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int, dropOperation: NSTableView.DropOperation
     ) -> Bool {
         if dropOperation == .on {
-            guard case .urls = hoverPayload(of: info), let folder = dropFolder(row: row) else { return false }
+            guard isFileDrop(info), let folder = dropFolder(row: row) else { return false }
             return onDrop?(info, folder) ?? false
         }
         guard dropOperation == .above, let payload = dropPayload(of: info) else { return false }

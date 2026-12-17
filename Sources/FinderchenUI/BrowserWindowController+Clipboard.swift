@@ -91,18 +91,20 @@ extension BrowserWindowController {
     /// first change; `ended` runs when the job is over, however it ends. Only where this window shows the folder,
     /// the filter goes at `prepared` and what was placed is selected at the end, unless the user selected something
     /// else meanwhile. Returns whether a job was started.
+    /// Received files are on the target's volume already: they go whatever the window does by then, so that none
+    /// is lost. `note` is added to the message at the end.
     @discardableResult
     func transfer(
-        _ urls: [URL], kind: TransferRequest.Kind, into folder: URL, prepared: @escaping () -> Void = {},
-        ended: @escaping () -> Void = {}
+        _ urls: [URL], kind: TransferRequest.Kind, into folder: URL, note: String? = nil,
+        prepared: @escaping () -> Void = {}, ended: @escaping () -> Void = {}
     ) -> Bool {
-        guard canChangeFiles(in: folder), !urls.isEmpty else {
+        guard kind == .receive || canChangeFiles(in: folder), !urls.isEmpty else {
             beep()
             return false
         }
         let request = TransferRequest(kind: kind, sources: urls, folder: folder)
         let before = Set(list.selectedItems.map(\.name))
-        run(.transfer(kind), requested: urls, in: folder, start: { [weak self] center, dialogs in
+        run(.transfer(kind), requested: urls, in: folder, note: note, start: { [weak self] center, dialogs in
             await center.transfer(request, decider: dialogs) {
                 if let self, self.isShowing(folder), !self.model.filter.isEmpty { self.list.clearFilter() }
                 prepared()
