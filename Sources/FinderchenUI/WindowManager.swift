@@ -111,8 +111,7 @@ final class WindowManager {
     func prepareForQuit() {
         saveState()
         isQuitting = true
-        services.windows.flush()
-        services.view.flush()
+        services.flushStores()
     }
 
     private func closed(_ controller: BrowserWindowController) {

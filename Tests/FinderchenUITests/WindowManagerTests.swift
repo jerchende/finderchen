@@ -120,6 +120,31 @@ final class WindowManagerTests: XCTestCase {
         XCTAssertEqual(again.windows.value.map(\.folder.lastPathComponent), ["a", "b"])
     }
 
+    func testPrepareForQuitWritesAllFourStores() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        let favorite = try scratch.folder("fav")
+        let support = scratch.url.appendingPathComponent("support", isDirectory: true)
+        let services = try testServices(scratch)
+        let manager = WindowManager(services: services, showsWindows: false)
+        manager.newWindow(at: a).waitForRows(of: a)
+        // Large enough that the write in the background takes a while.
+        var sorts = FolderSorts()
+        for index in 0..<1_500 { sorts.set(SortOrder(key: .size, ascending: false), for: a.appendingPathComponent("f\(index)")) }
+        services.sorts.value = sorts
+        services.favorites.value = Favorites(folders: [favorite] + (0..<30_000).map { a.appendingPathComponent("fav\($0)") })
+        services.view.value.showHidden = true
+        manager.prepareForQuit()
+        // Nothing is flushed by hand: the files must be there when the app quits.
+        func text(_ name: String) -> String {
+            (try? String(contentsOf: support.appendingPathComponent(name), encoding: .utf8)) ?? ""
+        }
+        XCTAssertTrue(text("windows.json").contains("/a"), "windows")
+        XCTAssertTrue(text("view.json").contains("true"), "view")
+        XCTAssertTrue(text("sorts.json").contains("size"), "sorts")
+        XCTAssertTrue(text("favorites.json").contains("fav"), "favorites")
+    }
+
     func testClosingWindowsByHandForgetsThem() throws {
         let scratch = try Scratch()
         let a = try scratch.folder("a")

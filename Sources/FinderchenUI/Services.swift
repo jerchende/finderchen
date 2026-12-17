@@ -63,6 +63,14 @@ struct Services {
             icons: IconProvider())
     }
 
+    /// Waits until every settings file is written.
+    func flushStores() {
+        sorts.flush()
+        favorites.flush()
+        windows.flush()
+        view.flush()
+    }
+
     private nonisolated static func freeBytes(_ url: URL) -> Int64? {
         guard let values = try? url.resourceValues(
             forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
