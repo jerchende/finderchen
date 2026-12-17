@@ -147,6 +147,35 @@ final class FileMoverTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: moved.path), "nowhere")
     }
 
+    func testTakenCarriesTheTargetURL() throws {
+        let temp = try TempFolder()
+        try temp.file("one")
+        try temp.file("two")
+        let target = temp.url.appendingPathComponent("two")
+        do {
+            try FileMover.move(temp.url.appendingPathComponent("one"), to: target)
+            XCTFail("expected .taken")
+        } catch let failure as FileFailure {
+            XCTAssertEqual(failure.reason, .taken)
+            XCTAssertEqual(failure.url, target)
+        }
+        let missing = temp.url.appendingPathComponent("missing")
+        do {
+            try FileMover.move(missing, to: temp.url.appendingPathComponent("free"))
+            XCTFail("expected .gone")
+        } catch let failure as FileFailure {
+            XCTAssertEqual(failure.url, missing, "other reasons keep the source")
+        }
+    }
+
+    func testFolderIntoItselfOrBelowIsIntoItself() throws {
+        let temp = try TempFolder()
+        let folder = try temp.folder("outer")
+        let inner = try temp.folder("outer/inner")
+        assertFailure(.intoItself) { try FileMover.move(folder, to: folder.appendingPathComponent("moved")) }
+        assertFailure(.intoItself) { try FileMover.move(folder, to: inner.appendingPathComponent("moved")) }
+    }
+
     func testSymlinkToFolderIsNotFollowed() throws {
         let temp = try TempFolder()
         let real = try temp.folder("real")

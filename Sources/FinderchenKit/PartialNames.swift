@@ -47,6 +47,7 @@ public final class PartialNames: @unchecked Sendable {
         pattern: #"^\.finderchen-([0-9a-f]{8})-([0-9]{1,10})-[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\.partial$"#)
 
     private static func parse(_ name: String) -> (installation: String, processID: Int32)? {
+        guard name.hasPrefix(".finderchen-") else { return nil }  // cheap: runs for every listed name
         let range = NSRange(name.startIndex..., in: name)
         guard let match = form.firstMatch(in: name, range: range),
             let id = Range(match.range(at: 1), in: name), let pid = Range(match.range(at: 2), in: name),
@@ -58,12 +59,13 @@ public final class PartialNames: @unchecked Sendable {
     // MARK: - Installation id
 
     /// Reads `<folder>/installation`, or creates it with eight random lowercase hex digits. A damaged or
-    /// unwritable file gives a fresh id for this run only; it never fails.
+    /// unwritable folder gives a fresh id for this run only; it never fails.
     public static func installation(in folder: URL) -> String {
         let file = folder.appendingPathComponent("installation")
         if let data = try? Data(contentsOf: file), let text = String(data: data, encoding: .utf8), isValid(text) {
             return text
         }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let fresh = String(format: "%08x", UInt32.random(in: .min ... .max))
         try? Data(fresh.utf8).write(to: file, options: .atomic)
         return fresh

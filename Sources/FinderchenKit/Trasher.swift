@@ -11,23 +11,35 @@ public struct SystemTrasher: Trasher {
     public init() {}
 
     public func trash(_ url: URL) throws -> URL {
+        var result: NSURL?
         do {
-            var result: NSURL?
             try FileManager.default.trashItem(at: url, resultingItemURL: &result)
-            return (result as URL?) ?? url
         } catch let error as NSError {
-            if error.domain == NSCocoaErrorDomain, error.code == NSFeatureUnsupportedError {
-                throw FileFailure(url: url, reason: .noTrash)
-            }
-            if let posix = (error.userInfo[NSUnderlyingErrorKey] as? NSError), posix.domain == NSPOSIXErrorDomain {
-                throw FileFailure(url: url, errno: Int32(posix.code))
-            }
-            switch error.code {
-            case NSFileNoSuchFileError, NSFileReadNoSuchFileError: throw FileFailure(url: url, reason: .gone)
-            case NSFileWriteNoPermissionError, NSFileReadNoPermissionError: throw FileFailure(url: url, reason: .noPermission)
-            case NSFileWriteOutOfSpaceError: throw FileFailure(url: url, reason: .volumeFull)
-            default: throw FileFailure(url: url, reason: .other(0))
-            }
+            throw SystemTrasher.failure(for: error, url: url)
         }
+        if let place = result as URL? { return place }
+        // The system did not say where the item went. Returning `url` would make undo trash or restore the
+        // wrong thing, so this is an error either way: `.other(0)` means "outcome unknown". A caller that needs
+        // to know whether the item moved can look at `url`.
+        throw FileFailure(url: url, reason: .other(0))
+    }
+
+    /// Translates the errors of `trashItem`. Static and internal so tests can feed made-up errors.
+    static func failure(for error: NSError, url: URL) -> FileFailure {
+        if error.domain == NSCocoaErrorDomain, error.code == NSFeatureUnsupportedError {
+            return FileFailure(url: url, reason: .noTrash)
+        }
+        let reason: FileFailure.Reason
+        if let posix = error.userInfo[NSUnderlyingErrorKey] as? NSError, posix.domain == NSPOSIXErrorDomain {
+            return FileFailure(url: url, errno: Int32(clamping: posix.code))
+        }
+        switch error.code {
+        case NSFileNoSuchFileError, NSFileReadNoSuchFileError: return FileFailure(url: url, reason: .gone)
+        case NSFileWriteOutOfSpaceError: return FileFailure(url: url, reason: .volumeFull)
+        case NSFileWriteNoPermissionError, NSFileReadNoPermissionError: reason = .noPermission
+        default: reason = .other(Int32(clamping: error.code))
+        }
+        if FileMover.isLockedOrInLockedFolder(url) { return FileFailure(url: url, reason: .locked) }
+        return FileFailure(url: url, reason: reason)
     }
 }

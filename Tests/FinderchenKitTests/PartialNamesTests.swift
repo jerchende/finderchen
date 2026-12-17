@@ -46,11 +46,14 @@ final class PartialNamesTests: XCTestCase {
         XCTAssertTrue(names.isLeftover(name, isAlive: { _ in true }), "own pid alive does not matter once released")
     }
 
-    func testSecondInstanceInSameProcessSharesNothing() {
-        // Two objects with the same ids do not know each other's active names, so only one owner exists per process.
+    func testTwoInstancesWithTheSameIdsDoNotKnowEachOther() {
+        // There must be exactly one PartialNames per process: a second one does not know the first one's
+        // active names and would call a file that is still being written a leftover.
         let first = PartialNames(installation: mine, processID: 2)
+        let second = PartialNames(installation: mine, processID: 2)
         let name = first.make()
         XCTAssertFalse(first.isLeftover(name, isAlive: { _ in true }))
+        XCTAssertTrue(second.isLeftover(name, isAlive: { _ in true }))
     }
 
     func testNonMatchingNameIsNeverLeftover() {
@@ -90,7 +93,10 @@ final class PartialNamesTests: XCTestCase {
 
     func testUnwritableOrMissingFolderStillYieldsAnId() throws {
         let temp = try TempFolder()
-        XCTAssertTrue(isHex8(PartialNames.installation(in: temp.url.appendingPathComponent("missing"))))
+        let missing = temp.url.appendingPathComponent("missing")
+        let id = PartialNames.installation(in: missing)
+        XCTAssertTrue(isHex8(id))
+        XCTAssertEqual(PartialNames.installation(in: missing), id, "the folder is created, so the id stays")
         let locked = try temp.folder("locked")
         XCTAssertEqual(chmod(locked.path, 0o500), 0)
         defer { _ = chmod(locked.path, 0o700) }

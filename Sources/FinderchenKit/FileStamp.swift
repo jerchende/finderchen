@@ -31,7 +31,8 @@ public struct FileStamp: Equatable, Sendable {
 }
 
 /// A fingerprint of a folder tree: names, sizes and modification dates (with nanoseconds) of everything
-/// below the root, independent of the order the file system lists it. Does not follow symlinks and does not
+/// below the root (folder dates and `.DS_Store` files left out, so that looking at a folder in Finder changes
+/// nothing; added and removed items still show through names), independent of the order the file system lists it. Does not follow symlinks and does not
 /// read file contents.
 public struct TreeStamp: Equatable, Sendable {
     public var rootInode: UInt64
@@ -41,7 +42,13 @@ public struct TreeStamp: Equatable, Sendable {
         var info = stat()
         guard lstat(url.path, &info) == 0 else { throw FileFailure(url: url, errno: errno) }
         var entries: [Entry] = []
-        if info.st_mode & S_IFMT == S_IFDIR { try collect(url, relativeTo: "", into: &entries) }
+        if info.st_mode & S_IFMT == S_IFDIR {
+            try collect(url, relativeTo: "", into: &entries)
+        } else {
+            // A file or link as root: its own kind, size and date, so an in-place edit shows.
+            entries.append(Entry(path: "", kind: Int64(info.st_mode & S_IFMT), size: Int64(info.st_size),
+                seconds: info.st_mtimespec.tv_sec, nanoseconds: info.st_mtimespec.tv_nsec))
+        }
         entries.sort { $0.path.utf8.lexicographicallyPrecedes($1.path.utf8) }
 
         var hasher = SHA256()
@@ -66,14 +73,15 @@ public struct TreeStamp: Equatable, Sendable {
 
     private static func collect(_ folder: URL, relativeTo prefix: String, into entries: inout [Entry]) throws {
         guard let directory = opendir(folder.path) else { throw FileFailure(url: folder, errno: errno) }
-        defer { closedir(directory) }
+        var closed = false
+        defer { if !closed { closedir(directory) } }
         var subfolders: [(URL, String)] = []
         errno = 0
         while let entry = readdir(directory) {
             let name = withUnsafePointer(to: &entry.pointee.d_name) {
                 $0.withMemoryRebound(to: CChar.self, capacity: Int(entry.pointee.d_namlen) + 1) { String(cString: $0) }
             }
-            if name == "." || name == ".." { continue }
+            if name == "." || name == ".." || name == ".DS_Store" { continue }
             let url = folder.appendingPathComponent(name)
             var info = stat()
             guard lstat(url.path, &info) == 0 else { throw FileFailure(url: url, errno: errno) }
@@ -83,11 +91,14 @@ public struct TreeStamp: Equatable, Sendable {
                 Entry(
                     path: relative, kind: Int64(info.st_mode & S_IFMT),
                     size: isFolder ? 0 : Int64(info.st_size),  // folder sizes are file system bookkeeping
-                    seconds: info.st_mtimespec.tv_sec, nanoseconds: info.st_mtimespec.tv_nsec))
+                    seconds: isFolder ? 0 : info.st_mtimespec.tv_sec, nanoseconds: isFolder ? 0 : info.st_mtimespec.tv_nsec))
             if isFolder { subfolders.append((url, relative)) }
             errno = 0
         }
-        if errno != 0 { throw FileFailure(url: folder, errno: errno) }
+        let readError = errno
+        closedir(directory)  // before walking down, so open descriptors do not grow with depth
+        closed = true
+        if readError != 0 { throw FileFailure(url: folder, errno: readError) }
         for (url, relative) in subfolders { try collect(url, relativeTo: relative, into: &entries) }
     }
 }

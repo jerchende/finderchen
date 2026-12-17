@@ -41,16 +41,29 @@ public enum FileMover {
     }
 
     private static func failure(code: Int32, source: URL, target: URL) -> FileFailure {
-        if code == EPERM || code == EACCES, isLocked(source) || isLocked(source.deletingLastPathComponent())
-            || isLocked(target.deletingLastPathComponent())
-        {
+        if code == EPERM || code == EACCES, isLockedOrInLockedFolder(source) || isLockedOrInLockedFolder(target, itself: false) {
             return FileFailure(url: source, reason: .locked)
         }
+        // The message names the item that is in the way, which is the target.
+        if code == EEXIST { return FileFailure(url: target, reason: .taken) }
+        if code == EINVAL, isInside(target, folder: source) { return FileFailure(url: source, reason: .intoItself) }
         return FileFailure(url: source, errno: code)
     }
 
+    /// `rename` answers EINVAL when a folder would end up inside itself.
+    private static func isInside(_ url: URL, folder: URL) -> Bool {
+        let base = folder.standardizedFileURL.pathComponents
+        let other = url.standardizedFileURL.pathComponents
+        return other.count > base.count && Array(other.prefix(base.count)) == base
+    }
+
+    /// Whether the item (when `itself`) or the folder around it carries an immutable flag. Shared with the Trash.
+    static func isLockedOrInLockedFolder(_ url: URL, itself: Bool = true) -> Bool {
+        (itself && isLocked(url)) || isLocked(url.deletingLastPathComponent())
+    }
+
     /// Whether the item itself (not a link's target) carries an immutable flag.
-    private static func isLocked(_ url: URL) -> Bool {
+    static func isLocked(_ url: URL) -> Bool {
         var info = stat()
         guard lstat(url.path, &info) == 0 else { return false }
         return info.st_flags & (UInt32(UF_IMMUTABLE) | UInt32(SF_IMMUTABLE)) != 0

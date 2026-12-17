@@ -108,4 +108,67 @@ final class FileStampTests: XCTestCase {
             XCTAssertEqual(($0 as? FileFailure)?.reason, .gone)
         }
     }
+
+    func testFileRootSeesInPlaceEdit() throws {
+        let temp = try TempFolder()
+        let file = temp.url.appendingPathComponent("f")
+        try Data("aaaa".utf8).write(to: file)
+        let before = try TreeStamp.read(file)
+        try Data("bbbbbb".utf8).write(to: file)
+        XCTAssertNotEqual(before, try TreeStamp.read(file), "size")
+        let sameSize = try TreeStamp.read(file)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 7)], ofItemAtPath: file.path)
+        XCTAssertNotEqual(sameSize, try TreeStamp.read(file), "modification date")
+    }
+
+    func testSymlinkRootUsesItsOwnAttributes() throws {
+        let temp = try TempFolder()
+        try temp.file("target", size: 3)
+        let link = temp.url.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "target")
+        let before = try TreeStamp.read(link)
+        try temp.file("target", size: 9)
+        XCTAssertEqual(before, try TreeStamp.read(link), "the target is not looked at")
+        try FileManager.default.removeItem(at: link)
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "target-longer")
+        XCTAssertNotEqual(before, try TreeStamp.read(link))
+    }
+
+    func testAddedAndRemovedFilesDeepInTheTreeShowThrough() throws {
+        let temp = try tree()
+        let deep = try temp.folder("sub/deeper")
+        let before = try TreeStamp.read(temp.url)
+        try Data().write(to: deep.appendingPathComponent("new"))
+        let added = try TreeStamp.read(temp.url)
+        XCTAssertNotEqual(before, added)
+        try FileManager.default.removeItem(at: deep.appendingPathComponent("new"))
+        XCTAssertEqual(before, try TreeStamp.read(temp.url), "folder dates are not part of the stamp")
+        XCTAssertNotEqual(added, try TreeStamp.read(temp.url))
+    }
+
+    func testDSStoreAndFolderDatesAreIgnored() throws {
+        let temp = try tree()
+        let before = try TreeStamp.read(temp.url)
+        try Data("x".utf8).write(to: temp.url.appendingPathComponent(".DS_Store"))
+        try Data("x".utf8).write(to: temp.url.appendingPathComponent("sub/.DS_Store"))
+        XCTAssertEqual(before, try TreeStamp.read(temp.url))
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 3)], ofItemAtPath: temp.url.appendingPathComponent("sub").path)
+        XCTAssertEqual(before, try TreeStamp.read(temp.url))
+    }
+
+    func testDeepTreeDoesNotKeepDescriptorsOpen() throws {
+        let temp = try TempFolder()
+        var folder = temp.url
+        for _ in 0..<40 { folder = folder.appendingPathComponent("d", isDirectory: true) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var limits = rlimit()
+        getrlimit(RLIMIT_NOFILE, &limits)
+        let before = limits
+        limits.rlim_cur = 40 + 20  // fewer than the depth would need if folders stayed open
+        // Lowering the soft limit cannot be undone for other tests in a crash, so restore it directly.
+        XCTAssertEqual(setrlimit(RLIMIT_NOFILE, &limits), 0)
+        defer { var restore = before; setrlimit(RLIMIT_NOFILE, &restore) }
+        XCTAssertNoThrow(try TreeStamp.read(temp.url))
+    }
 }
