@@ -764,13 +764,62 @@ extension FolderModelTests {
         content.value = [item("x"), item("z")]
         model.reload()
         wait(probe) { self.names(model) == ["x", "z"] }
-        XCTAssertEqual(model.selection, ["x"])
-        content.value = [item("x"), item("new")]
-        model.reload()
-        expectNever(probe, "selected before all are there") { model.selection.contains("new") }
+        XCTAssertEqual(model.selection, ["x"], "a load without any of the names leaves the wish waiting")
         content.value = [item("x"), item("new"), item("other")]
         model.reload()
         wait(probe, for: "selected") { model.selection == ["new", "other"] }
+    }
+
+    func testANameThatNeverAppearsIsGivenUp() {
+        let content = Content([item("x")])
+        let (model, probe) = makeModel { _ in content.value }
+        model.open(a)
+        wait(probe) { self.names(model) == ["x"] }
+        model.select(whenShown: ["new", "ghost"])
+        content.value = [item("x"), item("new")]
+        model.reload()
+        wait(probe, for: "the one that is there") { model.selection == ["new"] }
+        model.selection = []
+        // The wish has ended: a later load with the other name changes nothing.
+        content.value = [item("x"), item("new"), item("ghost")]
+        model.reload()
+        wait(probe) { self.names(model) == ["ghost", "new", "x"] }
+        XCTAssertEqual(model.selection, [])
+    }
+
+    func testALoadRunningAtTheCallNeedsAllNames() {
+        let content = Content([item("x")])
+        let reader = ScriptedReader(content: content, reads: 3, test: self)
+        let (model, probe) = makeModel { try reader.read($0) }
+        model.open(a)
+        reader.gates[0].signal()
+        wait(probe) { self.names(model) == ["x"] }
+        content.value = [item("x"), item("n1")]
+        model.reload()
+        wait(for: [reader.started(1)], timeout: 3)
+        model.select(whenShown: ["n1", "n2"])
+        reader.gates[1].signal()
+        wait(probe) { self.names(model) == ["n1", "x"] }
+        XCTAssertEqual(model.selection, [], "started before the call and only part of the names")
+        content.value = [item("x"), item("n1"), item("n2")]
+        model.reload()
+        reader.gates[2].signal()
+        wait(probe, for: "selected") { model.selection == ["n1", "n2"] }
+    }
+
+    func testTypingInTheFilterDropsTheWish() {
+        let content = Content([item("x")])
+        let (model, probe) = makeModel { _ in content.value }
+        model.open(a)
+        wait(probe) { self.names(model) == ["x"] }
+        model.select(whenShown: ["new"])
+        model.filter = "n"
+        content.value = [item("x"), item("new")]
+        model.reload()
+        wait(probe) { self.names(model) == ["new"] }
+        model.filter = ""
+        wait(probe) { self.names(model) == ["new", "x"] }
+        XCTAssertEqual(model.selection, [], "typing in the filter ended the wish")
     }
 
     func testHiddenAndFilteredNamesDoNotBlock() {

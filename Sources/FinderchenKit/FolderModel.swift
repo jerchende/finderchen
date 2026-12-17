@@ -32,7 +32,11 @@ public final class FolderModel {
 
     /// A non-empty filter selects its first match; clearing it keeps the selection.
     public var filter: String = "" {
-        didSet { if !isOpening && filter != oldValue { filterChanged() } }
+        didSet {
+            guard !isOpening && filter != oldValue else { return }
+            pendingSelection = nil  // the user typed: their choice from here on
+            filterChanged()
+        }
     }
 
     public var showHidden: Bool = false {
@@ -59,8 +63,11 @@ public final class FolderModel {
 
     /// The selection as the model changes it itself.
     var storedSelection: Set<String> = []
-    /// Names to select once a load shows them; see `select(whenShown:)`.
-    var pendingSelection: Set<String>?
+    /// Names to select once a load shows them, with the last load started before the wish; see
+    /// `select(whenShown:)`.
+    var pendingSelection: (names: Set<String>, after: Int)?
+    /// The load whose rows are being committed.
+    var committingLoad = 0
     public var onChange: ((Change) -> Void)?
 
     private struct Prepared: Sendable {
@@ -160,7 +167,7 @@ public final class FolderModel {
     private var calmScheduledToken = -1
     /// Set by `open`, cleared when the first rows (or an error) take over.
     private var awaitingFirstRows = false
-    private var loadToken = 0
+    private(set) var loadToken = 0
     private var isLoading = false
     private var reloadQueued = false
     /// Newest recompute wins; a commit of other data invalidates a running recompute.
@@ -267,6 +274,7 @@ public final class FolderModel {
                 prepareAgain(raw, of: target, token: token)
                 return
             }
+            committingLoad = token
             finishLoad {
                 commit(folder: target, raw: raw, prepared: prepared, state: .loaded)
             }

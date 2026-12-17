@@ -2,18 +2,20 @@ import Foundation
 
 /// Selecting what an operation placed, once a load shows it.
 extension FolderModel {
-    /// Selects `names` with the next load that has them all. Names that exist but stay out of the rows (hidden,
-    /// or not matching the filter) do not block: what is shown of them is taken, if anything. Any selection by
-    /// the user and any change of folder drops the wish.
+    /// Selects `names` with the first load started after this call that finishes and holds at least one of them:
+    /// what is shown of them is selected, the rest is given up. A load already running at the call counts only
+    /// when it holds them all. Any selection by the user, typing in the filter and any change of folder drop the
+    /// wish.
     public func select(whenShown names: Set<String>) {
-        pendingSelection = names.isEmpty ? nil : names
+        pendingSelection = names.isEmpty ? nil : (names, loadToken)
     }
 
-    /// After a load of the current folder: takes the wish once every name lies in the folder.
+    /// After a load of the current folder has committed its rows.
     func applyPendingSelection(raw: [FileItem]) {
-        guard let names = pendingSelection else { return }
-        let present = Set(raw.map(\.name))
-        guard names.isSubset(of: present) else { return }
+        guard let (names, after) = pendingSelection else { return }
+        let present = names.intersection(raw.map(\.name))
+        let startedAfter = committingLoad > after
+        guard startedAfter ? !present.isEmpty : present == names else { return }
         pendingSelection = nil
         let shown = names.intersection(rows.map(\.name))
         if !shown.isEmpty { storedSelection = shown }

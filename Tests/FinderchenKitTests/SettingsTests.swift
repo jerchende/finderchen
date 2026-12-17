@@ -271,12 +271,18 @@ final class FavoritesTests: XCTestCase {
         XCTAssertEqual(value.folders.map(\.path), ["/x", "/z/q", "/y", "/z/q/s"])
     }
 
-    func testOldFavoritesAtTheTargetGoAway() {
+    func testAnOutdatedFavoriteAtTheTargetStays() {
         var value = Favorites(folders: [url("/z/q"), url("/c"), url("/z/q/s"), url("/z/qq")])
         value.move(from: url("/a/x"), to: url("/z/q"))
-        XCTAssertEqual(value.folders.map(\.path), ["/c", "/z/qq"])
+        XCTAssertEqual(value.folders.map(\.path), ["/z/q", "/c", "/z/q/s", "/z/qq"], "it now names the moved folder")
         value.move(from: url("/c"), to: url("/c/"))
-        XCTAssertEqual(value.folders.map(\.path), ["/c", "/z/qq"])
+        XCTAssertEqual(value.folders.map(\.path), ["/z/q", "/c", "/z/q/s", "/z/qq"])
+    }
+
+    func testOnlyAFavoriteALandingFavoriteHitsGoes() {
+        var value = Favorites(folders: [url("/a/b"), url("/z/q"), url("/z/q/t")])
+        value.move(from: url("/a/b"), to: url("/z/q"))
+        XCTAssertEqual(value.folders.map(\.path), ["/z/q", "/z/q/t"])
     }
 
     func testRemoveIgnoresOutOfRange() {

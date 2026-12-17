@@ -47,26 +47,26 @@ public struct Favorites: Codable, Equatable {
         folders.insert(item, at: to)
     }
 
-    /// A folder was renamed or moved: favourites at it and below it follow and keep their positions. What lay at
-    /// the target before goes away first, so a favourite moved onto another stays once.
+    /// A folder was renamed or moved: favourites at it and below it follow and keep their positions. A favourite
+    /// that one of them lands on exactly goes, so it stays once; any other favourite at the target stays and now
+    /// names what lies there.
     public mutating func move(from old: URL, to new: URL) {
         let oldKey = old.standardizedFileURL.path
         let newKey = new.standardizedFileURL.path
         guard oldKey != newKey else { return }
-        folders.removeAll { Self.isAt($0, orBelow: newKey) && !Self.isAt($0, orBelow: oldKey) }
         let oldPrefix = oldKey.hasSuffix("/") ? oldKey : oldKey + "/"
         let newPrefix = newKey.hasSuffix("/") ? newKey : newKey + "/"
-        folders = folders.map { folder in
+        let moved: [URL?] = folders.map { folder in
             let path = folder.standardizedFileURL.path
             if path == oldKey { return URL(fileURLWithPath: newKey, isDirectory: true) }
-            guard path.hasPrefix(oldPrefix) else { return folder }
+            guard path.hasPrefix(oldPrefix) else { return nil }
             return URL(fileURLWithPath: newPrefix + path.dropFirst(oldPrefix.count), isDirectory: true)
         }
-    }
-
-    private static func isAt(_ folder: URL, orBelow key: String) -> Bool {
-        let path = folder.standardizedFileURL.path
-        return path == key || path.hasPrefix(key.hasSuffix("/") ? key : key + "/")
+        let landings = Set(moved.compactMap { $0?.standardizedFileURL.path })
+        folders = zip(folders, moved).compactMap { folder, target in
+            if let target { return target }
+            return landings.contains(folder.standardizedFileURL.path) ? nil : folder
+        }
     }
 
     public mutating func remove(at position: Int) {
