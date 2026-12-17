@@ -108,41 +108,54 @@ extension OperationCenter {
         return volumes.count == 1 ? .trash(volumes.first!) : .queue
     }
 
-    /// An undo that waits for a job: its record, and what it needs once it takes its entry.
-    struct WaitingUndo {
-        let record: JobRecord
-        let decider: TransferDecider
-        let continuation: CheckedContinuation<OperationOutcome?, Never>
-    }
-
-    /// The jobs an undo asked for before `bound` waits for, newest first: started by the user after the newest
-    /// entry and still on their way at once. Not undos, not what is queued, paused or asks a question.
+    /// The jobs an undo asked for before `bound` may wait for, newest first: started by the user after the
+    /// newest entry and still on their way at once. Not undos, not what is queued, paused, asks a question or is
+    /// ending (its entry is in the history already).
     func awaitedJobs(before bound: Int) -> [JobRecord] {
         let newest = history.newestOrder ?? 0
         return order.reversed().compactMap { records[$0] }.filter { record in
-            record.kind != .undo && record.id > newest && record.id < bound && !record.isQueued && !record.isPaused
-                && record.questions == 0 && !record.isEnding
+            record.kind != .undo && record.id > newest && record.id < bound && Self.isOnItsWay(record)
+                && !record.isEnding
         }
     }
 
-    /// Lets the undos that wait take their entries, in the order of the calls, as soon as nothing holds the first
-    /// back any more. One that finds no entry answers `nil`.
-    func settleWaitingUndos() {
-        guard undoHold == 0 else { return }
-        undoHold += 1
-        defer { undoHold -= 1 }
-        while let first = waitingUndos.first {
-            guard records[first.record.id] != nil else {
-                waitingUndos.removeFirst()
-                continue
-            }
-            guard awaitedJobs(before: first.record.id).isEmpty else { return }
-            waitingUndos.removeFirst()
-            if let taken = history.takeNewest() {
-                line(first.record, taken: taken, decider: first.decider, first.continuation)
+    static func isOnItsWay(_ record: JobRecord) -> Bool {
+        !record.isQueued && !record.isPaused && record.questions == 0
+    }
+
+    /// The jobs a new undo can be bound to: awaited, and no undo waits for them yet.
+    func unboundJobs() -> [JobRecord] {
+        awaitedJobs(before: nextID).filter { job in !undoLine.contains { $0.waitsFor == .job(job.id) } }
+    }
+
+    /// Undos that wait for a job that got queued, paused or asks let go of it and answer `nil`; then the next
+    /// undo in line starts. Not while a job ends: its end binds or releases the undos waiting for it first.
+    func settleUndos() {
+        guard endDepth == 0, !isSettlingUndos else { return }
+        isSettlingUndos = true
+        defer { isSettlingUndos = false }
+        for record in undoLine where records[record.id] != nil {
+            guard case let .job(id) = record.waitsFor else { continue }
+            if let job = records[id], Self.isOnItsWay(job) { continue }
+            record.waitsFor = .nothing
+        }
+        for record in undoLine where record.waitsFor == .nothing && records[record.id] != nil {
+            undoLine.removeAll { $0 === record }
+            end(record, report: JobReport(), resume: record.answerNothing ?? {})
+        }
+        launchNextUndo()
+    }
+
+    /// `record` ends: an undo waiting for it takes its entry, or answers `nil` when it leaves none.
+    private func bindUndos(waitingFor record: JobRecord, order: Int) {
+        for undo in undoLine where undo.waitsFor == .job(record.id) && records[undo.id] != nil {
+            if let taken = history.take(at: order) {
+                undo.waitsFor = nil
+                undo.bindUndo?(taken)
             } else {
-                end(first.record, report: JobReport(), resume: { first.continuation.resume(returning: nil) })
+                undo.waitsFor = .nothing
             }
+            undo.bindUndo = nil
         }
     }
 
@@ -153,6 +166,7 @@ extension OperationCenter {
     ) {
         let entry = taken.entry
         record.action = entry.action
+        record.waitsFor = nil
         record.folder = Self.folder(of: entry)
         record.volumes = Set(Self.places(of: entry.steps).map(\.volumeKey))
         record.notStarted = (
@@ -167,6 +181,7 @@ extension OperationCenter {
             start(record, on: .undo) {
                 let (remaining, result) = runner.run(entry)
                 var outcome = Self.marked(result, control)
+                outcome.undone = entry.action
                 let undone = Array(entry.steps[(remaining?.steps.count ?? 0)...])
                 var report = JobReport(
                     entry: remaining, order: taken.order, lastFailure: taken.lastFailure, moves: outcome.moved,
@@ -176,17 +191,16 @@ extension OperationCenter {
                 return (report, { continuation.resume(returning: final) })
             }
         }
-        undoLine.append(record)
-        notify()
-        launchNextUndo()
     }
 
-    /// Hands the oldest waiting undo to the undo lane, unless one is there already. The next one starts only
-    /// after the one before has ended, so it can still be held back when that one left something behind.
+    /// Hands the oldest undo in line to the undo lane, unless one is there already or the oldest still waits
+    /// for its job. The next one starts only after the one before has ended, so it can still be held back when
+    /// that one left something behind.
     func launchNextUndo() {
         guard runningUndo == nil else { return }
-        while !undoLine.isEmpty {
-            let record = undoLine.removeFirst()
+        while let record = undoLine.first {
+            if records[record.id] != nil, record.waitsFor != nil { return }
+            undoLine.removeFirst()
             guard records[record.id] != nil, let launch = record.launch else { continue }
             record.launch = nil
             runningUndo = record.id
@@ -214,11 +228,9 @@ extension OperationCenter {
     /// The undos waiting behind `record` as its end begins. Undos asked for later, also from its own callbacks,
     /// are not among them: they took their entry after it ended and run after it.
     private func undosBehind(_ record: JobRecord) -> [JobRecord] {
-        // Undos that still wait for a job were asked for later as well.
-        let waiting = waitingUndos.map(\.record).filter { $0.id > record.id }
-        if runningUndo == record.id { return undoLine + waiting }
-        guard let position = undoLine.firstIndex(where: { $0 === record }) else { return waiting }
-        return Array(undoLine[(position + 1)...]) + waiting
+        if runningUndo == record.id { return undoLine }
+        guard let position = undoLine.firstIndex(where: { $0 === record }) else { return [] }
+        return Array(undoLine[(position + 1)...])
     }
 
     /// An undo ended. When it left something behind, the undos that waited behind it as its end began end
@@ -232,6 +244,9 @@ extension OperationCenter {
             for waiting in behind where records[waiting.id] != nil {
                 waiting.isCancelled = true
                 waiting.launch = nil
+                // One still bound to a job lets go of it: that entry stays in the history.
+                waiting.waitsFor = nil
+                waiting.bindUndo = nil
                 endNotStarted(waiting)
             }
         }
@@ -325,9 +340,14 @@ extension OperationCenter {
     private func end(_ record: JobRecord, report: JobReport, resume: () -> Void) {
         // From here on cancel, pause and resume leave it alone, also from the notices below.
         record.isEnding = true
-        // Undos that wait take their entries once this end is complete, with its entry in the history.
-        undoHold += 1
-        waitingUndos.removeAll { $0.record === record }
+        endDepth += 1
+        record.bindUndo = nil
+        // The entry goes into the history before any notice: an undo asked for from one of them, and an undo
+        // waiting for this job, take it.
+        if let entry = report.entry {
+            history.push(entry, at: report.order ?? record.id, lastFailure: report.lastFailure)
+        }
+        if record.kind != .undo { bindUndos(waitingFor: record, order: report.order ?? record.id) }
         // Fixed before any callback: an undo asked for from one of them is not waiting behind this one.
         let behind = record.kind == .undo ? undosBehind(record) : []
         if let latest = record.progressGate.latest, latest != record.progress {
@@ -342,16 +362,13 @@ extension OperationCenter {
             moves = moves.filter { !trashPlaces.contains($0.from) }
             trashPlaces.subtract(report.moves.map(\.from))
         }
-        if let entry = report.entry {
-            history.push(entry, at: report.order ?? record.id, lastFailure: report.lastFailure)
-        }
         notify()
         for move in moves { onMoved?(move.from, move.to) }
         onFoldersChanged?(JobReport.unique(report.folders))
         resume()
         if record.kind == .undo { undoEnded(record, leftBehind: report.entry != nil || report.failed, behind: behind) }
-        undoHold -= 1
-        settleWaitingUndos()
+        endDepth -= 1
+        settleUndos()
         if records.isEmpty {
             let waiters = idleWaiters
             idleWaiters = []
@@ -359,9 +376,9 @@ extension OperationCenter {
         }
     }
 
-    /// Every change can let an undo that waits go on: the job it waited for ended, is queued, paused or asks.
+    /// Every change can make an undo let go of its job: it got queued, paused or asks.
     func notify() {
-        settleWaitingUndos()
+        settleUndos()
         onChange?()
     }
 

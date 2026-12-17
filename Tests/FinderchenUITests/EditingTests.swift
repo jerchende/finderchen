@@ -389,6 +389,50 @@ final class EditingTests: XCTestCase {
         XCTAssertEqual(beeps.count, 1)
     }
 
+    func testTheUndoMessageCountsWhatTheEntryHolds() throws {
+        let s = try setup(files: ["a.txt", "b.txt", "c.txt"])
+        let locked = s.url("c.txt").path
+        XCTAssertEqual(lchflags(locked, UInt32(UF_IMMUTABLE)), 0)
+        defer { lchflags(locked, 0) }
+        s.window.list.showSelection(["a.txt", "b.txt", "c.txt"])
+        s.window.moveToTrash(nil)
+        waitUntil { s.dialogs.open.count == 1 }
+        s.dialogs.open[0].press(.skip)
+        waitUntil { s.services.operations.jobs.isEmpty && s.window.list.statusBar.messageText != nil }
+        s.window.list.statusBar.clearMessage()
+        undo(in: s.window)
+        waitUntil { s.window.list.statusBar.messageText != nil }
+        XCTAssertEqual(s.window.list.statusBar.messageText, "2 Objekte aus dem Papierkorb zurückgeholt.")
+    }
+
+    func testAnUndoWhoseTrashLeftNothingSaysNothingAndKeepsTheTrashMessage() throws {
+        let s = try setup(files: ["a.txt", "r.txt"])
+        let center = s.services.operations
+        var renamed = false
+        Task { _ = await center.rename(s.url("r.txt"), to: "s.txt"); renamed = true }
+        waitUntil { renamed }
+        let gate = DispatchSemaphore(value: 0)
+        center.hooks.beforeRun = { _ in
+            if gate.wait(timeout: .now() + 10) == .timedOut { XCTFail("held trash was never released") }
+        }
+        s.window.list.showSelection(["a.txt"])
+        s.window.moveToTrash(nil)
+        waitUntil { center.jobs.first?.state == .running }
+        try FileManager.default.removeItem(at: s.url("a.txt"))
+        undo(in: s.window)
+        center.hooks.beforeRun = nil
+        gate.signal()
+        waitUntil { center.jobs.isEmpty && s.window.list.statusBar.messageText != nil }
+        // Give a wrong message the time it would need to arrive.
+        let settled = expectation(description: "main queue drained")
+        DispatchQueue.main.async { settled.fulfill() }
+        wait(for: [settled], timeout: 5)
+        XCTAssertEqual(s.window.list.statusBar.messageText, "„a.txt“ gibt es nicht mehr.")
+        XCTAssertTrue(s.exists("s.txt"), "the older rename stays")
+        XCTAssertFalse(s.exists("r.txt"))
+        XCTAssertTrue(s.dialogs.shown.isEmpty)
+    }
+
     func testARefusedUndoSaysWhatAndWhyAndTheSecondGivesItUp() throws {
         let s = try setup(files: ["x.txt"])
         s.window.newFolder(nil)
@@ -556,18 +600,20 @@ final class EditingTests: XCTestCase {
         XCTAssertEqual(refused.sheet?.title, Strings.message(for: failure))
         XCTAssertEqual(refused.sheet?.buttons.map(\.title), ["OK"])
 
-        let givenUp = JobEnd(.undo(.move(3)), requested: [], outcome: outcome {
+        let givenUp = JobEnd(.undo, requested: [], outcome: outcome {
+            $0.undone = .move(3)
             $0.failure = failure
             $0.undoGivenUp = true
         })
         XCTAssertEqual(givenUp.sheet?.title, "Das Verschieben von 3 Objekten ließ sich nicht rückgängig machen.")
         XCTAssertEqual(givenUp.sheet?.detail, Strings.message(for: failure) + " " + Strings.undoGivenUp)
-        let partly = JobEnd(.undo(.move(3)), requested: [], outcome: outcome {
+        let partly = JobEnd(.undo, requested: [], outcome: outcome {
+            $0.undone = .move(3)
             $0.failure = failure
             $0.moved = [(from: urls[0], to: urls[1])]
         })
         XCTAssertEqual(partly.sheet?.title, "Das Verschieben von 3 Objekten ließ sich nur zum Teil rückgängig machen.")
-        let behind = JobEnd(.undo(.rename), requested: [], outcome: outcome { $0.isCancelled = true })
+        let behind = JobEnd(.undo, requested: [], outcome: outcome { $0.isCancelled = true })
         XCTAssertNil(behind.status)
         XCTAssertNil(behind.sheet)
     }
@@ -609,9 +655,13 @@ final class EditingTests: XCTestCase {
             (.newFolder, "Neuer Ordner rückgängig gemacht."),
         ]
         for (action, text) in expected {
-            XCTAssertEqual(JobEnd(.undo(action), requested: [], outcome: OperationOutcome()).status, text)
+            XCTAssertEqual(JobEnd(.undo, requested: [], outcome: outcome { $0.undone = action }).status, text)
         }
-        XCTAssertNil(JobEnd(.undo(.rename), requested: [], outcome: outcome { $0.isCancelled = true }).status)
+        XCTAssertNil(JobEnd(.undo, requested: [], outcome: outcome {
+            $0.undone = .rename
+            $0.isCancelled = true
+        }).status)
+        XCTAssertNil(JobEnd(.undo, requested: [], outcome: OperationOutcome()).status, "took back nothing")
     }
 }
 

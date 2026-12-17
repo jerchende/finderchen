@@ -142,6 +142,9 @@ public struct OperationOutcome: Sendable {
     /// Undo only: the entry failed again in the same way without taking anything back, so it was dropped from
     /// the history instead of blocking it.
     public var undoGivenUp = false
+    /// Undo only: the action of the entry it ran, with the entry's count, for the message and the refusal; `nil`
+    /// when it ran none (it answered `nil` or ended untouched behind another).
+    public var undone: UndoEntry.Action?
 
     public init() {}
 }

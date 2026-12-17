@@ -107,7 +107,7 @@ final class OperationDialogTests: XCTestCase {
 
     func testAFailureNamesTheFileAndTheReasonAndOffersRetrySkipAndCancel() {
         let failure = FileFailure(url: URL(fileURLWithPath: "/demo/Bericht.pdf"), reason: .locked)
-        for job in [JobKind.trash, .transfer(.copy), .transfer(.move), .undo(.rename)] {
+        for job in [JobKind.trash, .transfer(.copy), .transfer(.move), .undo] {
             let content = DialogContent.failure(failure, during: job)
             XCTAssertEqual(content.title, Strings.message(for: failure))
             XCTAssertTrue(content.title.contains("„Bericht.pdf“"))

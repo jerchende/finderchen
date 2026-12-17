@@ -246,12 +246,12 @@ extension BrowserWindowController {
             if let manager = text.undoManager, manager.canUndo { manager.undo() } else { beep() }
             return
         }
-        guard let action = services.operations.undoAction else {
+        guard services.operations.undoAction != nil else {
             beep()
             return
         }
         let folder = model.folder
-        run(.undo(action), requested: [], in: folder, start: { center, dialogs in await center.undo(decider: dialogs) })
+        run(.undo, requested: [], in: folder, start: { center, dialogs in await center.undo(decider: dialogs) })
     }
 
     /// The undo item follows the history whenever the menu is looked at; while a text is edited it is the text's.
@@ -362,24 +362,29 @@ extension BrowserWindowController {
         let moved = Set(next.map { [$0] } ?? [])
         list.showSelection(moved)
         for path in paths { trashing[path, default: 0] += 1 }
-        afterRenames(of: items) { [weak self] items in
-            self?.startTrash(items, in: folder, paths: paths, selected: moved)
-        }
-    }
-
-    private func startTrash(_ items: [FileItem], in folder: URL, paths: [String], selected: Set<String>) {
-        let urls = items.map { folder.appendingPathComponent($0.name, isDirectory: $0.kind != .file) }
-        run(.trash, requested: urls, in: folder, start: { center, dialogs in
-            await center.trash(urls, decider: dialogs)
-        }, ended: { [weak self] outcome in
+        let leavingRows = TrashingRows { [weak self] in
             guard let self else { return }
             for path in paths {
                 self.trashing[path, default: 1] -= 1
                 if self.trashing[path] == 0 { self.trashing[path] = nil }
             }
+        }
+        afterRenames(of: items) { [weak self] items in
+            self?.startTrash(items, in: folder, rows: leavingRows, selected: moved)
+        }
+    }
+
+    private func startTrash(_ items: [FileItem], in folder: URL, rows: TrashingRows, selected: Set<String>) {
+        let urls = items.map { folder.appendingPathComponent($0.name, isDirectory: $0.kind != .file) }
+        run(.trash, requested: urls, in: folder, start: { center, dialogs in
+            await center.trash(urls, decider: dialogs)
+        }, ended: { [weak self] outcome in
+            rows.end()
+            guard let self else { return }
             let gone = Set((outcome.trashed + outcome.deletedForGood + outcome.vanished).map(\.path))
             let left = urls.filter { !gone.contains($0.path) }
-            guard !left.isEmpty, self.isShowing(folder), Set(self.list.selectedItems.map(\.name)) == selected else { return }
+            let unchanged = Set(self.list.selectedItems.map(\.name)) == selected
+            guard !left.isEmpty, self.isShowing(folder), unchanged else { return }
             self.select(left, in: folder)
         })
     }
@@ -404,6 +409,7 @@ extension BrowserWindowController {
         let elsewhere = showElsewhere
         Task { @MainActor [weak self] in
             guard let outcome = await queue.run(dialogs, { await start(center, dialogs) }) else {
+                // Nothing to take back: no message, the one on screen stays.
                 self?.beep()
                 return
             }
@@ -441,5 +447,26 @@ extension BrowserWindowController {
         } else {
             model.select(whenShown: names)
         }
+    }
+}
+
+/// The rows of one ⌘⌫ that count as leaving: until its job ends, or, when no job ever starts (a rename before it
+/// failed), until nothing holds them any more.
+final class TrashingRows: @unchecked Sendable {
+    private var release: (@MainActor () -> Void)?
+
+    init(_ release: @escaping @MainActor () -> Void) {
+        self.release = release
+    }
+
+    @MainActor
+    func end() {
+        release?()
+        release = nil
+    }
+
+    deinit {
+        guard let release else { return }
+        DispatchQueue.main.async { MainActor.assumeIsolated { release() } }
     }
 }

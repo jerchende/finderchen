@@ -56,6 +56,12 @@ public struct UndoHistory: Sendable {
     public mutating func takeLast() -> UndoEntry? { entries.popLast()?.entry }
 
     mutating func takeNewest() -> Stored? { entries.popLast() }
+
+    /// The entry a job left at `order`, for the undo that waited for that job.
+    mutating func take(at order: Int) -> Stored? {
+        guard let index = entries.lastIndex(where: { $0.order == order }) else { return nil }
+        return entries.remove(at: index)
+    }
 }
 
 /// Takes back one entry: first every step is checked as it will run, backwards, against the places as the

@@ -42,6 +42,8 @@ public final class OperationCenter {
         var beforeRun: (@Sendable (Int) -> Void)?
         /// After the questions before the start, once their result is posted to the main thread.
         var afterPrepare: (@Sendable (Int) -> Void)?
+        /// Before a transfer prepares, on its own thread.
+        var beforePrepare: (@Sendable (Int) -> Void)?
         /// For every progress value the work reports, after the gate has it.
         var progressOffered: (@Sendable (Int, TransferProgress) -> Void)?
         var beforeCleaning: (@Sendable (URL) -> Void)?
@@ -73,15 +75,15 @@ public final class OperationCenter {
     var lanes: [String: DispatchQueue] = [:]
     /// One serial queue per volume for cleaning leftovers, apart from every lane.
     var cleaners: [String: DispatchQueue] = [:]
-    /// Undos not yet handed to their lane, in the order of the calls.
+    /// Undos not yet handed to their lane, in the order of the calls: bound to an entry, or still waiting for
+    /// the job they are bound to.
     var undoLine: [JobRecord] = []
     /// The undo on its lane, until it ends.
     var runningUndo: Int?
-    /// Undos that wait for a job the user started after the newest entry, in the order of the calls; they have
-    /// not taken an entry yet.
-    var waitingUndos: [WaitingUndo] = []
-    /// While above zero, waiting undos stay where they are: a job is ending, or every job is being cancelled.
-    var undoHold = 0
+    /// Ends that have begun and not finished: undos that let go of their job end only after them.
+    var endDepth = 0
+    /// While undos that let go of their job are ended, so that this is not started again from inside.
+    var isSettlingUndos = false
     let queue = DispatchQueue(label: "net.erchen.finderchen.queue", qos: .userInitiated)
     /// Folders whose leftovers were cleaned since the start.
     var cleanedFolders: Set<String> = []
@@ -102,11 +104,10 @@ public final class OperationCenter {
 
     public var jobs: [Job] { order.compactMap { records[$0]?.job } }
 
-    /// What ⌘Z takes back next: the job it would wait for, else the newest entry, after what the undos that wait
-    /// already will take.
+    /// What ⌘Z takes back next: the newest job on its way that no undo waits for yet, else the newest entry.
+    /// `undo` is bound to exactly this.
     public var undoAction: UndoEntry.Action? {
-        let coming = awaitedJobs(before: nextID).map(\.action) + history.actions
-        return coming.dropFirst(waitingUndos.count).first
+        (unboundJobs().map(\.action) + history.actions).first
     }
 
     /// Whether a job that reads from or writes to the volume has not ended, waiting and preparing ones included.
@@ -201,6 +202,7 @@ public final class OperationCenter {
             let control = record.control
             // Never on a lane or the queue: a question must not wait for other jobs, nor block them.
             DispatchQueue.global(qos: .userInitiated).async {
+                hooks.beforePrepare?(id)
                 let lane: Result<Lane, Error>
                 do {
                     try transfer.prepare()
@@ -222,27 +224,35 @@ public final class OperationCenter {
         }
     }
 
-    /// Takes back the newest entry; `nil` when there is none. ⌘Z means what the user did last: while a job the user
-    /// started after the newest entry is still on its way at once (not queued, paused or asking), the undo waits
-    /// for it and then takes the newest entry. Otherwise the entry is taken at the call, so a second call takes
-    /// the entry before it. Undos run one at a time in the order of the calls; what one could not take back goes
-    /// back to its place in the history, and the undos waiting behind it then end untouched.
+    /// Takes back what `undoAction` names at the call; `nil` when there is nothing. That is either the newest
+    /// entry, taken at once, so a second call takes the one before it, or a job the user started after the newest
+    /// entry that is still on its way at once (not queued, paused or asking). An undo bound to a job waits for it
+    /// alone and takes back its entry; when the job leaves none, or is queued, paused or asks while the undo waits,
+    /// the undo answers `nil` and touches nothing. Undos run one at a time in the order of the calls; one that waits
+    /// holds back those behind it. What one could not take back goes back to its place in the history, and the
+    /// undos behind it then end untouched.
     public func undo(decider: TransferDecider) async -> OperationOutcome? {
-        if waitingUndos.isEmpty, awaitedJobs(before: nextID).isEmpty {
-            guard let taken = history.takeNewest() else { return nil }
+        if let job = unboundJobs().first {
             return await withCheckedContinuation { continuation in
-                let record = makeRecord(.undo, action: taken.entry.action, folder: Self.folder(of: taken.entry), places: [])
-                line(record, taken: taken, decider: decider, continuation)
+                let record = makeRecord(.undo, action: job.action, folder: job.folder, places: [])
+                record.notStarted = (JobReport(), { continuation.resume(returning: Self.cancelled) })
+                record.waitsFor = .job(job.id)
+                record.bindUndo = { [unowned self, unowned record] taken in
+                    line(record, taken: taken, decider: decider, continuation)
+                }
+                record.answerNothing = { continuation.resume(returning: nil) }
+                undoLine.append(record)
+                notify()
+                launchNextUndo()
             }
         }
+        guard let taken = history.takeNewest() else { return nil }
         return await withCheckedContinuation { continuation in
-            let awaited = awaitedJobs(before: nextID).first
-            let action = undoAction ?? .rename
-            let record = makeRecord(
-                .undo, action: action, folder: awaited?.folder ?? URL(fileURLWithPath: "/"), places: [])
-            record.notStarted = (JobReport(), { continuation.resume(returning: Self.cancelled) })
-            waitingUndos.append(WaitingUndo(record: record, decider: decider, continuation: continuation))
+            let record = makeRecord(.undo, action: taken.entry.action, folder: Self.folder(of: taken.entry), places: [])
+            line(record, taken: taken, decider: decider, continuation)
+            undoLine.append(record)
             notify()
+            launchNextUndo()
         }
     }
 
@@ -281,12 +291,10 @@ public final class OperationCenter {
     }
 
     /// Cancels every job and returns once none runs any more, so no partial name of this process is left. Undos
-    /// that wait end first, untouched: no entry is taken while everything ends.
+    /// in line end first, untouched, from the last one: ending one never lets another start.
     public func cancelAll() async {
-        undoHold += 1
-        for waiting in waitingUndos { cancel(waiting.record.id) }
+        for record in undoLine.reversed() { cancel(record.id) }
         for id in order { cancel(id) }
-        undoHold -= 1
         guard !records.isEmpty else { return }
         await withCheckedContinuation { idleWaiters.append($0) }
     }

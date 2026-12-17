@@ -174,6 +174,14 @@ struct JobReport: @unchecked Sendable {
     }
 }
 
+/// What an undo in line waits for.
+enum UndoWait: Equatable {
+    /// The job it is bound to, to take back its entry.
+    case job(Int)
+    /// Its job left nothing or got queued, paused or asked: it answers `nil`.
+    case nothing
+}
+
 /// One job as the center keeps it. Main actor only.
 @MainActor
 final class JobRecord {
@@ -203,6 +211,12 @@ final class JobRecord {
     var isEnding = false
     /// Undo only: hands the job to the undo lane once the undos before it have ended.
     var launch: (() -> Void)?
+    /// Undo only: what it still waits for before it has an entry; `nil` once bound to one.
+    var waitsFor: UndoWait?
+    /// Undo only, while it waits for a job: binds it to the entry that job left.
+    var bindUndo: ((UndoHistory.Stored) -> Void)?
+    /// Undo only: answers `nil` when it has nothing to take back after all.
+    var answerNothing: (() -> Void)?
     /// Open questions; more than one only for a moment, when the next starts before the end of the last arrived.
     var questions = 0
     var progress = TransferProgress(items: 0, totalItems: 0, bytes: 0, totalBytes: 0)

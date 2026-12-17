@@ -50,8 +50,9 @@ enum FileJobs {
 /// Moves items into the Trash. `prepare` binds every item to the identity it has when the user asks; `run` looks
 /// at each again directly before it goes, because the wait for the lane or a question may take minutes. An item
 /// that is gone by then is no question: what the user wanted away is away. Items on a volume without Trash are
-/// asked about together at the end and deleted for good only while they are still what was shown. Blocks, so it runs off the main thread. `@unchecked Sendable`: `prepare` and `run` run one after
-/// the other, handed over through the main thread.
+/// asked about together at the end and deleted for good only while they are still what was shown. Blocks, so it
+/// runs off the main thread. `@unchecked Sendable`: `prepare` and `run` run one after the other, handed over
+/// through the main thread.
 final class TrashRun: @unchecked Sendable {
     private struct Item {
         let path: ItemPath

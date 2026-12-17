@@ -41,8 +41,10 @@ struct JobEnd {
             case .move: return Strings.moved(placed)
             case .receive: return Strings.received(placed)
             }
-        case let .undo(action):
-            return outcome.isCancelled || outcome.failure != nil ? nil : Strings.undone(action)
+        case .undo:
+            // What the center really took back, never the menu title at the key press.
+            guard let action = outcome.undone, !outcome.isCancelled, outcome.failure == nil else { return nil }
+            return Strings.undone(action)
         case .newFolder:
             return nil
         }
@@ -50,7 +52,8 @@ struct JobEnd {
 
     private static func sheet(for failure: FileFailure, kind: JobKind, outcome: OperationOutcome) -> DialogContent {
         switch kind {
-        case let .undo(action):
+        case .undo:
+            guard let action = outcome.undone else { return .notice(Strings.message(for: failure)) }
             let partly = !outcome.moved.isEmpty || !outcome.placed.isEmpty
             var detail = Strings.message(for: failure)
             if outcome.undoGivenUp { detail += " " + Strings.undoGivenUp }

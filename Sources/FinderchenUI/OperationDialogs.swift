@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 enum JobKind: Equatable {
     case trash
     case transfer(TransferRequest.Kind)
-    case undo(UndoEntry.Action)
+    case undo
     case newFolder
 }
 
