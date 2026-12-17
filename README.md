@@ -6,13 +6,13 @@ finderchen ist ein privates Projekt. Es gibt keinen Support und keine Zusagen, u
 
 ## Was es ist und was nicht
 
-Ziel ist ein Dateimanager, der sich sofort anfühlt: Ordner öffnen, filtern und später umbenennen, kopieren und verschieben ohne spürbare Wartezeit, auch bei Ordnern mit 10.000 Dateien. Mehrere Fenster statt Tabs, Pfadleiste oben, Seitenleiste mit Favoriten und Laufwerken, 24-Punkt-Zeilen.
+Ziel ist ein Dateimanager, der sich sofort anfühlt: Ordner öffnen, filtern, umbenennen, kopieren und verschieben ohne spürbare Wartezeit, auch bei Ordnern mit 10.000 Dateien. Mehrere Fenster statt Tabs, Pfadleiste oben, Seitenleiste mit Favoriten und Laufwerken, 24-Punkt-Zeilen.
 
 Nicht gedacht sind Tabs, Spalten- und Symbolansicht, Inhaltssuche, ein Suchindex und alles, was im Hintergrund Arbeit macht, ohne dass jemand es braucht.
 
 ## Stand
 
-Stufe 1 ist gebaut und gemessen, der Test von Hand steht noch aus. finderchen kann bisher nur ansehen. Es verändert keine Dateien.
+Stufe 1 (ansehen) und Stufe 2 (Dateien ändern) sind gebaut. Die Tests laufen. Die Geschwindigkeit ist nur für Stufe 1 gemessen, und der Test von Hand steht noch aus. finderchen ändert jetzt Dateien: Bis dieser Test gemacht ist, sollte es nur mit Kopien oder Wegwerfdateien benutzt werden.
 
 Das geht jetzt:
 
@@ -24,14 +24,41 @@ Das geht jetzt:
 - Öffnen mit dem Standardprogramm, Quick Look, Kontextmenü
 - Änderungen von außen erscheinen von selbst
 - Hinweis auf den Festplattenvollzugriff beim ersten Start
+- Umbenennen in der Liste: Das Feld liegt über der Zeile, markiert ist der Name ohne Endung. Tab und ⇧Tab gehen zur nächsten und zur vorigen Zeile. Gibt es den Namen schon, bleibt das Feld offen und sagt es. Ein „/“ im Namen gilt wie im Finder, ein „:“ wird abgelehnt.
+- Neuer Ordner mit dem Namen gleich im Bearbeiten
+- Kopieren, Ausschneiden und Einfügen, auch zum und vom Finder und anderen Programmen. Ausgeschnittenes erscheint blass und bleibt liegen, bis es eingefügt ist. Einfügen im selben Ordner macht „Name Kopie“, ⌥⌘V verschiebt das Kopierte hierher.
+- Ziehen zwischen Fenstern, in die Pfadleiste, auf Favoriten und Geräte, in andere Programme (auch in eine Mail), aus anderen Programmen und auf den Papierkorb im Dock. Auf demselben Laufwerk wird verschoben, auf ein anderes kopiert; ⌥ erzwingt Kopieren, ⌘ Verschieben. Zwischen zwei Favoriten legt das Ablegen einen Favoriten an.
+- In den Papierkorb ohne Rückfrage; hat ein Laufwerk keinen, fragt finderchen vor dem endgültigen Löschen.
+- Rückgängig (⌘Z) für Umbenennen, Verschieben, Kopieren, Papierkorb und neuen Ordner, für alle Fenster gemeinsam, bis zum Beenden. Kopien wandern dabei in den Papierkorb.
+- Kopieren und Verschieben über Laufwerke laufen als Aufträge im Hintergrund, nacheinander, eine Schlange für alle Fenster. Die Statusleiste zeigt Fortschritt, Pause und Abbrechen. Kopieren auf demselben APFS-Laufwerk klont und startet sofort.
+- Bei einem Namenskonflikt fragt ein Dialog: beide behalten (der neue heißt „Name 2“), ersetzen, überspringen oder abbrechen, bei zwei Ordnern auch zusammenführen. „Für alle weiteren“ gilt je Art: Dateien, Ordner, gemischt.
+- Beenden mit laufendem Auftrag fragt nach.
+- Lässt sich eine Einstellungsdatei nicht schreiben, sagt die Statusleiste es einmal je Datei und Start. Die Änderung gilt dann nur bis zum Beenden.
 
 Das ist geplant:
 
-- Stufe 2: Umbenennen, Kopieren, Verschieben, Einfügen, Papierkorb, Rückgängig
 - Stufe 3: Suche in Unterordnern, ZIP
 - Stufe 4: „Immer öffnen mit“, finderchen als Standard-Dateimanager, Einstellungen
 
 Der ganze Entwurf steht in `docs/superpowers/specs/2026-12-16-finderchen-design.md`.
+
+## Was finderchen mit Dateien nie tut
+
+- Es überschreibt nichts, ohne zu fragen. Umbenennen, Verschieben und Kopieren legen nie über eine vorhandene Datei. Gibt es den Namen, kommt die Frage.
+- Es löscht nichts endgültig außer dreierlei: eigene vorläufige Dateien, Originale, die beim Verschieben auf ein anderes Laufwerk schon vollständig kopiert sind, und was du in einem Dialog ausdrücklich endgültig löschen lässt.
+- Kopiert wird unter einem vorläufigen Namen im Zielordner und erst am Ende umbenannt. Bricht etwas ab, bleibt keine halbe Datei mit dem richtigen Namen. Reste eines Absturzes räumt finderchen beim nächsten Öffnen des Ordners weg.
+- Wird beim Verschieben auf ein anderes Laufwerk etwas übersprungen oder schlägt es fehl, bleibt das betroffene Original liegen, und die Meldung sagt das.
+- Löschen heißt Papierkorb. Ersetzen legt die alte Datei oder den alten Ordner in den Papierkorb.
+- ⌘Z nimmt nur zurück, was finderchen selbst getan hat, und nur, solange es sich nicht verändert hat. Ist etwas inzwischen verändert worden oder der Platz belegt, bricht finderchen ab und sagt warum, statt zu überschreiben. Der Verlauf gilt bis zum Beenden. Wiederholen gibt es nicht. ⌘Z in einem Textfeld bearbeitet nur den Text.
+- Ändern ist ausgeschaltet, solange ein Ordner noch öffnet, damit nichts im falschen Ordner landet.
+
+## Bekannte Grenzen
+
+- Auf ExFAT und FAT32 gibt es kein Umbenennen, das nie überschreibt. Zwischen der Prüfung, ob der Name frei ist, und dem Umbenennen bleibt ein sehr kleiner Zeitraum, in dem ein anderes Programm eine Datei mit diesem Namen anlegen könnte. Auf APFS und HFS+ gibt es ihn nicht.
+- ⌘Z erkennt eine verschobene Datei an ihrer Dateinummer, bei Dateien auch an einem feinen Erstelldatum. Hat ein Programm die Datei danach neu gespeichert, indem es sie durch eine neue ersetzt, lehnt finderchen das Rückgängig als „verändert“ ab, wenn Dateinummer und Erstelldatum nichts mehr sicher sagen. Das trifft ExFAT und HFS+ und Dokumente mit grobem Erstelldatum; auf APFS geht es in aller Regel.
+- Die gemerkte Sortierung hängt am Pfad. Wird ein Ordner durch einen anderen mit demselben Namen ersetzt, gilt für den neuen die Sortierung des alten.
+- Auf Netzlaufwerken erscheinen Änderungen anderer Rechner erst, wenn das Fenster nach vorn kommt oder du ⌘R drückst.
+- Es gibt kein Wiederholen und keine Rückgängig-Schritte über das Beenden hinaus.
 
 ## Bauen
 
@@ -57,13 +84,19 @@ Die verfügbaren Namen zeigt `security find-identity -v -p codesigning`. Ohne di
 
 ## Tastenkürzel
 
-Diese Kürzel gelten in Stufe 1, so wie sie im Hauptmenü stehen:
+So, wie sie im Hauptmenü stehen:
 
 | Kürzel | Wirkung |
 |---|---|
 | ⌘N | Neues Fenster |
+| ⇧⌘N | Neuer Ordner |
 | ⌘↓, Enter, Doppelklick | Auswahl öffnen |
 | ⌘-Doppelklick | Ordner in neuem Fenster öffnen |
+| ⇧⌘R | Umbenennen; Tab und ⇧Tab gehen darin zur nächsten und zur vorigen Zeile, Esc bricht ab |
+| ⌘X, ⌘C, ⌘V | Ausschneiden, Kopieren, Einfügen |
+| ⌥⌘V | Kopiertes hierher verschieben |
+| ⌘⌫ | In den Papierkorb |
+| ⌘Z | Rückgängig |
 | ⌘Y, Leertaste | Quick Look; darin geht es mit den Pfeiltasten weiter |
 | ⌥⌘C | Pfad kopieren |
 | ⌘E | Laufwerk auswerfen |
@@ -87,9 +120,9 @@ Bedingungen: Alle Ordner liegen warm im Dateisystem-Cache (eben angelegt und meh
 
 Gemessen heißt: Zeilen angeordnet, dargestellt und an den Render-Server übergeben. Was GPU und Bildschirm danach brauchen, ist nicht enthalten.
 
-Ziele: Ordner mit 700 Dateien unter 50 ms, mit 10.000 Dateien unter 100 ms (jeweils bis gezeichnet, Median), Tastendruck im Filter bei 10.000 Dateien unter 16 ms, Scrollen bei 10.000 Dateien mit einem mittleren Bild unter 16,7 ms, Scrollen bei 100.000 Dateien ohne Aussetzer (drei Läufe mit je 100 Seiten; der Median der längsten Bilder je Lauf unter 16,7 ms), Start bis zum Fenster mit Liste unter 500 ms, im Leerlauf weniger als 0,1 s CPU-Zeit in 10 s. Öffnen und Filter bei 100.000 Dateien werden nur zur Information mitgemessen. Alle Ziele zählen für den Exitcode; „Bild“ meint die eigene Arbeit der App, ohne GPU und Bildschirm.
+Ziele: Ordner mit 700 Dateien unter 50 ms, mit 10.000 Dateien unter 100 ms (jeweils bis gezeichnet, Median), Tastendruck im Filter bei 10.000 Dateien unter 16 ms, Scrollen bei 10.000 Dateien mit einem mittleren Bild unter 16,7 ms, Scrollen bei 100.000 Dateien ohne Aussetzer (drei Läufe mit je 100 Seiten; der Median der längsten Bilder je Lauf unter 16,7 ms), Umbenennen bei 10.000 Dateien unter 100 ms (von Return im Feld, bis die Zeile mit dem neuen Namen gezeichnet ist; Zentrale, Watcher und Lesen im Hintergrund sind dabei, soweit die Liste darauf wartet), Start bis zum Fenster mit Liste unter 500 ms, im Leerlauf weniger als 0,1 s CPU-Zeit in 10 s. Öffnen und Filter bei 100.000 Dateien werden nur zur Information mitgemessen. Alle Ziele zählen für den Exitcode; „Bild“ meint die eigene Arbeit der App, ohne GPU und Bildschirm.
 
-Messwerte vom 17.12.2026 auf einem M1 Ultra, zwei Läufe, jeweils der schlechtere Median:
+Messwerte vom 17.12.2026 auf einem M1 Ultra, zwei Läufe, jeweils der schlechtere Median. Sie stammen aus Stufe 1; Stufe 2 ist noch nicht neu gemessen, und „Umbenennen“ ist neu:
 
 | Vorgang | Ziel | Median |
 |---|---|---|
@@ -98,6 +131,7 @@ Messwerte vom 17.12.2026 auf einem M1 Ultra, zwei Läufe, jeweils der schlechter
 | Filter, Tastendruck, 10.000 Dateien | < 16 ms | 11,7 ms |
 | Scrollen, 10.000 Dateien | < 16,7 ms | 8,0 ms |
 | Scrollen, 100.000 Dateien, längstes Bild | < 16,7 ms | 13,5 ms |
+| Umbenennen bis neu gezeichnet, 10.000 Dateien | < 100 ms | noch nicht gemessen |
 | App-Start bis Fenster mit Liste | < 500 ms | 363,2 ms |
 | Leerlauf, CPU-Zeit in 10 s | < 0,1 s | 0,01 s |
 
@@ -111,7 +145,7 @@ swift test
 
 Dieselben Tests laufen bei jedem Push und jedem Pull Request auf GitHub (`.github/workflows/tests.yml`).
 
-Die Tests legen ihre Daten in temporären Ordnern an und fassen weder Standardprogramme noch Papierkorb oder eigene Einstellungen an. Die Tests mit echten Laufwerken (Disk-Images) sind abgeschaltet und laufen nur mit der Umgebungsvariable `FINDERCHEN_DISK_TESTS=1`.
+Die Tests legen ihre Daten in temporären Ordnern an und fassen weder Standardprogramme noch Papierkorb oder eigene Einstellungen an. Die Tests mit echten Laufwerken (Disk-Images, die sie selbst anlegen) sind abgeschaltet und laufen nur mit der Umgebungsvariable `FINDERCHEN_DISK_TESTS=1`.
 
 ## Lizenz
 
