@@ -307,8 +307,8 @@ final class OperationCenterUndoTests: XCTestCase {
         let trashed = await within("trash ended") { await trash.value }
         XCTAssertEqual(trashed?.vanished.map(\.lastPathComponent), ["t"])
         let outcome = await within("undo ended") { await undo.value }
-        XCTAssertNotNil(outcome)
-        XCTAssertNil(outcome ?? nil)
+        // The undo ended (outer value) with nothing to take back (inner nil).
+        guard case .some(.none) = outcome else { return XCTFail("\(String(describing: outcome))") }
         XCTAssertEqual(names(f), ["s"])
         XCTAssertEqual(f.center.undoAction, .rename)
     }

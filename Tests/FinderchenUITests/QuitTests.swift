@@ -347,6 +347,25 @@ final class QuitTests: XCTestCase {
         waitUntil { s.services.isSettled }
     }
 
+    /// The field of a new folder would open by itself during the wait: no user action, so no beep.
+    func testTheFieldOfANewFolderOpensWithoutABeepWhileTheAppQuits() throws {
+        let s = try setup()
+        var beeps = 0
+        s.window.beep = { beeps += 1 }
+        copyThatAsks(s)
+        s.window.pendingNewFolder = (s.url("ziel"), "neu")
+        XCTAssertEqual(s.quitter.shouldTerminate(), .terminateLater)
+        try s.scratch.folder("ziel/neu")
+        s.window.reload()
+        waitUntil { s.window.pendingNewFolder == nil }
+        XCTAssertNil(s.window.renameSession)
+        XCTAssertEqual(beeps, 0)
+        waitUntil { s.question != nil }
+        try XCTUnwrap(s.question).press(.keepGoing)
+        s.dialogs.open[0].press(.skip)
+        waitUntil { s.services.isSettled }
+    }
+
     func testAJobThatHangsOnADriveDoesNotKeepTheAppFromQuitting() throws {
         let s = try setup(endLimit: 0.5)
         let hang = DispatchSemaphore(value: 0)

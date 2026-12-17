@@ -380,6 +380,10 @@ final class JobListView: NSView {
     static let rowHeight: CGFloat = 26
     static let maximumRows = 10
     static let inset: CGFloat = 6
+    /// The rows leave room for a scroller that is always shown ("Rollbalken immer anzeigen"), so it never covers ✕.
+    static var rowsWidth: CGFloat {
+        width - 2 * inset - NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+    }
 
     var perform: ((JobCommand, JobItem.Key) -> Void)?
     /// After a change of the size; the popover follows.
@@ -420,7 +424,7 @@ final class JobListView: NSView {
         for row in rows where !kept.contains(where: { $0 === row }) { row.removeFromSuperview() }
         rows = kept
         let contentHeight = CGFloat(max(rows.count, 1)) * Self.rowHeight
-        content.frame = NSRect(x: 0, y: 0, width: Self.width - 2 * Self.inset, height: contentHeight)
+        content.frame = NSRect(x: 0, y: 0, width: Self.rowsWidth, height: contentHeight)
         for (index, row) in rows.enumerated() {
             row.frame = NSRect(x: 4, y: CGFloat(index) * Self.rowHeight, width: content.frame.width - 8, height: Self.rowHeight)
         }

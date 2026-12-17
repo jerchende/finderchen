@@ -339,6 +339,14 @@ final class JobViewTests: XCTestCase {
         let last = try XCTUnwrap(view.list.row(.job(40)))
         XCTAssertGreaterThan(last.frame.maxY, large.height, "beyond the visible part")
         XCTAssertTrue(last.isDescendant(of: view.list.scrollView))
+        // A scroller that is always shown ("Rollbalken immer anzeigen") never covers ✕.
+        view.list.scrollView.scrollerStyle = .legacy
+        view.list.scrollView.autohidesScrollers = false
+        view.list.layoutSubtreeIfNeeded()
+        let cross = last.convert(last.cancelButton.frame, to: view.list.scrollView)
+        let scroller = try XCTUnwrap(view.list.scrollView.verticalScroller)
+        XCTAssertFalse(scroller.isHidden)
+        XCTAssertLessThanOrEqual(cross.maxX, scroller.frame.minX)
         view.update([job(0)] + (1...2).map { job($0, state: .waiting) })
         XCTAssertEqual(sizes.last?.height, 2 * JobListView.rowHeight + 2 * JobListView.inset)
     }

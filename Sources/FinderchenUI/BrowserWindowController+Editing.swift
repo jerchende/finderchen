@@ -24,9 +24,9 @@ extension BrowserWindowController {
     }
 
     /// Opens the field on `item`. `chain` is the order Tab goes through, kept from the first field of the chain.
-    func beginRename(of item: FileItem, chain: [RenameStop]?) {
+    func beginRename(of item: FileItem, chain: [RenameStop]?, byUser: Bool = true) {
         guard !services.quitGate.isClosed else {
-            beep()
+            if byUser { beep() }
             return
         }
         if let open = renameSession {
@@ -340,7 +340,8 @@ extension BrowserWindowController {
         guard model.state == .loaded, let row = list.items.first(where: { $0.name == pending.name }) else { return }
         pendingNewFolder = nil
         if let open = renameSession, open.phase != .editing { return }
-        beginRename(of: row, chain: nil)
+        // The field opens by itself: refused without a beep while the app quits.
+        beginRename(of: row, chain: nil, byUser: false)
     }
 
     // MARK: Trash
