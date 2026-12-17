@@ -4,29 +4,47 @@ import XCTest
 @testable import FinderchenUI
 
 /// Stands in for `NSFilePromiseReceiver`, which AppKit lets receive only inside a real drop: writes and reports
-/// on the queue it is given, as another app would, after `gate` opens.
+/// on the queue it is given, as another app would, after `gate` opens. Its names and types are what the other app
+/// declares; they need not match what it delivers.
 final class FakePromise: PromisedFile, @unchecked Sendable {
     enum Delivery {
         /// Writes the file into the folder and reports it.
         case file(String, contents: String = "neu")
-        /// Writes a part of the file and reports it with an error.
-        case failure(String)
+        /// Writes a part of the file (unless `writes` is false) and reports it with an error and `reported`, or the
+        /// file's own URL.
+        case failure(String, reported: URL? = nil, writes: Bool = true)
         /// Reports this URL as delivered and writes nothing.
         case report(URL)
         /// Puts a link to `target` into the folder and reports the link.
         case link(String, to: URL)
         /// Writes the file into the folder and reports it through `folder`, a link to our folder.
         case throughLink(String, folder: URL)
+        /// Writes the file into the folder and reports nothing.
+        case unreported(String)
+        /// Waits until the gate opens.
+        case pause(Gate)
     }
 
     let deliveries: [Delivery]
     let gate: Gate?
+    let fileNames: [String]
+    let fileTypes: [String]
     private let lock = NSLock()
     private var askedFolders: [URL] = []
 
-    init(_ deliveries: [Delivery], gate: Gate? = nil) {
+    /// `names` nil: the names of the deliveries, as an app that tells the truth declares them.
+    init(_ deliveries: [Delivery], gate: Gate? = nil, names: [String]? = nil, types: Int? = nil) {
         self.deliveries = deliveries
         self.gate = gate
+        let declared = names ?? deliveries.compactMap { delivery -> String? in
+            switch delivery {
+            case let .file(name, _), let .failure(name, _, _), let .link(name, _), let .throughLink(name, _): name
+            case let .report(url): url.lastPathComponent
+            case .unreported, .pause: nil
+            }
+        }
+        fileNames = declared
+        fileTypes = Array(repeating: "public.data", count: types ?? declared.count)
     }
 
     var folders: [URL] {
@@ -34,8 +52,6 @@ final class FakePromise: PromisedFile, @unchecked Sendable {
         defer { lock.unlock() }
         return askedFolders
     }
-
-    var fileCount: Int { deliveries.count }
 
     func receive(into folder: URL, queue: OperationQueue, reader: @escaping @Sendable (URL, Error?) -> Void) {
         lock.lock()
@@ -51,10 +67,10 @@ final class FakePromise: PromisedFile, @unchecked Sendable {
                     let url = folder.appendingPathComponent(name)
                     try? Data(contents.utf8).write(to: url)
                     reader(url, nil)
-                case let .failure(name):
+                case let .failure(name, reported, writes):
                     let url = folder.appendingPathComponent(name)
-                    try? Data("halb".utf8).write(to: url)
-                    reader(url, CocoaError(.fileWriteUnknown))
+                    if writes { try? Data("halb".utf8).write(to: url) }
+                    reader(reported ?? url, CocoaError(.fileWriteUnknown))
                 case let .report(url):
                     reader(url, nil)
                 case let .link(name, target):
@@ -65,6 +81,10 @@ final class FakePromise: PromisedFile, @unchecked Sendable {
                     try? Data("neu".utf8).write(to: folder.appendingPathComponent(name))
                     try? FileManager.default.createSymbolicLink(at: linked, withDestinationURL: folder)
                     reader(linked.appendingPathComponent(name), nil)
+                case let .unreported(name):
+                    try? Data("neu".utf8).write(to: folder.appendingPathComponent(name))
+                case let .pause(gate):
+                    gate.wait()
                 }
             }
         }
@@ -92,14 +112,16 @@ final class PromiseTests: XCTestCase {
         var dialogs: RecordingPresenter { services.recorded }
 
         /// A drag with one promise item per fake; the window's coordinator gets the fakes at the drop.
-        func drag(_ promises: [FakePromise], on window: BrowserWindowController) -> FakeDrag {
+        func drag(
+            _ promises: [FakePromise], on window: BrowserWindowController, mask: NSDragOperation = FakeDrag.none
+        ) -> FakeDrag {
             let items = promises.map { _ -> NSPasteboardItem in
                 let item = NSPasteboardItem()
                 item.setString("1", forType: NSPasteboard.PasteboardType("com.apple.NSFilePromiseItemMetaData"))
                 return item
             }
             window.drops.promisedFiles = { _ in promises }
-            return FakeDrag(items: items, on: scratch.pasteboard(), mask: FakeDrag.none)
+            return FakeDrag(items: items, on: scratch.pasteboard(), mask: mask)
         }
     }
 
@@ -272,6 +294,134 @@ final class PromiseTests: XCTestCase {
         XCTAssertEqual(s.center.undoAction, .copy(1))
         s.a.undoOperation(nil)
         waitUntil { s.names("b") == ["y.txt"] }
+    }
+
+    // MARK: - How many files come
+
+    func testTheNumberOfFilesComesFromTheirNamesNotFromTheirTypes() throws {
+        let s = try setup()
+        let promise = FakePromise([.file("a.jpg"), .file("b.jpg")], names: ["a.jpg", "b.jpg"], types: 1)
+        XCTAssertTrue(drop(s.drag([promise], on: s.b), on: s.b))
+        done(s)
+        XCTAssertEqual(s.names("b"), ["a.jpg", "b.jpg", "y.txt"])
+        XCTAssertEqual(s.b.list.statusBar.messageText, "2 Objekte abgelegt.")
+    }
+
+    func testWithoutNamesTheTypesCountAndWhatFailsIsCounted() throws {
+        let s = try setup()
+        let promise = FakePromise([
+            .file("a.jpg"), .failure("b.jpg", writes: false), .failure("c.jpg", writes: false),
+        ], names: [], types: 3)
+        XCTAssertTrue(drop(s.drag([promise], on: s.b), on: s.b))
+        waitUntil { s.exists("b/a.jpg") }
+        done(s)
+        XCTAssertEqual(s.names("b"), ["a.jpg", "y.txt"])
+        XCTAssertEqual(s.b.list.statusBar.messageText, "„a.jpg“ abgelegt. 2 Dateien wurden nicht geliefert.")
+    }
+
+    func testAFailedFileIsNamedByItsDeclaredNameNeverByTheURLOfTheError() throws {
+        let s = try setup()
+        let promise = FakePromise([.failure("b.jpg", reported: s.url("elsewhere/secret.txt"))])
+        XCTAssertTrue(drop(s.drag([promise], on: s.b), on: s.b))
+        waitUntil { s.b.list.statusBar.messageText != nil }
+        done(s)
+        XCTAssertEqual(s.b.list.statusBar.messageText, "„b.jpg“ ist nicht angekommen.")
+        XCTAssertEqual(s.names("elsewhere"), ["secret.txt"])
+    }
+
+    func testTheSameFileReportedTwiceLeavesTheMissingOneNamed() throws {
+        let s = try setup()
+        let promise = FakePromise([.file("a.jpg"), .file("a.jpg")], names: ["a.jpg", "b.jpg"])
+        XCTAssertTrue(drop(s.drag([promise], on: s.b), on: s.b))
+        waitUntil { s.exists("b/a.jpg") }
+        done(s)
+        XCTAssertEqual(s.names("b"), ["a.jpg", "y.txt"])
+        XCTAssertEqual(s.b.list.statusBar.messageText, "„a.jpg“ abgelegt. „b.jpg“ ist nicht angekommen.")
+    }
+
+    func testAFileThatComesAfterTheEndIsNamed() throws {
+        let s = try setup()
+        let late = Gate()
+        defer { late.open(times: 2) }
+        let promise = FakePromise([.file("a.jpg"), .pause(late), .file("b.jpg")], names: ["a.jpg"])
+        XCTAssertTrue(drop(s.drag([promise], on: s.b), on: s.b))
+        done(s)
+        XCTAssertEqual(s.b.list.statusBar.messageText, "„a.jpg“ abgelegt.")
+        late.open()
+        waitUntil { s.b.list.statusBar.messageText == "„b.jpg“ ist nicht angekommen." }
+        XCTAssertEqual(s.names("b"), ["a.jpg", "y.txt"])
+    }
+
+    func testWhatLiesInOurFolderWithoutBeingReportedIsNamed() throws {
+        let s = try setup()
+        XCTAssertTrue(drop(s.drag([FakePromise([.unreported("geist.txt"), .file("a.jpg")])], on: s.b), on: s.b))
+        waitUntil { s.exists("b/a.jpg") }
+        done(s)
+        XCTAssertEqual(s.names("b"), ["a.jpg", "y.txt"])
+        XCTAssertEqual(s.b.list.statusBar.messageText, "„a.jpg“ abgelegt. „geist.txt“ ist nicht angekommen.")
+    }
+
+    func testAReceptionThatWaitsForFilesThatNeverComeCanBeFinished() throws {
+        let s = try setup()
+        let promise = FakePromise([.file("a.jpg")], names: ["a.jpg", "b.jpg"])
+        XCTAssertTrue(drop(s.drag([promise], on: s.b), on: s.b))
+        waitUntil { s.services.receptions.entries.first?.expected == 1 }
+        let entry = try XCTUnwrap(s.services.receptions.entries.first)
+        XCTAssertEqual(entry.target.standardizedFileURL, s.url("b").standardizedFileURL)
+        XCTAssertEqual(s.b.list.statusBar.shownText, "Empfange 1 Datei …")
+        entry.finish()
+        done(s)
+        XCTAssertEqual(s.names("b"), ["a.jpg", "y.txt"])
+        XCTAssertEqual(s.b.list.statusBar.messageText, "„a.jpg“ abgelegt. „b.jpg“ ist nicht angekommen.")
+        XCTAssertNil(s.b.list.statusBar.activityText)
+        entry.finish()
+    }
+
+    func testAReceptionWithoutAnyCallbackCanBeFinished() throws {
+        let s = try setup()
+        XCTAssertTrue(drop(s.drag([FakePromise([], names: [], types: 2)], on: s.b), on: s.b))
+        XCTAssertEqual(s.b.list.statusBar.shownText, "Empfange 2 Dateien …")
+        let entry = try XCTUnwrap(s.services.receptions.entries.first)
+        XCTAssertEqual(entry.expected, 2)
+        entry.finish()
+        done(s)
+        XCTAssertEqual(s.names("b"), ["y.txt"])
+        XCTAssertEqual(s.b.list.statusBar.messageText, "2 Dateien wurden nicht geliefert.")
+        XCTAssertNil(s.center.undoAction)
+    }
+
+    func testNamesFromAnotherAppAreShownAsGiven() {
+        XCTAssertEqual(Strings.notDelivered(["a/b:c.jpg"]), "„a/b:c.jpg“ ist nicht angekommen.")
+        XCTAssertEqual(Strings.notDelivered(["x/y", "..", "z"]), "Nicht angekommen: „x/y“, „..“ und „z“.")
+    }
+
+    // MARK: - What the mouse shows
+
+    func testTheOperationShownLiesInsideTheMaskOfTheSource() throws {
+        let s = try setup()
+        let cases: [(NSDragOperation, NSDragOperation)] = [
+            (FakeDrag.none, .copy), (FakeDrag.option, .copy), (FakeDrag.command, .generic), (.move, []), (.link, []),
+        ]
+        for (mask, expected) in cases {
+            let drag = s.drag([FakePromise([.file("a.jpg")])], on: s.b, mask: mask)
+            XCTAssertEqual(settled(s.b, drag), expected, "\(mask)")
+        }
+        let command = s.drag([FakePromise([.file("a.jpg")])], on: s.b, mask: FakeDrag.command)
+        XCTAssertEqual(settled(s.b, command), .generic)
+        XCTAssertTrue(s.b.list.tableView(s.b.list.table, acceptDrop: command, row: -1, dropOperation: .on))
+        waitUntil { s.exists("b/a.jpg") }
+        done(s)
+    }
+
+    /// The answer of the list once the lookup for its folder is in.
+    private func settled(_ window: BrowserWindowController, _ drag: FakeDrag) -> NSDragOperation {
+        let list = window.list
+        var result: NSDragOperation = []
+        let update = { result = list.tableView(list.table, validateDrop: drag, proposedRow: -1, proposedDropOperation: .on) }
+        update()
+        waitUntil { update(); return !window.drops.isAskingAny(drag) }
+        update()
+        return result
     }
 
     func testNothingIsOfferedBeforeTheTargetIsKnownNorForAMixedDragNorWhereNoFolderIs() throws {

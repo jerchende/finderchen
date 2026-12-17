@@ -305,15 +305,30 @@ extension Strings {
     /// In the status bar while promised files of another app arrive.
     static func receiving(_ count: Int) -> String { count == 1 ? "Empfange 1 Datei …" : "Empfange \(count) Dateien …" }
 
-    /// Promised files that did not arrive; `names` as the other app gave them, empty ones are counted.
-    static func notDelivered(_ names: [String]) -> String {
-        let named = names.filter { !$0.isEmpty }.map { URL(fileURLWithPath: "/").appendingPathComponent($0) }
-        if named.count < names.count || named.isEmpty {
-            return names.count == 1 ? "1 Datei ist nicht angekommen." : "\(names.count) Dateien sind nicht angekommen."
+    /// Promised files that did not arrive: `names` as given, quoted and nothing else (empty ones are counted), and
+    /// `unnamed` more whose names are not known.
+    static func notDelivered(_ names: [String], unnamed: Int = 0) -> String {
+        let named = names.filter { !$0.isEmpty }
+        let counted = unnamed + names.count - named.count
+        var parts: [String] = []
+        if named.count == 1 {
+            parts.append("\(given(named[0])) ist nicht angekommen.")
+        } else if !named.isEmpty {
+            let shown = named.prefix(3).map(given)
+            let rest = named.count - shown.count
+            let list = rest > 0 ? shown.joined(separator: ", ") + " und \(rest) weitere" : joined(shown)
+            parts.append("Nicht angekommen: \(list).")
         }
-        return named.count == 1
-            ? "\(quoted(named[0].lastPathComponent)) ist nicht angekommen." : "Nicht angekommen: \(someNames(named))."
+        if counted > 0 {
+            let more = named.isEmpty ? "" : "weitere "
+            parts.append(
+                counted == 1 ? "1 \(more)Datei wurde nicht geliefert." : "\(counted) \(more)Dateien wurden nicht geliefert.")
+        }
+        return parts.joined(separator: " ")
     }
+
+    /// A name another app gave, quoted as it is.
+    private static func given(_ name: String) -> String { "\u{201E}\(name)\u{201C}" }
     static let cancelledSoFar = "Abgebrochen. Bis dahin:"
 
     /// What a job left in place because the user skipped it (after a question or a conflict).

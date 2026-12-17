@@ -71,19 +71,29 @@ public final class ReceivingFolder: @unchecked Sendable {
         return reported == ours || reported == "/private" + ours || "/private" + reported == ours
     }
 
+    /// The names in our folder now, or nil when it cannot be read. Off the main thread.
+    public func names() -> [String]? { OwnTree.names(in: url.path) }
+
     /// Removes our folder with everything still in it, without following links, while it is still the folder that
-    /// was made; nothing outside it is touched. Off the main thread; once.
-    public func remove() {
+    /// was made; nothing outside it is touched. Returns the names that were in it, so that they can be named. Off
+    /// the main thread; once, later calls return nothing.
+    @discardableResult
+    public func remove() -> [String] {
         lock.lock()
         guard !removed else {
             lock.unlock()
-            return
+            return []
         }
         removed = true
         let identity = identity
         lock.unlock()
-        if let identity { OwnTree.remove(url.path, created: identity) }
+        var left: [String] = []
+        if let identity {
+            left = names() ?? []
+            OwnTree.remove(url.path, created: identity)
+        }
         partials.release(name)
+        return left
     }
 }
 

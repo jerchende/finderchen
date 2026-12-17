@@ -4,16 +4,16 @@ import FinderchenKit
 /// A file promised by another app (Mail attachments, Photos): `NSFilePromiseReceiver` in the app, a fake in tests,
 /// because AppKit only receives inside a real drop.
 protocol PromisedFile: AnyObject {
-    /// How many files the promise delivers: `reader` is called that many times.
-    var fileCount: Int { get }
-    /// Asks the other app to write into `folder`; `reader` runs on `queue` once per file, with an error when that
-    /// file failed. Only inside the drop.
+    /// The types of the promised files. Apple does not guarantee one per file.
+    var fileTypes: [String] { get }
+    /// The names of the promised files, known once `receive` was called; may be empty.
+    var fileNames: [String] { get }
+    /// Asks the other app to write into `folder`; `reader` runs on `queue` once per file as it comes, with an error
+    /// when that file failed (then the URL means nothing). Only inside the drop.
     func receive(into folder: URL, queue: OperationQueue, reader: @escaping @Sendable (URL, Error?) -> Void)
 }
 
 extension NSFilePromiseReceiver: PromisedFile {
-    var fileCount: Int { max(fileTypes.count, 1) }
-
     func receive(into folder: URL, queue: OperationQueue, reader: @escaping @Sendable (URL, Error?) -> Void) {
         receivePromisedFiles(atDestination: folder, options: [:], operationQueue: queue) { url, error in
             reader(url, error)
@@ -21,39 +21,68 @@ extension NSFilePromiseReceiver: PromisedFile {
     }
 }
 
-/// How many receptions of promised files are open, by target folder; quitting and ejecting ask here (Task 12).
+/// The receptions of promised files that are open, one entry each; quitting and ejecting ask here, and the ✕ in the
+/// status bar ends one (Task 12).
 @MainActor
 final class OpenReceptions {
-    private(set) var open: [String: Int] = [:]
+    /// One open reception.
+    final class Entry {
+        /// The folder the files go into.
+        let target: URL
+        /// How many files it still waits for.
+        fileprivate(set) var expected: Int
+        private let end: () -> Void
 
-    func began(_ target: URL) { open[target.standardizedFileURL.path, default: 0] += 1 }
+        fileprivate init(target: URL, expected: Int, end: @escaping () -> Void) {
+            self.target = target
+            self.expected = expected
+            self.end = end
+        }
 
-    func ended(_ target: URL) {
-        let key = target.standardizedFileURL.path
-        open[key, default: 1] -= 1
-        if open[key] == 0 { open[key] = nil }
+        /// Ends the reception now, as if the files still missing had failed: what was reported is placed, the rest
+        /// is named, and our folder goes. Nothing happens once the reception has ended.
+        func finish() { end() }
     }
 
-    var count: Int { open.values.reduce(0, +) }
+    private(set) var entries: [Entry] = []
+
+    fileprivate func began(_ entry: Entry) { entries.append(entry) }
+    fileprivate func ended(_ entry: Entry) { entries.removeAll { $0 === entry } }
+
+    var count: Int { entries.count }
 
     /// Receptions into folders on the volume that `volume` is the root of.
-    func count(on volume: URL) -> Int {
-        open.filter { volume.contains(URL(fileURLWithPath: $0.key, isDirectory: true)) }.values.reduce(0, +)
-    }
+    func count(on volume: URL) -> Int { entries.filter { volume.contains($0.target.standardizedFileURL) }.count }
 }
 
 /// What one drop of promises has received so far; touched on the main thread only.
 private final class Reception: @unchecked Sendable {
-    let folder: ReceivingFolder
-    var waiting: Int
-    var delivered: [URL] = []
-    /// The names the other app gave for files that failed, as reported.
-    var failed: [String] = []
-
-    init(folder: ReceivingFolder, waiting: Int) {
-        self.folder = folder
-        self.waiting = waiting
+    /// One promise of the drop.
+    struct Promise {
+        /// The names it declared, as given.
+        var names: [String]
+        /// How many calls it is waited for: one per name, else one per type, at least one.
+        var expected: Int
+        var calls = 0
+        /// The names of the files it reported as delivered, as given.
+        var reported: [String] = []
     }
+
+    let folder: ReceivingFolder
+    let work: DispatchQueue
+    var promises: [Promise] = []
+    /// Every URL reported as delivered, in order.
+    var delivered: [URL] = []
+    /// Everything has come, or the reception was finished: what comes now is late.
+    var isComplete = false
+    var entry: OpenReceptions.Entry?
+
+    init(folder: ReceivingFolder, work: DispatchQueue) {
+        self.folder = folder
+        self.work = work
+    }
+
+    var outstanding: Int { promises.reduce(0) { $0 + max($1.expected - $1.calls, 0) } }
 }
 
 extension BrowserWindowController {
@@ -62,8 +91,9 @@ extension BrowserWindowController {
     /// Receives `promises` into a folder of ours directly in `target`, then hands what arrived to a `.receive`
     /// transfer, so that names that are taken are asked about, and ⌘Z puts them into the Trash. The `mkdir` of our
     /// folder is the one file access on the main thread (ruling R30); when it fails, the drop is refused and the
-    /// sheet names the reason. After that the main thread waits for nothing, and our folder goes in the end
-    /// whatever happens. Returns whether the drop was taken.
+    /// sheet names the reason. After that the main thread waits for nothing; the reception ends when every promised
+    /// file has been called in, or when its entry in `OpenReceptions` is finished, and our folder goes in the end
+    /// whatever happens. Nothing is lost without a word. Returns whether the drop was taken.
     func receive(_ promises: [PromisedFile], into target: URL) -> Bool {
         guard !promises.isEmpty else { return false }
         let folder: ReceivingFolder
@@ -76,54 +106,112 @@ extension BrowserWindowController {
         }
         let work = DispatchQueue(label: "net.erchen.finderchen.receive", qos: .userInitiated)
         work.async { folder.bind() }
-        let expected = promises.reduce(0) { $0 + $1.fileCount }
-        let reception = Reception(folder: folder, waiting: expected)
-        services.receptions.began(target)
-        receivingFiles += expected
+        let reception = Reception(folder: folder, work: work)
         let queue = OperationQueue()
         queue.qualityOfService = .userInitiated
-        for promise in promises {
+        for (index, promise) in promises.enumerated() {
             promise.receive(into: folder.url, queue: queue) { [self] url, error in
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         // The window is held until the reception ends, also when it closes meanwhile.
-                        self.arrived(url, failed: error != nil, in: reception, work: work)
+                        self.arrived(url, failed: error != nil, promise: index, in: reception)
                     }
                 }
             }
         }
+        // The names are known now; the number of types need not be the number of files.
+        reception.promises = promises.map { promise in
+            let names = promise.fileNames
+            return Reception.Promise(names: names, expected: names.isEmpty ? max(promise.fileTypes.count, 1) : names.count)
+        }
+        let entry = OpenReceptions.Entry(target: target, expected: reception.outstanding) { [self] in
+            self.complete(reception)
+        }
+        reception.entry = entry
+        services.receptions.began(entry)
+        receivingFiles += reception.outstanding
         return true
     }
 
-    private func arrived(_ url: URL, failed: Bool, in reception: Reception, work: DispatchQueue) {
-        guard reception.waiting > 0 else { return }
-        reception.waiting -= 1
-        receivingFiles -= 1
-        if failed { reception.failed.append(url.lastPathComponent) } else { reception.delivered.append(url) }
-        guard reception.waiting == 0 else { return }
+    private func arrived(_ url: URL, failed: Bool, promise index: Int, in reception: Reception) {
+        guard !reception.isComplete else {
+            // Too late to be placed: said so. The URL of an error means nothing.
+            let name = failed ? "" : url.lastPathComponent
+            showEnd(status: Strings.notDelivered([name]))
+            return
+        }
+        let before = reception.outstanding
+        reception.promises[index].calls += 1
+        if !failed {
+            reception.promises[index].reported.append(url.lastPathComponent)
+            reception.delivered.append(url)
+        }
+        let left = reception.outstanding
+        receivingFiles -= before - left
+        reception.entry?.expected = left
+        if left == 0 { complete(reception) }
+    }
+
+    /// Every file has been called in, or the reception is finished: what was reported and lies in our folder goes
+    /// on to the target.
+    private func complete(_ reception: Reception) {
+        guard !reception.isComplete else { return }
+        reception.isComplete = true
+        receivingFiles -= reception.outstanding
+        reception.entry?.expected = 0
         let folder = reception.folder
         let reported = reception.delivered
-        work.async {
+        reception.work.async {
             let used = folder.delivered(reported)
+            let present = folder.names() ?? []
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self.received(used, of: reception, work: work) }
+                MainActor.assumeIsolated { self.received(used, present: present, of: reception) }
             }
         }
     }
 
-    /// Everything has arrived or failed: what lies in our folder goes into the target; the rest is named.
-    private func received(_ used: [URL], of reception: Reception, work: DispatchQueue) {
+    /// What lies in our folder goes into the target; everything else is named: what was reported but is not in our
+    /// folder, what did not come of what was declared (by name when the names tell, else by number), and what lies
+    /// in our folder without having been reported.
+    private func received(_ used: [URL], present: [String], of reception: Reception) {
         let folder = reception.folder
         let usedNames = Set(used.map(\.lastPathComponent))
-        // Files arrive in any order; the message names them in the order of the list.
-        let lost = (reception.failed + reception.delivered.map(\.lastPathComponent).filter { !usedNames.contains($0) })
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        let note = lost.isEmpty ? nil : Strings.notDelivered(lost)
+        var lost: [String] = []
+        var unnamed = 0
+        for url in reception.delivered where !usedNames.contains(url.lastPathComponent) && !lost.contains(url.lastPathComponent) {
+            lost.append(url.lastPathComponent)
+        }
+        for promise in reception.promises {
+            let came = Set(promise.reported)
+            let missing = max(promise.expected - came.count, 0)
+            var remaining = promise.names
+            for name in came { if let index = remaining.firstIndex(of: name) { remaining.remove(at: index) } }
+            if !promise.names.isEmpty, remaining.count == missing {
+                lost += remaining.filter { !lost.contains($0) }
+            } else {
+                unnamed += missing
+            }
+        }
+        let reportedNames = Set(reception.promises.flatMap(\.reported))
+        let strays = present.filter { !reportedNames.contains($0) && !lost.contains($0) }
+        // What lies there unreported most likely is what came without a name.
+        unnamed = max(unnamed - strays.count, 0)
+        let shown = (lost + strays.map(FileNames.shown)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        let note = shown.isEmpty && unnamed == 0 ? nil : Strings.notDelivered(shown, unnamed: unnamed)
+        let named = reportedNames.union(lost).union(strays).union(usedNames)
         let receptions = services.receptions
-        let finish = {
-            work.async {
-                folder.remove()
-                DispatchQueue.main.async { MainActor.assumeIsolated { receptions.ended(folder.target) } }
+        let finish = { [self] in
+            reception.work.async {
+                let left = folder.remove()
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        if let entry = reception.entry { receptions.ended(entry) }
+                        reception.entry = nil
+                        // Written after the end without a word: named before it went.
+                        let unseen = left.filter { !named.contains($0) }.map(FileNames.shown)
+                        if !unseen.isEmpty { self.showEnd(status: Strings.notDelivered(unseen.sorted())) }
+                    }
+                }
             }
         }
         guard !used.isEmpty, transfer(used, kind: .receive, into: folder.target, note: note, ended: finish) else {
