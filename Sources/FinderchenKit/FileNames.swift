@@ -31,8 +31,8 @@ public enum FileNames {
         return candidate
     }
 
-    /// "A.pdf" becomes "A 2.pdf", "A 2.pdf" becomes "A 3.pdf". Only numbers below 1000 count as
-    /// a counter, so "Foto 2024.jpg" becomes "Foto 2024 2.jpg".
+    /// "A.pdf" becomes "A 2.pdf", "A 2.pdf" becomes "A 3.pdf". Only numbers below 1000 without a
+    /// leading zero count as a counter, so "Foto 2024.jpg" becomes "Foto 2024 2.jpg" and "A 007" becomes "A 007 2".
     public static func numberedName(of name: String, isFolder: Bool, isTaken: (String) -> Bool) -> String {
         let (base, ext) = split(name, isFolder: isFolder)
         let (root, current) = trailingNumber(of: base)
@@ -62,7 +62,8 @@ public enum FileNames {
     private static func trailingNumber(of base: String) -> (root: String, number: Int?) {
         guard let space = base.lastIndex(of: " ") else { return (base, nil) }
         let digits = base[base.index(after: space)...]
-        guard (1...3).contains(digits.count), digits.allSatisfy({ $0.isASCII && $0.isNumber }),
+        // A counter has no leading zero: "A 007" is a name, and its next one is "A 007 2".
+        guard (1...3).contains(digits.count), digits.first != "0", digits.allSatisfy({ $0.isASCII && $0.isNumber }),
               let value = Int(digits), value >= 1 else { return (base, nil) }
         return (String(base[..<space]), value)
     }

@@ -277,4 +277,33 @@ final class WindowManagerTests: XCTestCase {
         XCTAssertFalse(volume.contains(URL(fileURLWithPath: "/Volumes/Backup 2/x")))
         XCTAssertFalse(volume.contains(URL(fileURLWithPath: "/Volumes")))
     }
+
+    /// Who holds a closed window in a test process is the autorelease pool of the test method: AppKit and our code
+    /// hand out the controller and the window autoreleased, and a test that spins the run loop itself never drains that
+    /// pool (`leaks --traceTree` on a closed controller shows `@autoreleasepool content` as a direct holder). The app
+    /// drains one per event, so it lets go. This test keeps all of the app's own holders honest: with the pool drained, a
+    /// closed window, its controller and its list are all gone, also after rows, a selection and a Trash job.
+    func testClosedWindowIsReleasedOnceThePoolIsDrained() throws {
+        let scratch = try Scratch()
+        let folder = try scratch.folder("a")
+        try scratch.file("a/x.txt", size: 3)
+        let services = try testServices(scratch)
+        let manager = WindowManager(services: services, showsWindows: false)
+        weak var controller: BrowserWindowController?
+        weak var window: NSWindow?
+        weak var list: FileListController?
+        autoreleasepool {
+            let opened = manager.newWindow(at: folder)
+            opened.waitForRows(of: folder)
+            opened.list.showSelection(["x.txt"])
+            opened.moveToTrash(nil)
+            waitUntil { opened.list.statusBar.messageText != nil }
+            controller = opened
+            window = opened.window
+            list = opened.list
+            opened.window?.close()
+        }
+        waitUntil { controller == nil && window == nil && list == nil }
+        XCTAssertTrue(manager.controllers.isEmpty)
+    }
 }

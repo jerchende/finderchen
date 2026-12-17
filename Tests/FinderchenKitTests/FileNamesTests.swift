@@ -28,6 +28,15 @@ final class FileNamesTests: XCTestCase {
         XCTAssertEqual(FileNames.numberedName(of: "Version 1.0", isFolder: true) { _ in false }, "Version 1.0 2")
     }
 
+    func testLeadingZerosBelongToTheName() {
+        XCTAssertEqual(FileNames.numberedName(of: "A 007", isFolder: true) { _ in false }, "A 007 2")
+        XCTAssertEqual(FileNames.numberedName(of: "Foto 007.jpg", isFolder: false) { _ in false }, "Foto 007 2.jpg")
+        XCTAssertEqual(FileNames.numberedName(of: "A 0", isFolder: true) { _ in false }, "A 0 2")
+        XCTAssertEqual(FileNames.numberedName(of: "A 7", isFolder: true) { _ in false }, "A 8")
+        XCTAssertEqual(FileNames.numberedName(of: "A 007 2", isFolder: true) { _ in false }, "A 007 3")
+        XCTAssertEqual(FileNames.copyName(of: "A 007", isFolder: true) { _ in false }, "A 007 Kopie")
+    }
+
     func testTypedNames() throws {
         XCTAssertEqual(try FileNames.typed("a/b"), "a:b")
         XCTAssertEqual(FileNames.shown("a:b"), "a/b")
