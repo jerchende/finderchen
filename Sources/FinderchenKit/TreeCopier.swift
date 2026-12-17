@@ -1,0 +1,398 @@
+import Darwin
+import Foundation
+
+/// The user's answer to a failure of one item.
+public enum FailureChoice: Sendable {
+    case skip, retry, cancel
+}
+
+/// One item that was copied completely, with what `lstat` said about its source before copying.
+/// A move removes an original only while it still matches this stamp.
+public struct CopiedEntry: Equatable, Sendable {
+    public let source: URL
+    public let stamp: FileStamp
+    public let isFolder: Bool
+}
+
+public struct CopyResult: Equatable, Sendable {
+    /// Everything copied, parents before their children. Skipped items are not in here.
+    public var entries: [CopiedEntry]
+    /// Items that were skipped; the children of a skipped folder are covered by the folder.
+    public var skipped: [URL]
+    /// Lock flags of the root that the copy does not carry yet, because they would block renaming it.
+    /// The caller sets them after the final rename; 0 when there are none.
+    public var rootFlags: UInt32
+}
+
+/// Copies one file, link or folder tree. A failing item asks `onFailure` and does not end the rest.
+/// Every item is created exclusively, nothing is ever overwritten. Whenever `copy` throws, nothing of the
+/// target is left; it only ever deletes what it created itself in this call.
+public struct TreeCopier {
+    let control: OperationControl
+    let onBytes: (Int64) -> Void
+    let onFailure: (FileFailure) -> FailureChoice
+    /// Off only in tests, to reach the progress of a real copy on one volume.
+    var allowsCloning = true
+
+    /// `onBytes` gets increments of copied file data (regular files only); they add up to the size of what
+    /// was copied in the end, so a retried or skipped file may give negative increments.
+    public init(
+        control: OperationControl, onBytes: @escaping (Int64) -> Void,
+        onFailure: @escaping (FileFailure) -> FailureChoice
+    ) {
+        self.control = control
+        self.onBytes = onBytes
+        self.onFailure = onFailure
+    }
+
+    /// Copies `source` to `target`, which must not exist yet: then it throws `.taken` and touches nothing.
+    /// Synchronous, for a background queue. Throws `Cancelled` after a cancel or a `.cancel` answer.
+    public func copy(_ source: URL, to target: URL) throws -> CopyResult {
+        var info = stat()
+        if lstat(target.path, &info) == 0 { throw FileFailure(url: target, reason: .taken) }
+        let run = CopyRun(self, root: target)
+        do {
+            try run.copy(source, to: target)
+        } catch is TakenRoot {
+            throw FileFailure(url: target, reason: .taken)
+        } catch {
+            run.removeCreatedRoot()
+            throw error
+        }
+        return run.result
+    }
+}
+
+/// The root's name got taken after the start: nothing was created, so nothing may be removed.
+private struct TakenRoot: Error {}
+
+/// An item by URL, for results and messages, and by path, for the system calls. A URL turns names into their
+/// decomposed Unicode form, so paths of children are built from the names as the folder listed them.
+private struct Place {
+    let url: URL
+    let path: String
+
+    init(_ url: URL) {
+        self.url = url
+        path = url.path
+    }
+
+    private init(url: URL, path: String) {
+        self.url = url
+        self.path = path
+    }
+
+    func child(_ name: String) -> Place {
+        Place(url: url.appendingPathComponent(name, isDirectory: false), path: path + "/" + name)
+    }
+}
+
+/// Flags that make the kernel refuse a rename.
+private let blockingFlags = UInt32(UF_IMMUTABLE | UF_APPEND | SF_IMMUTABLE | SF_APPEND)
+
+/// One call of `TreeCopier.copy`. Walks with its own stack, so depth costs no recursion and no open folders.
+private final class CopyRun {
+    private struct Folder {
+        let source: Place
+        let target: Place
+        var names: [String]  // still to copy, last first
+        let isRoot: Bool
+        let entryCount: Int  // entries and skipped before this folder, to undo it when it is skipped
+        let skippedCount: Int
+        let bytesBefore: Int64
+    }
+
+    private let copier: TreeCopier
+    private let root: Place
+    private var folders: [Folder] = []
+    private var createdRoot = false
+    private var bytes: Int64 = 0
+    private let progress: FileProgress
+    private(set) var result = CopyResult(entries: [], skipped: [], rootFlags: 0)
+
+    init(_ copier: TreeCopier, root: URL) {
+        self.copier = copier
+        self.root = Place(root)
+        progress = FileProgress(control: copier.control)
+        progress.report = { [unowned self] amount in report(amount) }
+    }
+
+    func copy(_ source: URL, to target: URL) throws {
+        try copyItem(Place(source), to: root, isRoot: true)
+        while !folders.isEmpty {
+            if let name = folders[folders.count - 1].names.popLast() {
+                let folder = folders[folders.count - 1]
+                try copyItem(folder.source.child(name), to: folder.target.child(name), isRoot: false)
+            } else {
+                try finishFolder()
+            }
+        }
+    }
+
+    func removeCreatedRoot() {
+        if createdRoot { Self.removeTree(root.path) }
+        createdRoot = false
+    }
+
+    private func report(_ amount: Int64) {
+        guard amount != 0 else { return }
+        bytes += amount
+        copier.onBytes(amount)
+    }
+
+    /// Runs `attempt` until it works (true), is skipped (false) or cancelled (throws).
+    private func withAnswers(_ attempt: () throws -> Void) throws -> Bool {
+        while true {
+            try copier.control.checkpoint()
+            do {
+                try attempt()
+                return true
+            } catch let failure as FileFailure {
+                switch copier.onFailure(failure) {
+                case .retry: continue
+                case .skip: return false
+                case .cancel: throw Cancelled()
+                }
+            }
+        }
+    }
+
+    private func copyItem(_ source: Place, to target: Place, isRoot: Bool) throws {
+        let done = try withAnswers {
+            var info = stat()
+            guard lstat(source.path, &info) == 0 else { throw FileFailure(url: source.url, errno: errno) }
+            switch info.st_mode & S_IFMT {
+            case S_IFDIR: try startFolder(source, to: target, info: info, isRoot: isRoot)
+            case S_IFREG, S_IFLNK: try copyFile(source, to: target, info: info, isRoot: isRoot)
+            default: throw FileFailure(url: source.url, reason: .unsupportedKind)
+            }
+        }
+        if !done { result.skipped.append(source.url) }
+    }
+
+    // MARK: - Files and links
+
+    private func copyFile(_ source: Place, to target: Place, info: stat, isRoot: Bool) throws {
+        try ensureFree(target, isRoot: isRoot)
+        let before = FileStamp(info)
+        progress.start()
+        let status = copyfile(source.path, target.path, progress.state, copyfile_flags_t(flags))
+        let code = errno
+        if status != 0 {
+            // The name was free before, so whatever is there now is this copy's remainder.
+            if code != EEXIST { Self.removeTree(target.path) }
+            report(-progress.reported)
+            if progress.wasCancelled { throw Cancelled() }
+            if code == EEXIST { throw isRoot ? TakenRoot() : FileFailure(url: target.url, reason: .taken) as Error }
+            throw FileFailure(url: source.url, errno: code)
+        }
+        if isRoot { createdRoot = true }
+        let size = info.st_mode & S_IFMT == S_IFREG ? before.size : 0
+        report(size - progress.reported)  // a clone reports nothing on the way
+
+        var after = stat()
+        let changed = lstat(source.path, &after) != 0 ? FileFailure(url: source.url, errno: errno)
+            : FileStamp(after) != before ? FileFailure(url: source.url, reason: .changed) : nil
+        if let failure = changed ?? (isRoot ? unblockRoot(target, source: source) : nil) {
+            Self.removeTree(target.path)
+            if isRoot { createdRoot = false }
+            report(-size)
+            throw failure
+        }
+        result.entries.append(CopiedEntry(source: source.url, stamp: before, isFolder: false))
+    }
+
+    private var flags: Int32 {
+        COPYFILE_ALL | COPYFILE_NOFOLLOW | COPYFILE_EXCL | (copier.allowsCloning ? COPYFILE_CLONE : 0)
+    }
+
+    /// Two names can meet in one folder of the target (`A` and `a` on a case-insensitive drive).
+    private func ensureFree(_ target: Place, isRoot: Bool) throws {
+        var info = stat()
+        guard lstat(target.path, &info) != 0 else {
+            if isRoot { throw TakenRoot() }
+            throw FileFailure(url: target.url, reason: .taken)
+        }
+    }
+
+    /// `copyfile` copied the root's lock; it moves into `rootFlags` so the copy can still be renamed.
+    private func unblockRoot(_ target: Place, source: Place) -> FileFailure? {
+        var info = stat()
+        guard lstat(target.path, &info) == 0 else { return FileFailure(url: source.url, errno: errno) }
+        let blocking = info.st_flags & blockingFlags
+        guard blocking != 0 else { return nil }
+        guard lchflags(target.path, info.st_flags & ~blocking) == 0 else { return FileFailure(url: source.url, errno: errno) }
+        result.rootFlags = blocking
+        return nil
+    }
+
+    // MARK: - Folders
+
+    /// Lists the folder and creates its copy (`0700` until its own rights come last).
+    private func startFolder(_ source: Place, to target: Place, info: stat, isRoot: Bool) throws {
+        guard let names = Self.names(in: source.path) else { throw FileFailure(url: source.url, errno: errno) }
+        if mkdir(target.path, 0o700) != 0 {
+            let code = errno
+            if code == EEXIST { throw isRoot ? TakenRoot() : FileFailure(url: target.url, reason: .taken) as Error }
+            throw FileFailure(url: isRoot ? target.url : source.url, errno: code)
+        }
+        if isRoot { createdRoot = true }
+        folders.append(
+            Folder(
+                source: source, target: target,
+                names: names.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }.reversed(),
+                isRoot: isRoot, entryCount: result.entries.count, skippedCount: result.skipped.count,
+                bytesBefore: bytes))
+        result.entries.append(CopiedEntry(source: source.url, stamp: FileStamp(info), isFolder: true))
+    }
+
+    /// After its contents: attributes, rights, dates, ACL and flags, so that none of them blocks filling it.
+    /// When this is skipped, the copy of the whole folder goes away again.
+    private func finishFolder() throws {
+        let folder = folders[folders.count - 1]
+        let done = try withAnswers { try self.applyFolderMetadata(folder) }
+        folders.removeLast()
+        guard !done else { return }
+        Self.removeTree(folder.target.path)
+        if folder.isRoot { createdRoot = false }
+        result.entries.removeSubrange(folder.entryCount...)
+        result.skipped.removeSubrange(folder.skippedCount...)
+        result.skipped.append(folder.source.url)
+        report(folder.bytesBefore - bytes)
+    }
+
+    private func applyFolderMetadata(_ folder: Folder) throws {
+        let fail = { (code: Int32) in FileFailure(url: folder.source.url, errno: code) }
+        let from = open(folder.source.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard from >= 0 else { throw fail(errno) }
+        defer { close(from) }
+        let to = open(folder.target.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard to >= 0 else { throw fail(errno) }
+        defer { close(to) }
+        var info = stat()
+        guard fstat(from, &info) == 0 else { throw fail(errno) }
+
+        // Attributes need write access, which the folder's own rights may take away.
+        guard fcopyfile(from, to, nil, copyfile_flags_t(COPYFILE_XATTR)) == 0 else { throw fail(errno) }
+        guard fchmod(to, info.st_mode & 0o7777) == 0 else { throw fail(errno) }
+        var list = attrlist()
+        list.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        list.commonattr = attrgroup_t(ATTR_CMN_CRTIME | ATTR_CMN_MODTIME | ATTR_CMN_ACCTIME)
+        var times = (info.st_birthtimespec, info.st_mtimespec, info.st_atimespec)
+        if fsetattrlist(to, &list, &times, MemoryLayout.size(ofValue: times), 0) != 0 {
+            // Some file systems keep no creation date.
+            var plain = [info.st_atimespec, info.st_mtimespec]
+            guard futimens(to, &plain) == 0 else { throw fail(errno) }
+        }
+        guard fcopyfile(from, to, nil, copyfile_flags_t(COPYFILE_ACL)) == 0 else { throw fail(errno) }
+
+        let flags = info.st_flags & UInt32(UF_SETTABLE)
+        let kept = folder.isRoot ? flags & blockingFlags : 0
+        if flags & ~kept != 0, fchflags(to, flags & ~kept) != 0, errno != ENOTSUP { throw fail(errno) }
+        if folder.isRoot { result.rootFlags = kept }
+    }
+
+    // MARK: - Helpers
+
+    /// The names in a folder exactly as stored, read completely before anything below it is opened.
+    /// `nil` with `errno` set when the folder cannot be read.
+    private static func names(in folder: String) -> [String]? {
+        guard let directory = opendir(folder) else { return nil }
+        defer {
+            let code = errno
+            closedir(directory)
+            errno = code
+        }
+        var names: [String] = []
+        errno = 0
+        while let entry = readdir(directory) {
+            let name = withUnsafePointer(to: &entry.pointee.d_name) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(entry.pointee.d_namlen) + 1) { String(cString: $0) }
+            }
+            if name != "." && name != ".." { names.append(name) }
+            errno = 0
+        }
+        return errno == 0 ? names : nil
+    }
+
+    /// Removes a tree this run created, including locked and read-only items. Never follows links.
+    static func removeTree(_ root: String) {
+        var pending: [(path: String, emptied: Bool)] = [(root, false)]
+        while let (path, emptied) = pending.popLast() {
+            if emptied {
+                if rmdir(path) != 0 {
+                    clearACL(path)
+                    rmdir(path)
+                }
+                continue
+            }
+            var info = stat()
+            guard lstat(path, &info) == 0 else { continue }
+            if info.st_flags != 0 { lchflags(path, 0) }
+            if info.st_mode & S_IFMT == S_IFDIR {
+                chmod(path, 0o700)
+                clearACL(path)  // a "deny delete" entry would keep its children
+                pending.append((path, true))
+                for name in names(in: path) ?? [] { pending.append((path + "/" + name, false)) }
+            } else if unlink(path) != 0 {
+                clearACL(path)
+                unlink(path)
+            }
+        }
+    }
+
+    private static func clearACL(_ path: String) {
+        guard let empty = acl_init(0) else { return }
+        defer { acl_free(UnsafeMutableRawPointer(empty)) }
+        acl_set_link_np(path, ACL_TYPE_EXTENDED, empty)
+    }
+}
+
+/// Progress and pause for one `copyfile` call, reached from its C callback through the context pointer.
+private final class FileProgress {
+    let control: OperationControl
+    var report: (Int64) -> Void = { _ in }
+    private(set) var reported: Int64 = 0
+    private(set) var wasCancelled = false
+    private(set) var state: copyfile_state_t?
+
+    init(control: OperationControl) {
+        self.control = control
+    }
+
+    deinit { if let state { copyfile_state_free(state) } }
+
+    /// A fresh state for the next file.
+    func start() {
+        if let state { copyfile_state_free(state) }
+        state = copyfile_state_alloc()
+        reported = 0
+        wasCancelled = false
+        copyfile_state_set(state, UInt32(COPYFILE_STATE_STATUS_CB), unsafeBitCast(progressCallback, to: UnsafeRawPointer.self))
+        copyfile_state_set(state, UInt32(COPYFILE_STATE_STATUS_CTX), Unmanaged.passUnretained(self).toOpaque())
+    }
+
+    fileprivate func handle(what: Int32, stage: Int32, state: copyfile_state_t?) -> Int32 {
+        // Quitting lets copyfile fail with the error; going on would retry a failing write forever.
+        if stage == COPYFILE_ERR { return COPYFILE_QUIT }
+        // Blocks here while paused, also in the middle of a large file.
+        guard control.waitWhilePaused() else {
+            wasCancelled = true
+            return COPYFILE_QUIT
+        }
+        if what == COPYFILE_COPY_DATA && stage == COPYFILE_PROGRESS {
+            var copied: off_t = 0
+            if copyfile_state_get(state, UInt32(COPYFILE_STATE_COPIED), &copied) == 0, copied > reported {
+                let amount = Int64(copied) - reported
+                reported = Int64(copied)
+                report(amount)
+            }
+        }
+        return COPYFILE_CONTINUE
+    }
+}
+
+private let progressCallback: copyfile_callback_t = { what, stage, state, _, _, context in
+    guard let context else { return COPYFILE_CONTINUE }
+    return Unmanaged<FileProgress>.fromOpaque(context).takeUnretainedValue().handle(what: what, stage: stage, state: state)
+}

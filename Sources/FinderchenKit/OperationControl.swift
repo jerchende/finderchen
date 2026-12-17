@@ -1,0 +1,63 @@
+import Foundation
+
+/// Thrown by a long operation after the user cancelled it.
+public struct Cancelled: Error, Equatable, Sendable {
+    public init() {}
+}
+
+/// Pause, resume and cancel for one running operation. Any thread may call it; the operation's own thread
+/// asks it at safe points and blocks there while paused.
+public final class OperationControl: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var paused = false
+    private var cancelled = false
+
+    public init() {}
+
+    public func pause() {
+        condition.lock()
+        defer { condition.unlock() }
+        if !cancelled { paused = true }
+    }
+
+    public func resume() {
+        condition.lock()
+        defer { condition.unlock() }
+        paused = false
+        condition.broadcast()
+    }
+
+    /// Also ends a pause, so a paused operation stops at once.
+    public func cancel() {
+        condition.lock()
+        defer { condition.unlock() }
+        cancelled = true
+        paused = false
+        condition.broadcast()
+    }
+
+    public var isCancelled: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return cancelled
+    }
+
+    public var isPaused: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return paused
+    }
+
+    /// Waits while paused; throws `Cancelled` once cancelled.
+    public func checkpoint() throws {
+        if !waitWhilePaused() { throw Cancelled() }
+    }
+
+    /// Waits while paused and answers whether to go on: `false` after a cancel. For callbacks that cannot throw.
+    func waitWhilePaused() -> Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        while paused && !cancelled { condition.wait() }
+        return !cancelled
+    }
+}
