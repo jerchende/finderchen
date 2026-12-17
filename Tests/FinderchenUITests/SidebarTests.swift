@@ -627,6 +627,27 @@ final class SidebarTests: XCTestCase {
         XCTAssertEqual(restored.sidebarWidth, 250)
     }
 
+    /// AppKit sizes the column while the window is still being built, and from the second window on
+    /// it then stayed at 85 points, whatever the width of the sidebar.
+    func testRowsFillTheSidebarInEveryWindowAtEveryWidth() throws {
+        let scratch = try Scratch()
+        let services = try testServices(scratch)
+        services.favorites.value = Favorites(folders: [try scratch.folder("fav/Muster")])
+        let manager = WindowManager(services: services, showsWindows: false)
+        for number in 1...3 {
+            let window = manager.newWindow(at: try scratch.folder("a"))
+            for width in [200.0, 320, 140, 240] {
+                window.sidebarWidth = width
+                window.window?.contentView?.layoutSubtreeIfNeeded()
+                let table = window.sidebar.table
+                let cell = try XCTUnwrap(table.view(atColumn: 0, row: 1, makeIfNecessary: true))
+                let frame = cell.convert(cell.bounds, to: table)
+                XCTAssertEqual(table.bounds.width, width, "window \(number)")
+                XCTAssertEqual(width - frame.maxX, frame.minX, accuracy: 1, "window \(number) at \(width): same margin on both sides")
+            }
+        }
+    }
+
     func testSidebarWidthIsStandardResizableAndSaved() throws {
         let scratch = try Scratch()
         let services = try testServices(scratch)

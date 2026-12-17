@@ -130,6 +130,13 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         reload()
     }
 
+    /// The column is sized here and not left to the table: it sizes the column while the window is
+    /// still being built, and a column that does not fill the table then is never resized again.
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        table.sizeLastColumnToFit()
+    }
+
     // MARK: - Content
 
     /// While a mouse button is down in the list nothing is reloaded, so the rows stay where the
