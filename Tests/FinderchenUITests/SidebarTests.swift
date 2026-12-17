@@ -67,7 +67,8 @@ final class SidebarFixture {
         services.volumes = { box.value }
         source = SidebarSource(services: services, observeSystem: false)
         controller = SidebarController(source: source)
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 220, height: 400), styleMask: [.titled], backing: .buffered, defer: true)
+        // Not deferred: on macOS 26 a button does not track the mouse in a window that does not exist yet.
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 220, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = controller.view
         controller.view.frame = NSRect(x: 0, y: 0, width: 220, height: 400)
@@ -111,6 +112,8 @@ final class SidebarFixture {
         let button = try XCTUnwrap(controller.ejectButton(row: row))
         controller.table.layoutSubtreeIfNeeded()
         let center = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        let hit = window.contentView?.superview?.hitTest(center)
+        XCTAssertTrue(hit === button, "something else takes the click: \(String(describing: hit))")
         // The button tracks the mouse until the release, which is queued first.
         NSApp.postEvent(try event(.leftMouseUp, at: center), atStart: false)
         button.mouseDown(with: try event(.leftMouseDown, at: center))
