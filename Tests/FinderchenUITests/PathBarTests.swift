@@ -40,10 +40,13 @@ final class PathBarTests: XCTestCase {
     }
 
     func testALongPathLeavesRoomToClick() {
-        let names = ["Benutzer", "ich", "Projekte", "Quartalsabschluss", "Belege", "Eingang"]
-        for width in stride(from: CGFloat(260), through: 900, by: 20) {
-            let (bar, _) = bar(width: width, names: names)
-            XCTAssertGreaterThanOrEqual(bar.pathAreaForTests.freeArea.width, PathBar.minimumFreeWidth, "at \(width)")
+        let long = "Ein Ordner mit einem wirklich sehr langen Namen, der nie ganz passt"
+        for names in [["Benutzer", "ich", "Projekte", "Quartalsabschluss", "Belege", "Eingang"], ["Eins", "Zwei", long], [long, long, "Ende"]] {
+            // The bar next to the sidebar is never narrower than 320 points.
+            for width in stride(from: CGFloat(320), through: 900, by: 20) {
+                let (bar, _) = bar(width: width, names: names)
+                XCTAssertGreaterThanOrEqual(bar.pathAreaForTests.freeArea.width, PathBar.minimumFreeWidth, "\(names.last!) at \(width)")
+            }
         }
     }
 
@@ -74,6 +77,8 @@ final class PathBarTests: XCTestCase {
         let longName = PathSegments.plan(widths: [500, 500], available: 300, separator: 10, ellipsis: 20)
         XCTAssertTrue(longName.hidden.isEmpty)
         XCTAssertLessThanOrEqual(longName.widths.reduce(0, +) + 10, 300.5)
+        let shortAndLong = PathSegments.plan(widths: [60, 500], available: 200, separator: 10, ellipsis: 20)
+        XCTAssertEqual(shortAndLong.widths, [60, 130], "the short name stays whole")
         XCTAssertEqual(PathSegments.plan(widths: [], available: 100, separator: 10, ellipsis: 20).widths, [])
     }
 

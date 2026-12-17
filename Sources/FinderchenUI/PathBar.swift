@@ -112,14 +112,16 @@ enum PathSegments {
             let hidden = hiddenCount == 0 ? 0..<0 : 1..<(1 + hiddenCount)
             if needed(hidden: hidden) <= available { return (hidden, capped) }
         }
-        // Even first and last alone are too wide: shrink them evenly.
+        // Even first and last alone are too wide: share the space, and what a short name does not
+        // need goes to the long one.
         let hidden = maxHidden > 0 ? 1..<(count - 1) : 0..<0
-        let overflow = needed(hidden: hidden) - available
         var shrunk = capped
-        let shrinking = [0, count - 1].filter { !hidden.contains($0) }
-        let unique = Array(Set(shrinking)).sorted()
-        for index in unique {
-            shrunk[index] = max(capped[index] - overflow / CGFloat(unique.count), minWidth)
+        let shown = Set([0, count - 1]).sorted { capped[$0] < capped[$1] }
+        var space = available - (needed(hidden: hidden) - shown.reduce(0) { $0 + capped[$1] })
+        for (position, index) in shown.enumerated() {
+            let share = space / CGFloat(shown.count - position)
+            shrunk[index] = min(capped[index], max(share, minWidth))
+            space -= shrunk[index]
         }
         return (hidden, shrunk)
     }
