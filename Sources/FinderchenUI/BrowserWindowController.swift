@@ -126,8 +126,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         window.tabbingMode = .disallowed
         super.init(window: window)
         window.delegate = self
-        split.splitView.setPosition(CGFloat(Self.standardSidebarWidth), ofDividerAt: 0)
-        lastSidebarWidth = sidebarWidth
+        sidebarWidth = Self.standardSidebarWidth
         splitObserver = NotificationCenter.default.addObserver(
             forName: NSSplitView.didResizeSubviewsNotification, object: split.splitView, queue: .main
         ) { [weak self] _ in
@@ -504,6 +503,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         set {
             let width = min(max(newValue, Self.sidebarWidths.lowerBound), Self.sidebarWidths.upperBound)
             split.splitView.setPosition(CGFloat(width), ofDividerAt: 0)
+            // macOS 26 insets the sidebar from the divider. The width of the sidebar itself is what
+            // is saved, so it is also what is set; otherwise it would shrink with every start.
+            if let shown = split.splitViewItems.first?.viewController.view.frame.width, shown != CGFloat(width) {
+                split.splitView.setPosition(2 * CGFloat(width) - shown, ofDividerAt: 0)
+            }
             lastSidebarWidth = sidebarWidth
         }
     }
