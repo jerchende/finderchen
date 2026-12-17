@@ -102,6 +102,9 @@ final class SidebarCellView: NSTableCellView {
         ejectButton.toolTip = eject?.label
         ejectButton.setAccessibilityLabel(eject?.label)
         spinner.setAccessibilityLabel(eject.map { Strings.ejectingVolume($0.volumeName) })
+        // Hidden and not only stopped: on macOS 26 a stopped spinner still takes the clicks meant for
+        // the symbol below it.
+        spinner.isHidden = eject?.isBusy != true
         if eject?.isBusy == true { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
         ejectLabel = eject?.label
         isEjectBusy = eject?.isBusy == true
