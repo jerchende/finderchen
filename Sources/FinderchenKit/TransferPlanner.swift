@@ -25,6 +25,13 @@ struct PlannedItem {
     var decision: Decision
 
     var target: ItemPath { folder.child(name) }
+
+    /// The source with its stored name: a top-level source path comes from a URL, which decomposes names.
+    var storedSource: ItemPath {
+        let path = source.path
+        guard let slash = path.utf8.lastIndex(of: UInt8(ascii: "/")) else { return source }
+        return ItemPath(path: String(path[...slash]) + name, url: source.url)
+    }
 }
 
 /// The user's answers to conflicts. "For all" holds for the rest of one transfer, per pair.

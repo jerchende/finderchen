@@ -42,10 +42,12 @@ enum OriginalRemover {
     }
 }
 
-/// A finished item of a move across volumes, or an emptied folder, waiting for the next sync.
+/// A finished item of a move across volumes, or an emptied folder, waiting for the next sync. Shared by
+/// transfers and undo.
 enum PendingRemoval {
+    /// `source` carries the stored name, for the undo step.
     case original(
-        result: CopyResult, source: URL, copy: ItemPath, identity: Identity?, stamp: FileStamp?, group: Int,
+        result: CopyResult, source: ItemPath, copy: ItemPath, identity: Identity?, stamp: FileStamp?, group: Int,
         volume: Volume)
     case emptiedFolder(ItemPath, group: Int)
 
@@ -56,6 +58,30 @@ enum PendingRemoval {
         /// The folder the copy lies in; syncing it syncs its volume.
         let folder: ItemPath
     }
+
+    /// `sync_volume_np` with a full sync; answers 0 or an error code.
+    static let fullSync: (String) -> Int32 = { path in
+        let code = sync_volume_np(path, SYNC_VOLUME_FULLSYNC | SYNC_VOLUME_WAIT)
+        return code == -1 ? errno : code
+    }
+
+    /// The volumes that the copies of a batch lie on, each once.
+    static func volumes(of pending: [PendingRemoval]) -> [Volume] {
+        var volumes: [Volume] = []
+        for case .original(_, _, _, _, _, _, let volume) in pending
+        where !volumes.contains(where: { $0.device == volume.device }) {
+            volumes.append(volume)
+        }
+        return volumes
+    }
+
+    /// Syncs only the volume the copies were placed on: anything mounted there since is another one.
+    static func sync(_ volume: Volume, with syncVolume: (String) -> Int32) -> Int32 {
+        FileChecks.folderDevice(volume.folder.path) == volume.device ? syncVolume(volume.folder.path) : ENODEV
+    }
+
+    /// Whether a sync answer means the copies are written. Network volumes cannot sync on request.
+    static func isWritten(_ code: Int32) -> Bool { code == 0 || code == ENOTSUP }
 }
 
 extension Transfer {
@@ -64,22 +90,22 @@ extension Transfer {
     func finish(_ ready: Ready, at final: ItemPath, item: PlannedItem, isTop: Bool, group: Int) throws {
         if isTop { outcome.placed.append(final.url) }
         defer { countItem() }
-        guard case .copy(_, let partial, let result, _, _) = ready else {
+        guard case .copy(let staged, _) = ready else {
             rememberOwn(final, identity: Identity(path: final.path))
             if request.kind == .receive {
                 appendTrashCreated(final.url, group: group)
             } else {
                 if let stamp = try? FileStamp.read(final.url) {
-                    undoGroups[group].append(.moveBack(now: final.url, original: item.source.url, stamp: stamp))
+                    undoGroups[group].append(
+                        .moveBack(
+                            now: final.url, original: item.source.url, originalPath: item.storedSource.path, stamp: stamp))
                 }
                 outcome.moved.append((from: item.source.url, to: final.url))
             }
             return
         }
-        environment.partials.release(partial)
-        if result.rootFlags != 0, let info = FileChecks.info(final.path) {
-            lchflags(final.path, info.st_flags | result.rootFlags)
-        }
+        staged.finish(at: final.path, environment.partials)
+        let result = staged.result
         outcome.skipped += result.skipped
         let identity = Identity(path: final.path)
         rememberOwn(final, identity: identity)
@@ -89,7 +115,7 @@ extension Transfer {
         let device = FileChecks.info(final.path)?.st_dev ?? FileChecks.folderDevice(item.folder.path) ?? -1
         pendingRemovals.append(
             .original(
-                result: result, source: item.source.url, copy: final, identity: identity,
+                result: result, source: item.storedSource, copy: final, identity: identity,
                 stamp: try? FileStamp.read(final.url), group: group,
                 volume: PendingRemoval.Volume(device: device, folder: item.folder)))
         // One sync for many items: a sync per file would make large moves crawl.
@@ -112,11 +138,7 @@ extension Transfer {
     /// through the decider first.
     func removeOriginals(asking: Bool) throws {
         guard !pendingRemovals.isEmpty else { return }
-        var volumes: [PendingRemoval.Volume] = []
-        for case .original(_, _, _, _, _, _, let volume) in pendingRemovals
-        where !volumes.contains(where: { $0.device == volume.device }) {
-            volumes.append(volume)
-        }
+        let volumes = PendingRemoval.volumes(of: pendingRemovals)
         var synced: Set<Int32> = []
         var cancelled = false
         for volume in volumes where !cancelled {
@@ -130,7 +152,7 @@ extension Transfer {
             case .original(let result, let source, let copy, let identity, let stamp, let group, let volume):
                 let removal =
                     synced.contains(volume.device)
-                    ? OriginalRemover.remove(result, source: source, copy: copy, identity: identity) : .none
+                    ? OriginalRemover.remove(result, source: source.url, copy: copy, identity: identity) : .none
                 record(removal, source: source, copy: copy, stamp: stamp, group: group)
             case .emptiedFolder(let folder, let group):
                 removeEmptied(folder, group: group)
@@ -141,10 +163,7 @@ extension Transfer {
 
     /// Network volumes cannot sync on request; they count as written.
     private func sync(_ volume: PendingRemoval.Volume, asking: Bool, cancelled: inout Bool) -> Bool {
-        // Only the volume the copies were placed on: anything mounted there since is another one.
-        let attempt = {
-            FileChecks.folderDevice(volume.folder.path) == volume.device ? self.syncVolume(volume.folder.path) : ENODEV
-        }
+        let attempt = { PendingRemoval.sync(volume, with: self.syncVolume) }
         var code = attempt()
         while asking, code != 0, code != ENOTSUP {
             let failure = FileFailure(url: volume.folder.url, errno: code)
@@ -159,13 +178,13 @@ extension Transfer {
             }
             break
         }
-        return code == 0 || code == ENOTSUP
+        return PendingRemoval.isWritten(code)
     }
 
     /// With the original complete, undo only takes the copy away; with nothing left of it, it moves the item
     /// back; with a part left, there is no undo for the item at all (also not for an old item it replaced).
-    private func record(_ removal: OriginalRemover.Removal, source: URL, copy: ItemPath, stamp: FileStamp?, group: Int) {
-        if removal != .all { outcome.keptOriginals.append(source) }
+    private func record(_ removal: OriginalRemover.Removal, source: ItemPath, copy: ItemPath, stamp: FileStamp?, group: Int) {
+        if removal != .all { outcome.keptOriginals.append(source.url) }
         switch removal {
         case .some:
             undoGroups[group] = []
@@ -175,8 +194,11 @@ extension Transfer {
             if request.kind == .receive {
                 appendTrashCreated(copy.url, group: group)
             } else {
-                if let stamp { undoGroups[group].append(.moveBack(now: copy.url, original: source, stamp: stamp)) }
-                outcome.moved.append((from: source, to: copy.url))
+                if let stamp {
+                    undoGroups[group].append(
+                        .moveBack(now: copy.url, original: source.url, originalPath: source.path, stamp: stamp))
+                }
+                outcome.moved.append((from: source.url, to: copy.url))
             }
         }
     }

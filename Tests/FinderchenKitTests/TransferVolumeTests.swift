@@ -39,7 +39,7 @@ final class TransferVolumeTests: XCTestCase {
         XCTAssertEqual(outcome.keptOriginals, [])
         XCTAssertEqual(
             outcome.undo,
-            [.moveBack(now: f.url("dst/Tree"), original: f.url("src/Tree"), stamp: try FileStamp.read(f.url("dst/Tree")))])
+            [.moveBack(now: f.url("dst/Tree"), original: f.url("src/Tree"), originalPath: f.url("src/Tree").path, stamp: try FileStamp.read(f.url("dst/Tree")))])
         XCTAssertEqual(f.progress.last, TransferProgress(items: 1, totalItems: 1, bytes: 3, totalBytes: 3))
         XCTAssertEqual(f.partialLeftovers, [])
     }
@@ -126,7 +126,7 @@ final class TransferVolumeTests: XCTestCase {
         XCTAssertEqual(f.text("dst/Tree/Sub/foreign.txt"), "foreign")
         XCTAssertEqual(f.text("dst/Tree/Sub/b.txt"), "b")
         XCTAssertEqual(Set(outcome.moved.map(\.to.lastPathComponent)), ["a.txt", "b.txt", "c.txt"])
-        XCTAssertEqual(outcome.undo.last, .recreateFolder(f.url("src/Tree")))
+        XCTAssertEqual(outcome.undo.last, .recreateFolder(f.url("src/Tree"), path: f.url("src/Tree").path))
         XCTAssertEqual(f.progress.last?.totalItems, 3)
     }
 

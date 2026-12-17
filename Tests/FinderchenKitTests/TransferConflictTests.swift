@@ -136,8 +136,8 @@ final class TransferConflictTests: XCTestCase {
         XCTAssertFalse(f.exists("src/A.txt"))
         XCTAssertEqual(
             outcome.undo,
-            [.moveBack(now: f.url("Trash/A.txt"), original: f.url("dst/A.txt"), stamp: try FileStamp.read(f.url("Trash/A.txt"))),
-             .moveBack(now: f.url("dst/A.txt"), original: f.url("src/A.txt"), stamp: try FileStamp.read(f.url("dst/A.txt")))])
+            [.moveBack(now: f.url("Trash/A.txt"), original: f.url("dst/A.txt"), originalPath: f.url("dst/A.txt").path, stamp: try FileStamp.read(f.url("Trash/A.txt"))),
+             .moveBack(now: f.url("dst/A.txt"), original: f.url("src/A.txt"), originalPath: f.url("src/A.txt").path, stamp: try FileStamp.read(f.url("dst/A.txt")))])
         XCTAssertEqual(f.partialLeftovers, [])
     }
 
@@ -183,7 +183,7 @@ final class TransferConflictTests: XCTestCase {
         XCTAssertEqual(names(f, "dst/Folder"), ["foreign.txt", "new.txt", "Sub"])
         XCTAssertEqual(names(f, "dst/Folder/Sub"), ["foreign.txt", "deep.txt"])
         XCTAssertFalse(f.exists("src/Folder"), "the emptied source folder goes")
-        XCTAssertEqual(outcome.undo.last, .recreateFolder(f.url("src/Folder")))
+        XCTAssertEqual(outcome.undo.last, .recreateFolder(f.url("src/Folder"), path: f.url("src/Folder").path))
         XCTAssertEqual(outcome.undo.count, 4, "two files, the emptied Sub and the emptied Folder")
         XCTAssertEqual(Set(outcome.moved.map(\.to.lastPathComponent)), ["new.txt", "deep.txt"])
         XCTAssertEqual(outcome.placed, [f.url("dst/Folder")])

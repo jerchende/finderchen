@@ -60,7 +60,7 @@ final class TransferSyncTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: f.url("dst").path).count, 200)
         XCTAssertEqual(outcome.moved.count, 200)
         XCTAssertEqual(outcome.undo.count, 200)
-        if case .moveBack(_, let original, _) = outcome.undo.first { XCTAssertEqual(original, f.url("s/f001.txt")) } else { XCTFail() }
+        if case .moveBack(_, let original, _, _) = outcome.undo.first { XCTAssertEqual(original, f.url("s/f001.txt")) } else { XCTFail() }
     }
 
     func testSyncsWhenTheIntervalIsOver() throws {

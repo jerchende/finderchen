@@ -13,12 +13,12 @@ extension Transfer {
 
     /// The new item, ready to take its name.
     enum Ready {
-        case copy(ItemPath, partial: String, result: CopyResult, identity: Identity, bytes: Int64)
+        case copy(StagedCopy, bytes: Int64)
         case original(ItemPath)
 
         var item: ItemPath {
             switch self {
-            case .copy(let item, _, _, _, _): return item
+            case .copy(let staged, _): return staged.item
             case .original(let item): return item
             }
         }
@@ -54,7 +54,7 @@ extension Transfer {
                     }
                     guard let staged = attempt, let staged else { return skip(item.source.url) }
                     ready = staged
-                    if case .copy(let partial, _, _, _, _) = staged { afterStaging?(partial.url) }
+                    if case .copy(let copy, _) = staged { afterStaging?(copy.item.url) }
                 }
                 guard let current = ready else { continue }
                 try control.checkpoint()  // a cancel before the final name leaves nothing behind
@@ -142,10 +142,8 @@ extension Transfer {
         let copying = request.kind == .copy || forceCopy || !environment.isSameVolume(item.source.url, item.folder.url)
         guard copying else { return .original(item.source) }
         try syncIfDue(before: item.source)
-        let name = environment.partials.make()
-        let partial = item.folder.child(name)
         var bytes: Int64 = 0
-        var copier = TreeCopier(
+        let copier = TreeCopier(
             control: control,
             onBytes: { amount in
                 bytes += amount
@@ -156,27 +154,21 @@ extension Transfer {
                 if case .cancel = choice { self.cancellingFailure = failure }
                 return choice
             })
-        copier.expectedRoot = item.identity
-        let result: CopyResult
-        do {
-            result = try copier.copy(URL(fileURLWithPath: item.source.path), to: partial.url)
-        } catch {
-            environment.partials.release(name)  // the copier leaves nothing behind when it throws
-            throw error
-        }
-        guard !result.entries.isEmpty, let identity = Identity(path: partial.path) else {
-            // The item itself was skipped. The name stays registered while anything lies under it.
-            if FileChecks.info(partial.path) == nil { environment.partials.release(name) }
-            outcome.skipped += result.skipped.filter { $0.path != item.source.url.path }
+        let staging = try StagedCopy.make(
+            item.source.path, expected: item.identity, into: item.folder, partials: environment.partials, copier: copier)
+        switch staging {
+        case .skipped(let skipped):
+            outcome.skipped += skipped.filter { $0.path != item.source.url.path }
             return nil
+        case .staged(let staged):
+            return .copy(staged, bytes: bytes)
         }
-        return .copy(partial, partial: name, result: result, identity: identity, bytes: bytes)
     }
 
     /// Removes a copy that will not be placed.
     func discard(_ ready: Ready) {
-        guard case .copy(let partial, let name, _, let identity, let bytes) = ready else { return }
-        if FileChecks.removeOwn(partial.path, identity: identity) { environment.partials.release(name) }
+        guard case .copy(let staged, let bytes) = ready else { return }
+        staged.discard(environment.partials)
         addBytes(-bytes)
     }
 
@@ -252,11 +244,13 @@ extension Transfer {
             // Still in the Trash when it cannot come back: then undo can bring it. Own: it just came out of
             // the Trash, and RENAME_EXCL keeps anything that took the name meanwhile.
             if (try? FileMover.move(path: trashed.path, to: old.path)) == nil, let oldStamp {
-                undoGroups[group].append(.moveBack(now: trashed, original: old.url, stamp: oldStamp))
+                undoGroups[group].append(.moveBack(now: trashed, original: old.url, originalPath: old.path, stamp: oldStamp))
             }
             throw error
         }
-        if let oldStamp { undoGroups[group].append(.moveBack(now: trashed, original: old.url, stamp: oldStamp)) }
+        if let oldStamp {
+            undoGroups[group].append(.moveBack(now: trashed, original: old.url, originalPath: old.path, stamp: oldStamp))
+        }
         return .placed(old)
     }
 }

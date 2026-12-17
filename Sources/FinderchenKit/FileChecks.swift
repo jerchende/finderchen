@@ -12,7 +12,7 @@ struct ItemPath {
         self.url = url
     }
 
-    private init(path: String, url: URL) {
+    init(path: String, url: URL) {
         self.path = path
         self.url = url
     }

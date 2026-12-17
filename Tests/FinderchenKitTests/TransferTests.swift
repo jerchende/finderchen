@@ -71,8 +71,8 @@ final class TransferTests: XCTestCase {
         XCTAssertEqual(outcome.moved.map(\.to), [f.url("dst/A.txt"), f.url("dst/Tree")])
         XCTAssertEqual(
             outcome.undo,
-            [.moveBack(now: f.url("dst/A.txt"), original: f.url("src/A.txt"), stamp: try FileStamp.read(f.url("dst/A.txt"))),
-             .moveBack(now: f.url("dst/Tree"), original: f.url("src/Tree"), stamp: try FileStamp.read(f.url("dst/Tree")))])
+            [.moveBack(now: f.url("dst/A.txt"), original: f.url("src/A.txt"), originalPath: f.url("src/A.txt").path, stamp: try FileStamp.read(f.url("dst/A.txt"))),
+             .moveBack(now: f.url("dst/Tree"), original: f.url("src/Tree"), originalPath: f.url("src/Tree").path, stamp: try FileStamp.read(f.url("dst/Tree")))])
         XCTAssertEqual(f.progress.last, TransferProgress(items: 2, totalItems: 2, bytes: 0, totalBytes: 0))
     }
 

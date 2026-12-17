@@ -133,15 +133,17 @@ extension Transfer {
         guard isMove else { return }
         let group = openUndoGroup()
         if pendingRemovals.isEmpty {
-            removeEmptied(item.source, group: group)
+            removeEmptied(item.storedSource, group: group)
         } else {
             // Its children's originals are still waiting for the sync.
-            pendingRemovals.append(.emptiedFolder(item.source, group: group))
+            pendingRemovals.append(.emptiedFolder(item.storedSource, group: group))
         }
     }
 
     /// Fails while anything is left in it: skipped or kept children, or new ones.
     func removeEmptied(_ folder: ItemPath, group: Int) {
-        if rmdir(folder.path) == 0, request.kind == .move { undoGroups[group].append(.recreateFolder(folder.url)) }
+        if rmdir(folder.path) == 0, request.kind == .move {
+            undoGroups[group].append(.recreateFolder(folder.url, path: folder.path))
+        }
     }
 }

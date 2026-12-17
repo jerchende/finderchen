@@ -43,10 +43,7 @@ public final class Transfer: @unchecked Sendable {
     /// Tests only: runs after a copy is complete under its partial name.
     var afterStaging: ((URL) -> Void)?
     /// Syncs the volume of a path; `sync_volume_np` except in tests. Answers 0 or an error code.
-    var syncVolume: (String) -> Int32 = { path in
-        let code = sync_volume_np(path, SYNC_VOLUME_FULLSYNC | SYNC_VOLUME_WAIT)
-        return code == -1 ? errno : code
-    }
+    var syncVolume: (String) -> Int32 = PendingRemoval.fullSync
 
     public init(
         _ request: TransferRequest, environment: OperationEnvironment, control: OperationControl,
