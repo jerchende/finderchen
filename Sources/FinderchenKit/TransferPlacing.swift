@@ -115,8 +115,9 @@ extension Transfer {
             throw error
         }
         guard !result.entries.isEmpty, let identity = ItemIdentity(item: partial) else {
-            environment.partials.release(name)
-            outcome.skipped += result.skipped.filter { $0 != item.source }
+            // The item itself was skipped. The name stays registered while anything lies under it.
+            if FileChecks.info(partial) == nil { environment.partials.release(name) }
+            outcome.skipped += result.skipped.filter { $0.path != item.source.path }
             return nil
         }
         return .copy(partial, partial: name, result: result, identity: identity, bytes: bytes)

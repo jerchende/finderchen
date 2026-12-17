@@ -22,13 +22,18 @@ enum OriginalRemover {
         // Children before their folders. Folder dates change as children go, so `rmdir` is their only check.
         for entry in result.entries.reversed() {
             let gone = entry.isFolder ? rmdir(entry.source.path) == 0 : unlinkIfUnchanged(entry)
-            if gone { removed = true } else { kept = true }
+            // Already gone counts as gone: on ExFAT a file takes its "._" companion with it.
+            if gone || errno == ENOENT { removed = true } else { kept = true }
         }
         return !kept ? .all : removed ? .some : .none
     }
 
     private static func unlinkIfUnchanged(_ entry: CopiedEntry) -> Bool {
-        guard let info = FileChecks.info(entry.source), FileStamp(info) == entry.stamp else { return false }
+        guard let info = FileChecks.info(entry.source) else { return false }
+        guard FileStamp(info) == entry.stamp else {
+            errno = 0
+            return false
+        }
         return unlink(entry.source.path) == 0
     }
 }
