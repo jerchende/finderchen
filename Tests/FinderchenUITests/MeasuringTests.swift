@@ -20,4 +20,39 @@ final class MeasuringTests: XCTestCase {
 
         XCTAssertNil(app.nextEvent(matching: .applicationDefined, until: nil, inMode: .default, dequeue: true))
     }
+
+    /// "Rename until redrawn" renames a real file through the field and the center, and ends when the list shows the
+    /// new name at the row of the old one. The window is never shown.
+    func testRenameIsMeasuredFromReturnToTheNewNameInPlace() throws {
+        let scratch = try Scratch()
+        let folder = try scratch.folder("files")
+        for index in 0..<30 { try scratch.file("files/Beispiel \(String(format: "%05d", index)).txt") }
+        let browser = MeasuredBrowser(supportDirectory: try scratch.folder("support"), folder: folder)
+        defer { browser.close() }
+        XCTAssertNotNil(browser.open(folder))
+        let old = try XCTUnwrap(browser.rowName(at: 12))
+        let new = "Beispiel 00012 neu.txt"
+
+        let forward = try XCTUnwrap(browser.rename(old, to: new))
+
+        XCTAssertGreaterThan(forward, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent(old).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent(new).path))
+        XCTAssertEqual(browser.rowName(at: 12), new, "in place")
+        XCTAssertEqual(browser.rowCount, 30)
+        XCTAssertNotNil(browser.rename(new, to: old))
+        XCTAssertEqual(browser.rowName(at: 12), old)
+    }
+
+    func testRenameThatCannotHappenGivesNoNumber() throws {
+        let scratch = try Scratch()
+        let folder = try scratch.folder("files")
+        for name in ["a.txt", "b.txt"] { try scratch.file("files/\(name)") }
+        let browser = MeasuredBrowser(supportDirectory: try scratch.folder("support"), folder: folder)
+        defer { browser.close() }
+        XCTAssertNotNil(browser.open(folder))
+        XCTAssertNil(browser.rename("missing.txt", to: "c.txt", timeout: 2))
+        XCTAssertNil(browser.rename("a.txt", to: "b.txt", timeout: 2), "never over an existing file")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("a.txt").path))
+    }
 }

@@ -135,6 +135,35 @@ public final class MeasuredBrowser {
         return drawn(since: start)
     }
 
+    /// The name shown in a row of the list, or nil when there is none.
+    public func rowName(at index: Int) -> String? {
+        let items = controller.list.items
+        return items.indices.contains(index) ? items[index].name : nil
+    }
+
+    /// Renames a file the way the user does: the field opens over its row (not timed), the new name is typed (not
+    /// timed), and from Return the time runs until the list shows the new name at the row of the old one and has
+    /// drawn it. The center, the watcher and the read in the background are part of it, as far as the list waits for
+    /// them. Nil on timeout, when there is no such row, or when the rename did not happen.
+    public func rename(_ old: String, to new: String, timeout: TimeInterval = 30) -> Double? {
+        guard let row = controller.list.items.firstIndex(where: { $0.name == old }) else { return nil }
+        controller.list.showSelection([old])
+        controller.renameSelection(nil)
+        guard let session = controller.renameSession, session.item.name == old else { return nil }
+        session.field.stringValue = new
+        window.displayIfNeeded()
+        let start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        session.commit(then: .stay)
+        // The row index stays the same for a name next to the old one; a search of all rows per turn of the run
+        // loop would be part of the time.
+        let shown = spin(timeout: timeout) {
+            controller.renameSession == nil && controller.list.items.indices.contains(row)
+                && controller.list.items[row].name == new
+        }
+        guard shown else { return nil }
+        return drawn(since: start)
+    }
+
     /// Settles anything still going on (icons, watchers) before the next measurement.
     /// Handles events too: macOS reports through them whether the window is visible.
     public func settle(_ seconds: TimeInterval = 0.05) {

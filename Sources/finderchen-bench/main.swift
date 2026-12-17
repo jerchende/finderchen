@@ -164,10 +164,32 @@ func measureWindow() -> [Row] {
             series: longestPerRun ? Series.longestFrames(ofRuns: perRun) : frames, runs: scrollRuns))
     }
 
+    /// One file of the folder gets a new name and then its old one again, each time from Return in the field until the
+    /// row with the new name is drawn in place.
+    func renameSeries(count: Int, target: Double?, targetText: String) {
+        _ = browser.open(Fixtures.renameFolder(base, count: count))
+        browser.settle(0.1)
+        guard let original = browser.rowName(at: count / 2) else { fail("Umbenennen: die Zeile fehlt") }
+        let dot = original.lastIndex(of: ".") ?? original.endIndex
+        let renamed = String(original[..<dot]) + " neu" + String(original[dot...])
+        var series = Series()
+        for index in 0..<(3 + runs) {
+            ensureScreen()
+            browser.settle(0.1)
+            let (old, new) = index % 2 == 0 ? (original, renamed) : (renamed, original)
+            guard let time = browser.rename(old, to: new) else { fail("Umbenennen: der neue Name erscheint nicht in der Liste") }
+            if index >= 3 { series.add(time) }
+        }
+        rows.append(Row(
+            name: "Umbenennen bis neu gezeichnet, \(count.formatted(.number.grouping(.automatic).locale(Locale(identifier: "de_DE")))) Dateien",
+            target: target, targetText: targetText, unit: "ms", series: series, runs: runs))
+    }
+
     openSeries(count: 700, target: 50, targetText: "< 50 ms")
     openSeries(count: 10_000, target: 100, targetText: "< 100 ms")
     filterSeries(count: 10_000, target: 16, targetText: "< 16 ms")
     scrollSeries(count: 10_000, runs: runs, longestPerRun: false, target: 16.7, targetText: "< 16,7 ms")
+    renameSeries(count: 10_000, target: 100, targetText: "< 100 ms")
     openSeries(count: 100_000, target: nil, targetText: "Information")
     filterSeries(count: 100_000, target: nil, targetText: "Information")
     scrollSeries(count: 100_000, runs: 3, longestPerRun: true, target: 16.7, targetText: "< 16,7 ms")
@@ -242,6 +264,7 @@ for row in rows {
 say("")
 say("Bedingungen: Alle Ordner liegen warm im Dateisystem-Cache (eben angelegt und mehrfach gelesen); ein Ordner, der seit dem Start des Macs nicht gelesen wurde, braucht länger.")
 say("Typ- und Ordner-Symbole sind im Cache; echte Symbole von Ordnern und Paketen können später nachkommen. Die Filterzeit beginnt, wenn der Text in der App ankommt, nicht beim Tastendruck.")
+say("Umbenennen läuft von Return im Feld bis die Zeile mit dem neuen Namen in der Liste gezeichnet ist, mit Zentrale, Watcher und Lesen im Hintergrund, soweit die Liste darauf wartet; das Feld öffnen und tippen zählt nicht.")
 say("Der App-Start misst den direkten Aufruf des Programms, ohne LaunchServices, mit drei erfundenen Favoriten in der Seitenleiste.")
 say("Gezeichnet heißt: Zeilen angeordnet, dargestellt und die Transaktion abgeschickt. Nicht enthalten: GPU und Bildschirm.")
 say("Beim Scrollen mit 10.000 Dateien gilt das Ziel dem mittleren Bild; das längste Bild steht unter Maximum, ohne Grenze.")

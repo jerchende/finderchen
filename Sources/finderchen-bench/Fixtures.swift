@@ -13,6 +13,11 @@ enum Fixtures {
         base.appendingPathComponent("folders/\(count)\(second ? "b" : "a")", isDirectory: true)
     }
 
+    /// The folder the rename series renames in, apart from the others so that their names stay as they were.
+    static func renameFolder(_ base: URL, count: Int) -> URL {
+        base.appendingPathComponent("folders/\(count)rename", isDirectory: true)
+    }
+
     static func supportDirectory(_ base: URL, name: String) -> URL {
         base.appendingPathComponent(name, isDirectory: true)
     }
@@ -38,6 +43,7 @@ enum Fixtures {
                 try fill(folder(base, count: count, second: second), count: count)
             }
         }
+        try fill(renameFolder(base, count: 10_000), count: 10_000)
         // A window and its settings for each start of the app; the files of the window tool come
         // from its own settings folder, which `MeasuredBrowser` fills.
         let support = supportDirectory(base, name: "support-app")
