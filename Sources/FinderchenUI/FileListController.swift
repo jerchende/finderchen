@@ -5,11 +5,10 @@ import FinderchenKit
 /// It shows what `model` holds; the selection lives in `model.selection`, and typing changes
 /// `model.filter`. Navigation is left to the owner through the callbacks.
 final class FileListController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
-    /// Other apps get a copy, as always.
-    static let externalDragMask: NSDragOperation = .copy
-    /// Inside finderchen the only use is dropping a folder into the favorites, which links it
-    /// and never moves or copies anything.
-    static let localDragMask: NSDragOperation = .link
+    /// Inside finderchen the target decides with the keys; between favourites a folder is only linked.
+    static let localDragMask: NSDragOperation = [.copy, .move, .generic, .link]
+    /// Other apps the same, and the Trash in the Dock: that ends in `.delete`, and the list trashes the items.
+    static let externalDragMask: NSDragOperation = localDragMask.union(.delete)
 
     let table = FileTableView()
     let statusBar = StatusBar()
@@ -32,6 +31,10 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     var onDropWithdraw: ((NSDraggingInfo) -> Void)?
     /// The drop on `target`; returns whether it was taken.
     var onDrop: ((NSDraggingInfo, URL) -> Bool)?
+    /// The address a dragged row is written with, or nil when it cannot be dragged now (its rename is not answered).
+    var dragURL: ((FileItem, URL) -> URL?)?
+    /// A drag of these items of `folder` ended on the Trash in the Dock.
+    var onDragDeleted: (([FileItem], URL) -> Void)?
 
     var freeBytes: Int64? {
         get { statusBar.freeBytes }
@@ -609,10 +612,48 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         onSort?(Self.key(of: tableColumn))
     }
 
+    // MARK: - Dragging out
+
+    /// The items of the drag that is on its way, bound to their folder at its start.
+    private var draggedOut: (folder: URL, items: [FileItem])?
+
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
         guard row < items.count else { return nil }
-        let item = items[row]
-        return model.folder.appendingPathComponent(item.name, isDirectory: item.kind != .file) as NSURL
+        return address(of: items[row], in: model.folder) as NSURL?
+    }
+
+    private func address(of item: FileItem, in folder: URL) -> URL? {
+        guard let dragURL else { return folder.appendingPathComponent(item.name, isDirectory: item.kind != .file) }
+        return dragURL(item, folder)
+    }
+
+    func tableView(
+        _ tableView: NSTableView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint,
+        forRowIndexes rowIndexes: IndexSet
+    ) {
+        beginDragOut(rows: rowIndexes)
+    }
+
+    func tableView(
+        _ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint,
+        operation: NSDragOperation
+    ) {
+        endDragOut(operation: operation)
+    }
+
+    /// The rows that were written for the drag, as they are at its start.
+    func beginDragOut(rows: IndexSet) {
+        let folder = model.folder
+        let dragged = rows.compactMap { $0 < items.count ? items[$0] : nil }.filter { address(of: $0, in: folder) != nil }
+        draggedOut = (folder, dragged)
+    }
+
+    /// Ended on the Trash in the Dock: exactly the items of this drag go to the Trash, once. Anything else ended
+    /// elsewhere or did its work there; the watcher shows what changed.
+    func endDragOut(operation: NSDragOperation) {
+        guard let drag = draggedOut else { return }
+        draggedOut = nil
+        if operation.contains(.delete), !drag.items.isEmpty { onDragDeleted?(drag.items, drag.folder) }
     }
 
     // MARK: - Dropping

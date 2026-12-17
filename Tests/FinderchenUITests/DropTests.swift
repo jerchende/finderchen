@@ -166,8 +166,14 @@ final class DropTests: XCTestCase {
         window.list.tableView(window.list.table, acceptDrop: drag, row: row, dropOperation: operation)
     }
 
+    /// Set on any thread, read on the main thread.
     final class Flag: @unchecked Sendable {
-        var value = false
+        private let lock = NSLock()
+        private var stored = false
+        var value: Bool {
+            get { lock.lock(); defer { lock.unlock() }; return stored }
+            set { lock.lock(); stored = newValue; lock.unlock() }
+        }
     }
 
     // MARK: - Rules
@@ -598,5 +604,74 @@ final class DropTests: XCTestCase {
         waitUntil { s.services.favorites.value.folders.count == 2 }
         XCTAssertTrue(s.exists("a/sub"), "linked, not moved")
         XCTAssertTrue(s.center.jobs.isEmpty)
+    }
+
+    // MARK: - Dragging out
+
+    func testTheListOffersEveryOperationInsideAndTheTrashOutside() {
+        XCTAssertEqual(FileListController.localDragMask, [.copy, .move, .generic, .link])
+        XCTAssertEqual(FileListController.externalDragMask, [.copy, .move, .generic, .link, .delete])
+    }
+
+    func testARowWhoseRenameIsNotAnsweredCannotBeDraggedAndARenamedOneGoesByItsNewName() throws {
+        let s = try setup()
+        let list = s.a.list
+        let x = s.row("x.txt", in: s.a)
+        list.showSelection(["x.txt"])
+        s.a.renameSelection(nil)
+        XCTAssertNotNil(s.a.renameSession)
+        XCTAssertNil(list.tableView(list.table, pasteboardWriterForRow: x), "its name is not known yet")
+        let z = try XCTUnwrap(list.tableView(list.table, pasteboardWriterForRow: s.row("z.txt", in: s.a)) as? NSURL)
+        XCTAssertEqual(z.lastPathComponent, "z.txt")
+        s.a.renameSession?.cancel()
+        XCTAssertNil(s.a.renameSession)
+
+        // Renamed a moment ago, and the list does not show it yet.
+        let item = list.items[x]
+        s.a.recentRenames[item.fileID] = (old: "x.txt", new: "neu.txt")
+        let renamed = try XCTUnwrap(list.tableView(list.table, pasteboardWriterForRow: x) as? NSURL)
+        XCTAssertEqual(renamed as URL, s.url("a/neu.txt"))
+    }
+
+    func testEndingOnTheTrashTrashesExactlyTheDraggedItemsOnce() throws {
+        let s = try setup()
+        let list = s.a.list
+        list.beginDragOut(rows: IndexSet([s.row("x.txt", in: s.a), s.row("z.txt", in: s.a)]))
+        // Whatever is selected or shown by then.
+        list.showSelection(["sub"])
+        s.a.go(to: s.url("b"))
+        s.a.waitForRows(of: s.url("b"))
+        list.endDragOut(operation: .delete)
+        list.endDragOut(operation: .delete)
+        waitUntil { !s.exists("a/x.txt") && !s.exists("a/z.txt") }
+        idle(s)
+        XCTAssertEqual(s.names("trash"), ["x.txt", "z.txt"])
+        XCTAssertEqual(s.names("a"), ["sub"])
+        XCTAssertEqual(s.center.undoAction, .trash(2))
+    }
+
+    func testATrashedDragLeavesASelectionElsewhereAlone() throws {
+        let s = try setup()
+        let list = s.a.list
+        list.beginDragOut(rows: IndexSet([s.row("x.txt", in: s.a)]))
+        list.showSelection(["sub"])
+        list.endDragOut(operation: .delete)
+        waitUntil { !s.exists("a/x.txt") }
+        idle(s)
+        XCTAssertEqual(list.selectedItems.map(\.name), ["sub"])
+        XCTAssertEqual(s.names("a"), ["sub", "z.txt"])
+    }
+
+    func testAMoveByAnotherAppLeavesTheItemsAlone() throws {
+        let s = try setup()
+        let list = s.a.list
+        list.beginDragOut(rows: IndexSet([s.row("x.txt", in: s.a)]))
+        list.endDragOut(operation: .move)
+        list.beginDragOut(rows: IndexSet([s.row("z.txt", in: s.a)]))
+        list.endDragOut(operation: .copy)
+        XCTAssertTrue(s.center.jobs.isEmpty)
+        XCTAssertNil(s.center.undoAction)
+        XCTAssertEqual(s.names("a"), ["sub", "x.txt", "z.txt"])
+        XCTAssertEqual(s.names("trash"), [])
     }
 }

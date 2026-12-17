@@ -343,24 +343,31 @@ extension BrowserWindowController {
     /// Moves `items` of `folder` to the Trash without asking. The selection moves at once to the row after them (the
     /// one before when there is none), skipping rows whose trash is still on its way, so that ⌘⌫ can follow ⌘⌫;
     /// with nothing left it is empty. What the job leaves behind is selected again when it ends, unless the user
-    /// selected something else meanwhile.
-    func trash(_ items: [FileItem], in folder: URL) {
-        guard canChangeFiles, folder.isSamePlace(as: model.folder), !items.isEmpty else {
+    /// selected something else meanwhile. A drag that ended on the Trash in the Dock (`fromDrag`) trashes its items
+    /// whatever the window shows by then; only a volume that is being ejected stops it.
+    func trash(_ items: [FileItem], in folder: URL, fromDrag: Bool = false) {
+        let shown = folder.isSamePlace(as: model.folder)
+        let allowed = fromDrag ? sidebarSource.ejectionRefusal(for: folder) == nil : canChangeFiles && shown
+        guard allowed, !items.isEmpty else {
             beep()
             return
         }
         let names = Set(items.map(\.name))
         let paths = names.map { folder.appendingPathComponent($0).path }
-        let rows = list.items
-        func leaving(_ row: FileItem) -> Bool {
-            names.contains(row.name) || trashing[folder.appendingPathComponent(row.name).path] != nil
+        var moved = Set(list.selectedItems.map(\.name))
+        // The selection only moves off rows that go; a drag may have left it elsewhere.
+        if shown, !moved.isDisjoint(with: names) {
+            let rows = list.items
+            func leaving(_ row: FileItem) -> Bool {
+                names.contains(row.name) || trashing[folder.appendingPathComponent(row.name).path] != nil
+            }
+            let positions = rows.indices.filter { names.contains(rows[$0].name) }
+            var next: String?
+            if let last = positions.last { next = rows[(last + 1)...].first { !leaving($0) }?.name }
+            if next == nil, let first = positions.first { next = rows[..<first].last { !leaving($0) }?.name }
+            moved = Set(next.map { [$0] } ?? [])
+            list.showSelection(moved)
         }
-        let positions = rows.indices.filter { names.contains(rows[$0].name) }
-        var next: String?
-        if let last = positions.last { next = rows[(last + 1)...].first { !leaving($0) }?.name }
-        if next == nil, let first = positions.first { next = rows[..<first].last { !leaving($0) }?.name }
-        let moved = Set(next.map { [$0] } ?? [])
-        list.showSelection(moved)
         for path in paths { trashing[path, default: 0] += 1 }
         let leavingRows = TrashingRows { [weak self] in
             guard let self else { return }
