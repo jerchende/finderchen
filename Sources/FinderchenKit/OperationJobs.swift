@@ -1,0 +1,228 @@
+import Foundation
+
+/// Decides once whether a queued job starts or is dropped: the worker that takes the job off its queue and a
+/// cancel on the main thread race for it, and exactly one wins.
+final class StartGate: @unchecked Sendable {
+    private enum Phase {
+        case waiting, started, dropped
+    }
+
+    private let lock = NSLock()
+    private var phase = Phase.waiting
+
+    /// For the worker: whether the job may run. `false` once it was dropped.
+    func start() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard phase == .waiting else { return false }
+        phase = .started
+        return true
+    }
+
+    /// For a cancel: whether the job was still waiting and now never starts.
+    func drop() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard phase == .waiting else { return false }
+        phase = .dropped
+        return true
+    }
+}
+
+/// Lets progress through to the main thread at most once per `interval`, always with the newest value: a value
+/// that comes too early waits for the delivery already scheduled, or schedules one for the end of the interval.
+/// The interval counts from the end of a delivery, so it holds between the change notices themselves.
+final class ProgressGate: @unchecked Sendable {
+    static let interval: TimeInterval = 0.1
+
+    private let lock = NSLock()
+    private let now: @Sendable () -> TimeInterval
+    private var newest: TransferProgress?
+    private var taken: TransferProgress?
+    private var isScheduled = false
+    private var lastDelivery: TimeInterval = -.infinity
+
+    init(now: @escaping @Sendable () -> TimeInterval) {
+        self.now = now
+    }
+
+    /// For the worker. Answers the delay after which a delivery must run, or `nil` when one is scheduled.
+    func offer(_ progress: TransferProgress) -> TimeInterval? {
+        lock.lock()
+        defer { lock.unlock() }
+        newest = progress
+        guard !isScheduled else { return nil }
+        isScheduled = true
+        return max(0, lastDelivery + Self.interval - now())
+    }
+
+    /// For the scheduled delivery: the newest value.
+    func take() -> TransferProgress? {
+        lock.lock()
+        defer { lock.unlock() }
+        taken = newest
+        return newest
+    }
+
+    /// After the delivery has shown its value. Answers the delay for the next delivery when a newer value came
+    /// meanwhile, `nil` when there is nothing more to deliver.
+    func delivered() -> TimeInterval? {
+        lock.lock()
+        defer { lock.unlock() }
+        lastDelivery = now()
+        guard newest != taken else {
+            isScheduled = false
+            return nil
+        }
+        return Self.interval
+    }
+
+    /// The newest value, without counting as a delivery; for the end of the job.
+    var latest: TransferProgress? {
+        lock.lock()
+        defer { lock.unlock() }
+        return newest
+    }
+}
+
+/// The decider a job hands to its work. It tells the center while a question is open, and once the job is
+/// cancelled it asks nothing more and turns a late answer into a cancel, so nothing acts on it.
+struct JobDecider: TransferDecider {
+    let inner: TransferDecider
+    let control: OperationControl
+    /// Called on the job's thread before (`true`) and after (`false`) every question; must not block.
+    let asking: @Sendable (Bool) -> Void
+
+    func resolve(_ conflict: Conflict) -> (choice: ConflictChoice, forAll: Bool)? {
+        ask(nil) { inner.resolve(conflict) }
+    }
+
+    func handle(_ failure: FileFailure) -> FailureChoice {
+        ask(.cancel) { inner.handle(failure) }
+    }
+
+    func confirmPermanentDeletion(of urls: [URL]) -> Bool {
+        ask(false) { inner.confirmPermanentDeletion(of: urls) }
+    }
+
+    private func ask<T>(_ cancelled: T, _ question: () -> T) -> T {
+        guard !control.isCancelled else { return cancelled }
+        asking(true)
+        let answer = question()
+        asking(false)
+        return control.isCancelled ? cancelled : answer
+    }
+}
+
+/// Remembers where the Trash put items, so that undo can tell an item coming back from the Trash.
+final class RecordingTrasher: Trasher, @unchecked Sendable {
+    private let inner: any Trasher
+    private let lock = NSLock()
+    private var places: [URL] = []
+
+    init(_ inner: any Trasher) {
+        self.inner = inner
+    }
+
+    func trash(_ url: URL) throws -> URL {
+        let place = try inner.trash(url)
+        lock.lock()
+        places.append(place)
+        lock.unlock()
+        return place
+    }
+
+    var trashed: [URL] {
+        lock.lock()
+        defer { lock.unlock() }
+        return places
+    }
+}
+
+/// What a finished job leaves for the center: its undo entry, the moves for favourites and sort orders, and
+/// the folders whose contents changed.
+struct JobReport: @unchecked Sendable {
+    var entry: UndoEntry?
+    var moves: [(from: URL, to: URL)] = []
+    var folders: [URL] = []
+
+    /// Parents of everything an outcome placed, moved or will take back, without doubles.
+    static func folders(of outcome: OperationOutcome, steps: [UndoStep], also extra: [URL] = []) -> [URL] {
+        var urls: [URL] = outcome.placed + outcome.moved.flatMap { [$0.from, $0.to] }
+        for step in steps {
+            switch step {
+            case .moveBack(let now, let original, _, _): urls += [now, original]
+            case .trashCreated(let url, _): urls.append(url)
+            case .recreateFolder(let url, _): urls.append(url)
+            }
+        }
+        return unique(urls.map { $0.deletingLastPathComponent() } + extra)
+    }
+
+    static func unique(_ folders: [URL]) -> [URL] {
+        var seen: Set<String> = []
+        return folders.filter { seen.insert($0.standardizedFileURL.path).inserted }
+    }
+}
+
+/// One job as the center keeps it. Main actor only.
+@MainActor
+final class JobRecord {
+    enum Kind {
+        /// Rename and new folder: short, never cancelled.
+        case quick
+        case transfer, trash, undo
+    }
+
+    enum Phase {
+        case preparing, waiting, running
+    }
+
+    let id: Int
+    let kind: Kind
+    var action: UndoEntry.Action
+    let folder: URL
+    /// `URL.volumeKey` of every place the job reads or writes.
+    let volumes: Set<String>
+    var phase: Phase
+    var isPaused = false
+    var isCancelled = false
+    /// Open questions; more than one only for a moment, when the next starts before the end of the last arrived.
+    var questions = 0
+    var progress = TransferProgress(items: 0, totalItems: 0, bytes: 0, totalBytes: 0)
+    let control = OperationControl()
+    let gate = StartGate()
+    let progressGate: ProgressGate
+    let trasher: RecordingTrasher
+    /// Ends the job without starting its work: the report and the call's answer for that case.
+    var notStarted: (report: JobReport, resume: () -> Void)?
+
+    init(
+        id: Int, kind: Kind, action: UndoEntry.Action, folder: URL, volumes: Set<String>, phase: Phase,
+        trasher: any Trasher, now: @escaping @Sendable () -> TimeInterval
+    ) {
+        self.id = id
+        self.kind = kind
+        self.action = action
+        self.folder = folder
+        self.volumes = volumes
+        self.phase = phase
+        self.trasher = RecordingTrasher(trasher)
+        progressGate = ProgressGate(now: now)
+    }
+
+    var state: OperationCenter.State {
+        if questions > 0 { return .asking }
+        if isPaused { return .paused }
+        switch phase {
+        case .preparing: return .preparing
+        case .waiting: return .waiting
+        case .running: return .running
+        }
+    }
+
+    var job: OperationCenter.Job {
+        OperationCenter.Job(
+            id: id, action: action, folder: folder, state: state, progress: progress, isCancelled: isCancelled)
+    }
+}
