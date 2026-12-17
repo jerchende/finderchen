@@ -18,6 +18,25 @@ extension BrowserWindowController {
         begin(target, kind: .visit, select: select, scrollY: nil)
     }
 
+    /// A folder was renamed or moved in finderchen: a window on it, or below it, or still opening it, goes to the
+    /// new place and keeps its selection and position, instead of jumping to the folder above. The history entry
+    /// of the place follows, the older ones are left as they are.
+    func follow(from old: URL, to new: URL) {
+        guard old.contains(model.requestedFolder) else { return }
+        let target = Self.relocated(model.requestedFolder, from: old, to: new)
+        let settled = model.requestedFolder.isSamePlace(as: model.folder)
+        // A visit that is still opening is one visit, whichever place it ends up at.
+        let kind: Pending.Kind = pending.flatMap { $0.arrived ? nil : $0.kind } ?? .step
+        begin(target, kind: kind, select: settled ? model.selection : [], scrollY: settled ? list.scrollY : nil)
+    }
+
+    /// `url` below `old` (or `old` itself), taken to the same place below `new`.
+    static func relocated(_ url: URL, from old: URL, to new: URL) -> URL {
+        let base = old.standardizedFileURL.pathComponents
+        let rest = url.standardizedFileURL.pathComponents.dropFirst(base.count)
+        return rest.reduce(new.standardizedFileURL) { $0.appendingPathComponent($1, isDirectory: true) }
+    }
+
     func begin(_ folder: URL, kind: Pending.Kind, select: Set<String>, scrollY: Double?) {
         if kind != .step {
             // A new destination of the user replaces Back and Forward presses that wait.
@@ -61,8 +80,14 @@ extension BrowserWindowController {
             updateTitle()
             refreshFreeSpace()
             onStateChange?(self)
+            cleaningWanted = true
         }
         applyPending()
+        // Once the first rows of a folder are on screen, never while it is only being opened.
+        if cleaningWanted, model.state == .loaded {
+            cleaningWanted = false
+            services.operations.cleanLeftovers(in: model.folder)
+        }
         refreshPathBar()
         refreshNavigationControls()
     }

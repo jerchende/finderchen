@@ -25,6 +25,33 @@ final class WindowManager {
         sidebar.isUsingVolume = { [weak self] volume in
             self?.controllers.contains { volume.contains($0.model.folder) || volume.contains($0.model.requestedFolder) } ?? false
         }
+        // `onChange` of the center stays free for the display of running jobs.
+        services.operations.onFoldersChanged = { [weak self] folders in self?.reload(folders) }
+        services.operations.onMoved = { [weak self] old, new in self?.moved(from: old, to: new) }
+    }
+
+    // MARK: - Operations
+
+    /// Every window on one of the folders reads it again at once, not only when its watcher gets to it.
+    private func reload(_ folders: [URL]) {
+        for controller in controllers where folders.contains(where: { $0.isSamePlace(as: controller.model.requestedFolder) }) {
+            controller.model.reload()
+        }
+    }
+
+    /// A folder was renamed or moved in finderchen: its remembered order, its favourite and the windows on it
+    /// follow. A store is written only when something in it changed.
+    private func moved(from old: URL, to new: URL) {
+        var sorts = services.sorts.value
+        sorts.move(from: old, to: new)
+        if sorts != services.sorts.value { services.sorts.value = sorts }
+        var favorites = services.favorites.value
+        favorites.move(from: old, to: new)
+        if favorites != services.favorites.value {
+            services.favorites.value = favorites
+            sidebar.refresh()
+        }
+        for controller in controllers { controller.follow(from: old, to: new) }
     }
 
     // MARK: - Opening

@@ -43,12 +43,29 @@ final class OpenerLog {
     var urls: [URL] = []
 }
 
+/// A Trash inside the scratch folder: moves an item there under a free name. The user's own Trash is out of
+/// reach of every test.
+struct FakeTrasher: Trasher {
+    let folder: URL
+
+    func trash(_ url: URL) throws -> URL {
+        var target = folder.appendingPathComponent(url.lastPathComponent)
+        var number = 2
+        while FileManager.default.fileExists(atPath: target.path) {
+            target = folder.appendingPathComponent("\(number) \(url.lastPathComponent)")
+            number += 1
+        }
+        try FileMover.move(url, to: target)
+        return target
+    }
+}
+
 /// Services that touch nothing outside the scratch folder: own settings folder, own pasteboard,
-/// an opener that only records.
+/// an opener that only records, a Trash of their own.
 @MainActor
 func testServices(_ scratch: Scratch, opened: OpenerLog = OpenerLog()) throws -> Services {
     let support = try scratch.folder("support")
-    var services = Services.make(supportDirectory: support)
+    var services = Services.make(supportDirectory: support, trasher: FakeTrasher(folder: try scratch.folder("trash")))
     services.home = try scratch.folder("home")
     services.pasteboard = NSPasteboard(name: NSPasteboard.Name("finderchen-test-\(UUID().uuidString)"))
     services.opener = { opened.urls.append($0) }

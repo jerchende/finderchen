@@ -43,6 +43,11 @@ extension BrowserWindowController {
     }
 }
 
+/// The measurements never trash anything.
+private struct NoTrash: Trasher {
+    func trash(_ url: URL) throws -> URL { throw FileFailure(url: url, reason: .noTrash) }
+}
+
 /// One real browser window (real list, model and services) for the measuring tool.
 /// Everything the window reads and writes lives in `supportDirectory`.
 ///
@@ -65,7 +70,7 @@ public final class MeasuredBrowser {
 
     /// Own settings only: no favorites, no drives, the hint about Full Disk Access dismissed.
     public init(supportDirectory: URL, folder: URL) {
-        var services = Services.make(supportDirectory: supportDirectory)
+        var services = Services.make(supportDirectory: supportDirectory, trasher: NoTrash())
         services.home = supportDirectory
         services.favorites.value = Favorites(folders: [])
         services.view.value.accessHintDismissed = true

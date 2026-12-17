@@ -1,4 +1,5 @@
 import AppKit
+import FinderchenKit
 
 @MainActor
 public final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -13,7 +14,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = MainMenu.build()
-        let services = Services.make()
+        let services = Services.make(trasher: SystemTrasher())
         let manager = WindowManager(services: services)
         self.services = services
         self.manager = manager

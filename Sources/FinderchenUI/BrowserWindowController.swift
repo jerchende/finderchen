@@ -32,6 +32,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     var onBecomeKey: ((BrowserWindowController) -> Void)?
 
     var reloadsRequested = 0
+    /// A folder has arrived and its leftovers of crashed copies were not yet looked for.
+    var cleaningWanted = false
     /// Called on the main thread after each check of a network folder (tests wait for it).
     var onNetworkCheck: (() -> Void)?
 

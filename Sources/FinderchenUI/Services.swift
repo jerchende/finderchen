@@ -10,6 +10,9 @@ struct Services {
     var windows: JSONStore<[SavedWindow]>
     var view: JSONStore<ViewSettings>
     var icons: IconProvider
+    /// Every file operation of every window. No default: whoever makes services names the Trash it uses, so that
+    /// no test can reach the user's own.
+    var operations: OperationCenter
     var names = DisplayNames()
     var home = FileManager.default.homeDirectoryForCurrentUser
     var pasteboard: NSPasteboard = .general
@@ -52,15 +55,18 @@ struct Services {
         return home.appendingPathComponent("Library/Application Support/finderchen", isDirectory: true)
     }
 
-    /// The small settings files are read here, once at start.
-    static func make(supportDirectory: URL = Services.defaultSupportDirectory) -> Services {
+    /// The small settings files are read here, once at start. `trasher` is the Trash the operations use; only
+    /// the app passes the real one.
+    static func make(supportDirectory: URL = Services.defaultSupportDirectory, trasher: any Trasher) -> Services {
         func file(_ name: String) -> URL { supportDirectory.appendingPathComponent(name) }
+        let partials = PartialNames(installation: PartialNames.installation(in: supportDirectory))
         return Services(
             sorts: JSONStore(file: file("sorts.json"), default: FolderSorts()),
             favorites: JSONStore(file: file("favorites.json"), default: .initial),
             windows: JSONStore(file: file("windows.json"), default: []),
             view: JSONStore(file: file("view.json"), default: ViewSettings()),
-            icons: IconProvider())
+            icons: IconProvider(),
+            operations: OperationCenter(environment: OperationEnvironment(trasher: trasher, partials: partials)))
     }
 
     /// Waits until every settings file is written.
