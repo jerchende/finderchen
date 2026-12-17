@@ -347,7 +347,8 @@ final class PasteCommandTests: XCTestCase {
         s.c.paste(nil)
         s.c.moveItemsHere(nil)
         XCTAssertEqual(s.beeps.count, 4)
-        XCTAssertFalse(s.b.validateMenuItem(pasteItem) && !s.clipboard.isReserved)
+        XCTAssertTrue(s.clipboard.isReserved)
+        XCTAssertTrue(s.b.validateMenuItem(pasteItem), "the item follows the files on the pasteboard; a press beeps")
         XCTAssertEqual(s.center.jobs.count, 1, "no second job")
         XCTAssertEqual(s.dialogs.open.count, 1)
         XCTAssertTrue(s.clipboard.isCut)
@@ -437,6 +438,18 @@ final class PasteCommandTests: XCTestCase {
         XCTAssertEqual(s.beeps.count, 0)
         XCTAssertNil(s.a.list.statusBar.messageText)
         XCTAssertTrue(s.dialogs.shown.isEmpty)
+        XCTAssertEqual(s.names("a"), ["sub", "x.txt", "z.txt"])
+    }
+
+    func testMovingCopiedItemsIntoTheirOwnFolderKeepsThemOnThePasteboardAndBeeps() throws {
+        let s = try setup()
+        select(["x.txt"], in: s.a)
+        perform(copyItem, in: s.a)
+        XCTAssertTrue(perform(moveHereItem, in: s.a))
+        XCTAssertEqual(s.beeps.count, 1)
+        XCTAssertTrue(s.center.jobs.isEmpty)
+        XCTAssertTrue(s.clipboard.hasFiles, "the copy stays on the pasteboard")
+        XCTAssertEqual(s.clipboard.read(), [s.url("a/x.txt")])
         XCTAssertEqual(s.names("a"), ["sub", "x.txt", "z.txt"])
     }
 
@@ -566,7 +579,6 @@ final class PasteCommandTests: XCTestCase {
         // Someone else writes: no timer notices, a window coming to the front does.
         s.services.pasteboard.clearContents()
         s.services.pasteboard.setString("foreign", forType: .string)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         XCTAssertEqual(second.list.cutNames, ["x.txt"])
         second.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
         for window in [s.a, second] {

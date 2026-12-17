@@ -60,9 +60,9 @@ struct Services {
     }
 
     /// The small settings files are read here, once at start. `trasher` is the Trash the operations use and
-    /// `pasteboard` the one the clipboard works on; only the app passes the real ones.
+    /// `pasteboard` the one the clipboard works on. No defaults: only the app passes the real ones.
     static func make(
-        supportDirectory: URL = Services.defaultSupportDirectory, trasher: any Trasher, pasteboard: NSPasteboard = .general
+        supportDirectory: URL = Services.defaultSupportDirectory, trasher: any Trasher, pasteboard: NSPasteboard
     ) -> Services {
         func file(_ name: String) -> URL { supportDirectory.appendingPathComponent(name) }
         let partials = PartialNames(installation: PartialNames.installation(in: supportDirectory))

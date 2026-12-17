@@ -14,7 +14,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = MainMenu.build()
-        let services = Services.make(trasher: SystemTrasher())
+        let services = Services.make(trasher: SystemTrasher(), pasteboard: .general)
         let manager = WindowManager(services: services)
         self.services = services
         self.manager = manager

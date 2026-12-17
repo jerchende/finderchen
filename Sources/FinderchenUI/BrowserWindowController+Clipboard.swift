@@ -66,7 +66,8 @@ extension BrowserWindowController {
         // What lies in the folder already does not move.
         let sources = urls.filter { !$0.deletingLastPathComponent().isSamePlace(as: folder) }
         guard !sources.isEmpty else {
-            clipboard.takeCut()
+            // Cut items are where they were meant to go; copied ones stay on the pasteboard, nothing happens.
+            if clipboard.lastReadIsCut { clipboard.takeCut() } else { beep() }
             return
         }
         guard let reservation = clipboard.reserve() else {

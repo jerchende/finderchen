@@ -10,6 +10,7 @@ final class MeasuringTests: XCTestCase {
         let app = NSApplication.shared
         let scratch = try Scratch()
         let browser = MeasuredBrowser(supportDirectory: try scratch.folder("support"), folder: try scratch.folder("files"))
+        defer { browser.close() }
         let event = try XCTUnwrap(NSEvent.otherEvent(
             with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
             context: nil, subtype: 0, data1: 0, data2: 0))

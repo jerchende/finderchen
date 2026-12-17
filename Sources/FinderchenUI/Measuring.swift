@@ -66,11 +66,13 @@ private struct NoTrash: Trasher {
 @MainActor
 public final class MeasuredBrowser {
     private let controller: BrowserWindowController
+    /// A pasteboard of its own, released on close: the measurement never touches the user's.
+    private let pasteboard = NSPasteboard.withUniqueName()
     public var window: NSWindow { controller.window! }
 
     /// Own settings only: no favorites, no drives, the hint about Full Disk Access dismissed.
     public init(supportDirectory: URL, folder: URL) {
-        var services = Services.make(supportDirectory: supportDirectory, trasher: NoTrash(), pasteboard: .withUniqueName())
+        var services = Services.make(supportDirectory: supportDirectory, trasher: NoTrash(), pasteboard: pasteboard)
         services.home = supportDirectory
         services.favorites.value = Favorites(folders: [])
         services.view.value.accessHintDismissed = true
@@ -90,7 +92,10 @@ public final class MeasuredBrowser {
         window.orderFrontRegardless()
     }
 
-    public func close() { window.close() }
+    public func close() {
+        window.close()
+        pasteboard.releaseGlobally()
+    }
 
     public var isVisibleOnScreen: Bool { window.occlusionState.contains(.visible) }
     public var rowCount: Int { controller.list.items.count }
