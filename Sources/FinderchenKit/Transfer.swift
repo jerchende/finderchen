@@ -131,7 +131,7 @@ public final class Transfer: @unchecked Sendable {
 
     /// Paths compared as a case- and form-insensitive volume does; on a sensitive one this errs toward
     /// keeping both.
-    private static func pathKey(_ path: String) -> String { path.decomposedStringWithCanonicalMapping.lowercased() }
+    static func pathKey(_ path: String) -> String { path.decomposedStringWithCanonicalMapping.lowercased() }
 
     // MARK: - Answers
 
