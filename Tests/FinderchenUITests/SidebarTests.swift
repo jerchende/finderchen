@@ -720,6 +720,20 @@ final class SidebarEjectTests: XCTestCase {
         XCTAssertEqual(s.recorder.foldersAtCall.filter { $0.lastPathComponent == "home" }.count, 2)
     }
 
+    func testEjectMenuItemNamesTheVolumeOfTheShownFolder() throws {
+        let s = try makeSetup()
+        let item = NSMenuItem(title: Strings.eject, action: #selector(BrowserActions.ejectVolume(_:)), keyEquivalent: "e")
+        XCTAssertTrue(s.window.validateMenuItem(item))
+        XCTAssertEqual(item.title, "\u{201E}Backup\u{201C} auswerfen")
+        // Outside of the volume the item is off and has its plain name again.
+        let outside = try s.scratch.folder("elsewhere")
+        let other = s.manager.newWindow(at: outside)
+        other.waitForRows(of: outside)
+        XCTAssertFalse(other.validateMenuItem(item))
+        XCTAssertEqual(item.title, "Auswerfen")
+        XCTAssertTrue(s.recorder.ejected.isEmpty, "only looked at, never ejected")
+    }
+
     func testDiskImageMessageHasNoUnplugSentence() throws {
         let s = try makeSetup(diskImage: true)
         s.window.ejectVolume(nil)

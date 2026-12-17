@@ -20,6 +20,8 @@ enum Strings {
     static let copyPath = "Pfad kopieren"
     static let preview = "Vorschau"
     static let eject = "Auswerfen"
+    /// The menu item while a volume can be ejected: the name in German quotation marks.
+    static func ejectNamed(_ name: String) -> String { "\u{201E}\(name)\u{201C} auswerfen" }
     static let closeWindow = "Fenster schließen"
 
     // Edit menu

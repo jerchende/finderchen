@@ -703,7 +703,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         case #selector(BrowserActions.goToEnclosingFolder(_:)): return !pathBar.isEditing && model.folder.standardizedFileURL.path != "/"
         case #selector(BrowserActions.openSelection(_:)): return !pathBar.isEditing && !list.selectedItems.isEmpty
         case #selector(BrowserActions.togglePreview(_:)): return preview.isOpen || !list.selectedItems.isEmpty
-        case #selector(BrowserActions.ejectVolume(_:)): return ejectableVolume != nil
+        case #selector(BrowserActions.ejectVolume(_:)):
+            // Only the volumes the sidebar already knows are looked at: no file access here.
+            let volume = ejectableVolume
+            item.title = volume.map { Strings.ejectNamed($0.name) } ?? Strings.eject
+            return volume != nil
         case #selector(BrowserActions.toggleHiddenFiles(_:)):
             item.state = services.view.value.showHidden ? .on : .off
             return true
