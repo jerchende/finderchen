@@ -59,14 +59,16 @@ final class ScriptedDecider: TransferDecider, @unchecked Sendable {
     }
 }
 
-/// Everything below a folder: kind, size, date, inode, flags and file contents, by relative path.
+/// Everything below a folder: kind, inode, flags, and for files and links size, date and contents, by relative
+/// path. Folder dates are left out: they change when something is added and taken away again.
 func treeSnapshot(_ root: URL) -> [String: String] {
     var result: [String: String] = [:]
     var pending: [(String, String)] = [(root.path, "")]
     while let (path, relative) = pending.popLast() {
         var info = stat()
         guard lstat(path, &info) == 0 else { continue }
-        var line = "\(info.st_mode) \(info.st_ino) \(info.st_flags) \(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)"
+        var line = "\(info.st_mode) \(info.st_ino) \(info.st_flags)"
+        if info.st_mode & S_IFMT != S_IFDIR { line += " \(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)" }
         switch info.st_mode & S_IFMT {
         case S_IFDIR:
             for name in (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? [] {
