@@ -60,8 +60,8 @@ final class ContextMenuTests: XCTestCase {
         let base = URL(fileURLWithPath: "/tmp/demo", isDirectory: true)
         let dir = ContextMenu.menu(for: [folder("dir")], in: base, actions: actions)
         let thing = ContextMenu.menu(for: [package("Thing.app")], in: base, actions: actions)
-        for index in [0, 1, 3, 4].filter({ $0 < dir.numberOfItems }) { dir.performActionForItem(at: index) }
-        thing.performActionForItem(at: 1)
+        for index in [0, 1, 3, 4].filter({ $0 < dir.numberOfItems }) { dir.fire(at: index) }
+        thing.fire(at: 1)
         XCTAssertEqual(
             log,
             ["open /tmp/demo [\"dir\"]", "new [\"dir\"]", "preview [\"dir\"]", "copy /tmp/demo [\"dir\"]", "package [\"Thing.app\"]"])
@@ -84,7 +84,7 @@ final class ContextMenuTests: XCTestCase {
         h.list.contextActions.copyPath = { _, items in copied = items.map(\.name) }
         let menu = h.list.contextMenu(forRow: 1)
         XCTAssertEqual(h.selectedNames, ["a.txt", "b.txt"])
-        menu.performActionForItem(at: menu.numberOfItems - 1)
+        menu.fire(at: menu.numberOfItems - 1)
         XCTAssertEqual(copied, ["a.txt", "b.txt"])
     }
 
@@ -96,7 +96,7 @@ final class ContextMenuTests: XCTestCase {
         h.list.contextActions.copyPath = { _, items in copied = items }
         let menu = h.list.contextMenu(forRow: -1)
         XCTAssertEqual(titles(menu), ["Pfad kopieren"])
-        menu.performActionForItem(at: 0)
+        menu.fire(at: 0)
         XCTAssertEqual(copied?.isEmpty, true)
     }
 
@@ -107,7 +107,7 @@ final class ContextMenuTests: XCTestCase {
         h.list.contextActions.open = { _, items in acted = items.map(\.name) }
         let menu = h.list.contextMenu(forRow: 0)
         h.list.table.selectRowIndexes([1], byExtendingSelection: false)
-        menu.performActionForItem(at: 0)
+        menu.fire(at: 0)
         XCTAssertEqual(acted, ["a.txt"])
     }
 }

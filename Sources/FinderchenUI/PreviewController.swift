@@ -9,13 +9,17 @@ protocol PreviewPanel: AnyObject {
     var isVisible: Bool { get }
     /// The data source of the panel is `owner`.
     func isControlled(by owner: AnyObject) -> Bool
-    /// Gives `owner` control of the panel and shows it.
+    /// Shows the panel and lets the system search the responder chain for its controller; the
+    /// controller of the key window gets `beginControl()`.
     func present(for owner: PreviewController)
+    /// Points data source and delegate at `owner` (only from `beginControl()`).
+    func attach(_ owner: PreviewController)
+    /// Clears data source and delegate where they point to `owner`; changes nothing else.
+    func detach(_ owner: AnyObject)
     func dismiss()
     /// The items changed.
     func reload()
-    /// Clears data source and delegate wherever they are `owner` (and closes the panel if
-    /// something was cleared). Never touches those of another window.
+    /// The window of `owner` goes away: like `detach`, and the panel closes if it was `owner`'s.
     func release(_ owner: AnyObject)
 }
 
@@ -34,12 +38,22 @@ final class SystemPreviewPanel: PreviewPanel {
 
     func present(for owner: PreviewController) {
         let panel = QLPreviewPanel.shared()!
-        // The responder chain would hand the panel over as well; doing it here covers a panel
-        // that is already on screen for another window.
+        panel.makeKeyAndOrderFront(nil)
+        // QuickLookUI documents: "The preview panel automatically updates its controller (by
+        // searching the responder chain) whenever the main or key window changes."
+        panel.updateController()
+    }
+
+    func attach(_ owner: PreviewController) {
+        guard let panel = existing else { return }
         panel.dataSource = owner
         panel.delegate = owner
-        panel.reloadData()
-        panel.makeKeyAndOrderFront(nil)
+    }
+
+    func detach(_ owner: AnyObject) {
+        guard let panel = existing else { return }
+        if panel.dataSource === owner { panel.dataSource = nil }
+        if panel.delegate === owner { panel.delegate = nil }
     }
 
     func dismiss() { existing?.orderOut(nil) }
@@ -82,6 +96,8 @@ final class PreviewController: NSObject, QLPreviewPanelDataSource, QLPreviewPane
     var iconImage: (FileItem) -> NSImage? = { _ in nil }
 
     private(set) var previewItems: [Item] = []
+    /// The items came from a menu and stay until the selection changes.
+    private var pinned = false
 
     init(panel: PreviewPanel? = nil) {
         self.panel = panel ?? SystemPreviewPanel()
@@ -92,7 +108,7 @@ final class PreviewController: NSObject, QLPreviewPanelDataSource, QLPreviewPane
     /// The panel is on screen and this window controls it.
     var isOpen: Bool { panel.isVisible && panel.isControlled(by: self) }
     /// The window takes the panel only while something is selected.
-    var acceptsControl: Bool { !selection().items.isEmpty }
+    var acceptsControl: Bool { pinned || !selection().items.isEmpty }
 
     // MARK: - Opening and following
 
@@ -112,6 +128,7 @@ final class PreviewController: NSObject, QLPreviewPanelDataSource, QLPreviewPane
     func show(_ items: [FileItem], in folder: URL) {
         guard !items.isEmpty else { return }
         previewItems = items.map { Item(file: $0, folder: folder) }
+        pinned = true
         if isOpen { panel.reload() } else { panel.present(for: self) }
     }
 
@@ -129,20 +146,30 @@ final class PreviewController: NSObject, QLPreviewPanelDataSource, QLPreviewPane
         previewItems = []
     }
 
-    /// The panel takes this window as its controller.
+    /// The system hands the panel to this window (`beginPreviewPanelControl`).
     func begin(_ quickLook: QLPreviewPanel) {
-        _ = rebuild()
-        quickLook.dataSource = self
-        quickLook.delegate = self
+        beginControl()
     }
 
+    /// The system takes the panel away (`endPreviewPanelControl`), usually because another window
+    /// takes it. It must not close or change the panel: only the references to this controller go.
     func end(_ quickLook: QLPreviewPanel) {
-        panel.release(self)
+        endControl()
+    }
+
+    func beginControl() {
+        if !pinned { rebuild() }
+        panel.attach(self)
+    }
+
+    func endControl() {
+        panel.detach(self)
     }
 
     /// Rebuilds the items from the selection; false when they stayed the same.
     @discardableResult
     private func rebuild() -> Bool {
+        pinned = false
         let current = selection()
         let next = current.items.map { Item(file: $0, folder: current.folder) }
         let same = next.map(\.url) == previewItems.map(\.url) && next.map(\.file) == previewItems.map(\.file)

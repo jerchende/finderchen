@@ -70,3 +70,13 @@ extension BrowserWindowController {
         }
     }
 }
+
+extension NSMenu {
+    /// Runs the action of an item at once. `performActionForItem(at:)` does nothing before NSApplication exists (a test run alone), which made results depend on the order of tests
+    @MainActor
+    func fire(at index: Int) {
+        let item = items[index]
+        guard let action = item.action else { return }
+        NSApplication.shared.sendAction(action, to: item.target, from: item)
+    }
+}

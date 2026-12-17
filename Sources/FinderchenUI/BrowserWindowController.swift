@@ -476,7 +476,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             guard let item = items.first else { return }
             self?.go(to: folder.appendingPathComponent(item.name, isDirectory: true))
         }
-        actions.preview = { [weak self] folder, items in self?.preview.show(items, in: folder) }
+        actions.preview = { [weak self] folder, items in
+            // The window has to be key, or the system hands the panel to another window.
+            self?.window?.makeKey()
+            self?.preview.show(items, in: folder)
+        }
         actions.copyPath = { [weak self] folder, items in self?.copy(ContextMenu.pathText(for: items, in: folder)) }
         return actions
     }
