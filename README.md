@@ -112,3 +112,9 @@ swift test
 Dieselben Tests laufen bei jedem Push und jedem Pull Request auf GitHub (`.github/workflows/tests.yml`).
 
 Die Tests legen ihre Daten in temporären Ordnern an und fassen weder Standardprogramme noch Papierkorb oder eigene Einstellungen an. Die Tests mit echten Laufwerken (Disk-Images) sind abgeschaltet und laufen nur mit der Umgebungsvariable `FINDERCHEN_DISK_TESTS=1`.
+
+## Lizenz
+
+Copyright (c) 2026 Johannes Erchen
+
+finderchen steht unter der [GNU General Public License, Version 3](LICENSE). Du darfst den Code nutzen, ändern und weitergeben. Wer eine Version weitergibt, auch eine geänderte, muss ihren Quellcode unter derselben Lizenz mitgeben. Es gibt keine Gewährleistung.
