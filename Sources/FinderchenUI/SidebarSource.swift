@@ -38,9 +38,20 @@ final class SidebarSource {
 
     /// What a job or a reception does with a volume, for the sentence that refuses the eject.
     enum VolumeUse: Equatable {
-        case copying, moving, trashing, renaming, creatingFolder, receiving
+        case copying, moving, trashing, renaming, creatingFolder, receiving, undoing
 
-        init(_ action: UndoEntry.Action) {
+        /// By what the window asked for when it is known (an undo, a receive), else by the job's action.
+        init(_ action: UndoEntry.Action, kind: JobKind? = nil) {
+            switch kind {
+            case .undo:
+                self = .undoing
+                return
+            case .transfer(.receive):
+                self = .receiving
+                return
+            default:
+                break
+            }
             switch action {
             case .copy: self = .copying
             case .move: self = .moving
@@ -351,7 +362,10 @@ final class SidebarSource {
             }
         }
         // In the same turn as the marks: a job that is not among these checks after them.
-        let uses = center.jobs.flatMap { job in job.places.map { (place: $0, use: VolumeUse(job.action)) } }
+        let dialogs = services.dialogs
+        let uses = center.jobs.flatMap { job in
+            job.places.map { (place: $0, use: VolumeUse(job.action, kind: dialogs.kind(of: job.id))) }
+        }
             + services.receptions.entries.map { (place: $0.target, use: VolumeUse.receiving) }
         if !uses.isEmpty {
             let found = await Self.devices(of: uses.map(\.place), deviceOf, timeout: timeout)
@@ -383,7 +397,8 @@ final class SidebarSource {
     }
 
     /// The `st_dev` of each place, read in the background; a place whose answer has not come within `timeout` is
-    /// nil, so a hanging volume holds nothing up. Each distinct place is read once.
+    /// nil, so a hanging volume holds nothing up. Each distinct place is read once. A lookup that times out leaves
+    /// its background thread waiting in `stat` until the volume answers; nothing waits for it.
     private static func devices(
         of places: [URL], _ deviceOf: @escaping @Sendable (URL) -> Int32?, timeout: TimeInterval
     ) async -> [Int32?] {

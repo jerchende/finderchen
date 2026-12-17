@@ -34,9 +34,10 @@ extension BrowserWindowController {
     }
 
     /// Files can change in `folder`. For the folder on screen that is `canChangeFiles`; another folder, the target of
-    /// a drop, only must not lie on a volume that is being ejected.
+    /// a drop, only must not lie on a volume that is being ejected, and the app must not be quitting.
     func canChangeFiles(in folder: URL) -> Bool {
-        folder.isSamePlace(as: model.folder) ? canChangeFiles : sidebarSource.ejectionRefusal(for: folder) == nil
+        if folder.isSamePlace(as: model.folder) { return canChangeFiles }
+        return !services.quitGate.isClosed && sidebarSource.ejectionRefusal(for: folder) == nil
     }
 
     /// The same rule in the main menu and the context menu: files can change here, and there are files to paste.
@@ -98,8 +99,6 @@ extension BrowserWindowController {
         _ urls: [URL], kind: TransferRequest.Kind, into folder: URL, note: String? = nil,
         prepared: @escaping () -> Void = {}, ended: @escaping () -> Void = {}
     ) -> Bool {
-        // The app quits: the caller learns that nothing started, so that a reception still removes its folder.
-        guard !services.quitGate.isClosed else { return false }
         guard kind == .receive || canChangeFiles(in: folder), !urls.isEmpty else {
             beep()
             return false

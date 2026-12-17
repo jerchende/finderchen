@@ -21,6 +21,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let manager = WindowManager(services: services)
         self.services = services
         self.manager = manager
+        (NSApp as? FinderchenApplication)?.intercept = { [weak manager] in manager?.quitter.interceptsTerminate() ?? false }
         manager.restore()
         StartMark.watchFirstWindow(of: manager)
         let hint = AccessHint(services: services) { [weak manager] in manager?.frontWindow }

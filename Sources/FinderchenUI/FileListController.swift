@@ -662,7 +662,8 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     /// The drag of `session` ended. On the Trash in the Dock exactly its items go to the Trash, once. Anything else
     /// ended elsewhere or did its work there; the watcher shows what changed. Drags that began before it and have not
-    /// ended are let go of.
+    /// ended are let go of: an end of theirs that comes after this one does nothing, also on the Trash in the Dock
+    /// (their items stay where they are; never are this drag's items trashed by it).
     func endDragOut(session: AnyObject, operation: NSDragOperation) {
         guard let index = Self.draggedOut.firstIndex(where: { $0.session === session }) else { return }
         let drag = Self.draggedOut[index]

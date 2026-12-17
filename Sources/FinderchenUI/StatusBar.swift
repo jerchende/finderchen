@@ -95,9 +95,12 @@ final class StatusBar: NSView {
         } else {
             NSAccessibility.post(element: messageLabel, notification: .announcementRequested, userInfo: Self.announcement(text))
         }
-        messageTimer = Timer.scheduledTimer(withTimeInterval: messageDuration, repeats: false) { [weak self] _ in
+        let timer = Timer(timeInterval: messageDuration, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.clearMessage() }
         }
+        // In the common modes: also while the app waits to quit, when the run loop runs in the modal panel mode.
+        RunLoop.main.add(timer, forMode: .common)
+        messageTimer = timer
     }
 
     func clearMessage() {

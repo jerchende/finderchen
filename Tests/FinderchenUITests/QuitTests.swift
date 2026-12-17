@@ -95,7 +95,7 @@ final class QuitTests: XCTestCase {
         XCTAssertEqual(s.dialogs.open.count, 1, "its question is still open")
         XCTAssertTrue(s.window.transfer([s.url("quelle/z.txt")], kind: .copy, into: s.url("ziel")), "jobs start again")
         s.dialogs.open[0].press(.skip)
-        waitUntil { s.center.jobs.isEmpty }
+        waitUntil { s.services.isSettled }
         XCTAssertEqual(s.replies.answers, [false], "a job that ends later does not quit the app")
     }
 
@@ -119,20 +119,58 @@ final class QuitTests: XCTestCase {
         XCTAssertEqual(s.replies.answers, [true])
     }
 
-    func testASecondQuitBringsTheQuestionToTheFront() throws {
-        let s = try setup()
+    /// While an answer is pending AppKit does not ask the delegate again: the app object asks `interceptsTerminate`.
+    func testASecondQuitInEveryPhaseOnlyBringsTheQuestionToTheFront() throws {
+        let s = try setup(endLimit: 0.5)
+        XCTAssertFalse(s.quitter.interceptsTerminate(), "idle: AppKit asks the delegate")
         copyThatAsks(s)
         XCTAssertEqual(s.quitter.shouldTerminate(), .terminateLater)
-        XCTAssertEqual(s.quitter.shouldTerminate(), .terminateCancel, "while it waits a second")
+        XCTAssertTrue(s.quitter.interceptsTerminate(), "while it waits a second")
         waitUntil { s.question != nil }
-        XCTAssertEqual(s.quitter.shouldTerminate(), .terminateCancel)
+        XCTAssertTrue(s.quitter.interceptsTerminate(), "while the question is open")
         XCTAssertEqual(s.question?.broughtToFront, 1)
         XCTAssertEqual(s.dialogs.shown.filter { !$0.onWindow }.count, 1, "one question")
         XCTAssertEqual(s.replies.answers, [])
         try XCTUnwrap(s.question).press(.keepGoing)
         XCTAssertEqual(s.replies.answers, [false])
+        XCTAssertFalse(s.quitter.interceptsTerminate(), "after Weiter kopieren a quit asks again")
+        // Ending: held by a hanging job until the limit.
+        let hang = DispatchSemaphore(value: 0)
+        defer { hang.signal() }
         s.dialogs.open[0].press(.cancel)
-        waitUntil { s.center.jobs.isEmpty }
+        waitUntil { s.services.isSettled }
+        s.center.hooks.beforeRun = { _ in hang.wait() }
+        XCTAssertTrue(s.window.transfer([s.url("quelle/z.txt")], kind: .copy, into: s.url("ziel")))
+        waitUntil { !s.center.jobs.isEmpty }
+        XCTAssertEqual(s.quitter.shouldTerminate(), .terminateLater)
+        waitUntil { s.question != nil }
+        try XCTUnwrap(s.question).press(.quit)
+        XCTAssertEqual(s.quitter.phase, .ending)
+        XCTAssertTrue(s.quitter.interceptsTerminate(), "while jobs end")
+        waitUntil { s.replies.answers == [false, true] }
+        XCTAssertFalse(s.quitter.interceptsTerminate(), "done: the app quits anyway")
+        hang.signal()
+        s.center.hooks.beforeRun = nil
+        waitUntil { s.services.isSettled }
+    }
+
+    func testTheQuestionClosesWhenOnlyARenameWaitsForItsAnswer() throws {
+        let scratch = try Scratch()
+        let services = try testServices(scratch)
+        let job = OperationCenter.Job(
+            id: 1, action: .copy(1), folder: scratch.url, state: .asking,
+            progress: TransferProgress(items: 0, totalItems: 1, bytes: 0, totalBytes: 0), isCancelled: false)
+        var busy = Quitter.Busy(jobs: [job], receptions: 0, renames: 1)
+        let quitter = Quitter(services: services, busy: { busy }, commitRenames: {})
+        var answers: [Bool] = []
+        quitter.reply = { answers.append($0) }
+        quitter.settleTime = 0.05
+        XCTAssertEqual(quitter.shouldTerminate(), .terminateLater)
+        waitUntil { quitter.phase == .asking }
+        busy.jobs = []
+        quitter.changed()
+        XCTAssertEqual(answers, [true], "a rename session alone keeps nothing: its job would be in the center")
+        XCTAssertTrue(services.recorded.shown.allSatisfy(\.isClosed))
     }
 
     func testWhenEverythingEndsWhileTheQuestionIsOpenItClosesAndTheAppQuits() throws {
@@ -203,6 +241,112 @@ final class QuitTests: XCTestCase {
         XCTAssertEqual(namesAtAnswer, [["x.txt"]], "our folder is gone")
     }
 
+    /// The probe of the review: files that arrive while the question is open are placed, and "Weiter kopieren"
+    /// leaves them there.
+    func testFilesThatArriveWhileTheQuestionIsOpenArePlaced() throws {
+        let s = try setup()
+        copyThatAsks(s)
+        let gate = Gate()
+        defer { gate.open(times: 2) }
+        XCTAssertTrue(s.window.receive([FakePromise([.file("shot.png")], gate: gate)], into: s.url("ziel")))
+        XCTAssertEqual(s.quitter.shouldTerminate(), .terminateLater)
+        waitUntil { s.question != nil }
+        gate.open()
+        waitUntil { s.services.receptions.count == 0 }
+        XCTAssertEqual(s.question?.isClosed, false, "the copy still asks")
+        try XCTUnwrap(s.question).press(.keepGoing)
+        XCTAssertEqual(s.replies.answers, [false])
+        XCTAssertEqual(s.names("ziel"), ["shot.png", "x.txt"])
+        s.dialogs.open[0].press(.skip)
+        waitUntil { s.services.isSettled }
+    }
+
+    func testFilesThatArriveInTheFirstSecondArePlacedAndTheAppQuits() throws {
+        let s = try setup(settle: 5)
+        let gate = Gate()
+        defer { gate.open(times: 2) }
+        XCTAssertTrue(s.window.receive([FakePromise([.file("shot.png")], gate: gate)], into: s.url("ziel")))
+        XCTAssertEqual(s.quitter.shouldTerminate(), .terminateLater)
+        gate.open()
+        waitUntil { s.replies.answers == [true] }
+        XCTAssertEqual(s.names("ziel"), ["shot.png", "x.txt"])
+        XCTAssertNil(s.question)
+    }
+
+    func testCancelAndQuitPlacesWhatHasArrivedAndNamesNothingThatCame() throws {
+        let s = try setup()
+        let promise = FakePromise([.file("a.jpg")], names: ["a.jpg", "b.jpg"])
+        XCTAssertTrue(s.window.receive([promise], into: s.url("ziel")))
+        waitUntil { s.services.receptions.entries.first?.expected == 1 }
+        XCTAssertEqual(s.quitter.shouldTerminate(), .terminateLater)
+        waitUntil { s.question != nil }
+        var namesAtAnswer: [[String]] = []
+        s.quitter.reply = { answer in
+            s.replies.answers.append(answer)
+            namesAtAnswer.append(s.names("ziel"))
+        }
+        try XCTUnwrap(s.question).press(.quit)
+        waitUntil { !s.replies.answers.isEmpty }
+        XCTAssertEqual(s.replies.answers, [true])
+        XCTAssertEqual(namesAtAnswer, [["a.jpg", "x.txt"]], "placed, and our folder is gone")
+    }
+
+    func testCancelAndQuitKeepsBothWhenAReceivedNameIsTaken() throws {
+        let s = try setup()
+        let promise = FakePromise([.file("x.txt")], names: ["x.txt", "b.jpg"])
+        XCTAssertTrue(s.window.receive([promise], into: s.url("ziel")))
+        waitUntil { s.services.receptions.entries.first?.expected == 1 }
+        XCTAssertEqual(s.quitter.shouldTerminate(), .terminateLater)
+        waitUntil { s.question != nil }
+        try XCTUnwrap(s.question).press(.quit)
+        waitUntil { !s.replies.answers.isEmpty }
+        XCTAssertEqual(s.replies.answers, [true])
+        XCTAssertEqual(s.names("ziel"), ["x 2.txt", "x.txt"])
+        XCTAssertEqual(s.dialogs.shown.filter(\.onWindow).count, 0, "nobody was asked")
+    }
+
+    func testCancelAndQuitKeepsBothForAReceiveJobWhoseQuestionIsOpen() throws {
+        let s = try setup()
+        XCTAssertTrue(s.window.receive([FakePromise([.file("x.txt")])], into: s.url("ziel")))
+        waitUntil { s.dialogs.open.count == 1 }
+        XCTAssertEqual(s.quitter.shouldTerminate(), .terminateLater)
+        waitUntil { s.question != nil }
+        XCTAssertEqual(s.question?.content.title, "Es läuft noch etwas.")
+        try XCTUnwrap(s.question).press(.quit)
+        waitUntil { !s.replies.answers.isEmpty }
+        XCTAssertEqual(s.replies.answers, [true])
+        XCTAssertEqual(s.names("ziel"), ["x 2.txt", "x.txt"])
+    }
+
+    func testWhileTheAppQuitsEveryChangeIsRefusedWithABeepAndTheSelectionStays() throws {
+        let s = try setup()
+        var beeps = 0
+        s.window.beep = { beeps += 1 }
+        copyThatAsks(s)
+        try s.scratch.file("ziel/y.txt", size: 1)
+        s.window.reload()
+        waitUntil { s.window.list.items.count == 2 }
+        s.window.list.showSelection(["y.txt"])
+        s.services.clipboard.copy([s.url("quelle/z.txt")])
+        XCTAssertEqual(s.quitter.shouldTerminate(), .terminateLater)
+        s.window.moveToTrash(nil)
+        XCTAssertEqual(s.window.list.selectedItems.map(\.name), ["y.txt"], "the selection stays")
+        s.window.renameSelection(nil)
+        XCTAssertNil(s.window.renameSession)
+        s.window.paste(nil)
+        s.window.newFolder(nil)
+        s.window.undoOperation(nil)
+        XCTAssertEqual(beeps, 5)
+        XCTAssertFalse(s.window.canChangeFiles(in: s.url("quelle")))
+        XCTAssertFalse(s.window.receive([FakePromise([.file("a.jpg")])], into: s.url("ziel")))
+        XCTAssertEqual(s.center.jobs.count, 1)
+        XCTAssertEqual(s.names("ziel"), ["x.txt", "y.txt"])
+        waitUntil { s.question != nil }
+        try XCTUnwrap(s.question).press(.keepGoing)
+        s.dialogs.open[0].press(.skip)
+        waitUntil { s.services.isSettled }
+    }
+
     func testAJobThatHangsOnADriveDoesNotKeepTheAppFromQuitting() throws {
         let s = try setup(endLimit: 0.5)
         let hang = DispatchSemaphore(value: 0)
@@ -217,7 +361,7 @@ final class QuitTests: XCTestCase {
         XCTAssertEqual(s.replies.answers, [true])
         XCTAssertFalse(s.center.jobs.isEmpty, "the answer came without waiting for the drive")
         hang.signal()
-        waitUntil { s.center.jobs.isEmpty }
+        waitUntil { s.services.isSettled }
         XCTAssertEqual(s.replies.answers, [true], "exactly one answer")
     }
 
@@ -241,7 +385,7 @@ final class QuitTests: XCTestCase {
         waitUntil { s.dialogs.open.count == 1 && s.dialogs.shown.count == 3 }
         XCTAssertEqual(jumps, 2, "once per question")
         s.dialogs.open[0].press(.skip)
-        waitUntil { s.center.jobs.isEmpty }
+        waitUntil { s.services.isSettled }
         XCTAssertEqual(jumps, 2)
     }
 }

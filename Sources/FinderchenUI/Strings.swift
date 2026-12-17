@@ -170,6 +170,7 @@ enum Strings {
         case .renaming: purpose = "zum Umbenennen"
         case .creatingFolder: purpose = "für einen neuen Ordner"
         case .receiving: purpose = "zum Empfangen"
+        case .undoing: purpose = "zum Zurücknehmen"
         }
         return "\u{201E}\(name)\u{201C} wird noch \(purpose) benutzt."
     }

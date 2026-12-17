@@ -242,6 +242,9 @@ public final class OperationCenter {
                 hooks.beforePrepare?(id)
                 let lane: Result<Lane, Error>
                 do {
+                    // Before the preparation, not on the lane right before the first change: a link that is
+                    // pointed onto the volume between the eject's look at the jobs and the start of a job waiting in
+                    // the queue is not caught. Accepted: it takes a change of a link at that very moment.
                     if let failure = marks.failure(for: places) { throw failure }
                     try transfer.prepare()
                     lane = .success(Self.lane(for: request, environment))
@@ -328,11 +331,12 @@ public final class OperationCenter {
         }
     }
 
-    /// Cancels every job and returns once none runs any more, so no partial name of this process is left. Undos
-    /// in line end first, untouched, from the last one: ending one never lets another start.
-    public func cancelAll() async {
-        for record in undoLine.reversed() { cancel(record.id) }
-        for id in order { cancel(id) }
+    /// Cancels every job but those `keeping` keeps, and returns once none runs any more (the kept ones too), so no
+    /// partial name of this process is left. Undos in line end first, untouched, from the last one: ending one never
+    /// lets another start.
+    public func cancelAll(keeping keep: (Job) -> Bool = { _ in false }) async {
+        for record in undoLine.reversed() where !keep(record.job) { cancel(record.id) }
+        for id in order where !(records[id].map { keep($0.job) } ?? false) { cancel(id) }
         guard !records.isEmpty else { return }
         await withCheckedContinuation { idleWaiters.append($0) }
     }

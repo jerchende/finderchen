@@ -25,7 +25,10 @@ extension BrowserWindowController {
 
     /// Opens the field on `item`. `chain` is the order Tab goes through, kept from the first field of the chain.
     func beginRename(of item: FileItem, chain: [RenameStop]?) {
-        guard !services.quitGate.isClosed else { return }
+        guard !services.quitGate.isClosed else {
+            beep()
+            return
+        }
         if let open = renameSession {
             // Only one field per window: starting another commits the first. One that waits for an answer holds
             // the focus, so nothing starts then.
@@ -212,9 +215,10 @@ private extension FileItem {
 
 extension BrowserWindowController {
     /// Commands that change files act on the folder on screen. They are off while another folder is opening, while
-    /// the list shows an error, and while the volume is being ejected. The main menu and the context menu ask here.
+    /// the list shows an error, while the volume is being ejected, and once the app has decided to quit. The main
+    /// menu and the context menu ask here.
     var canChangeFiles: Bool {
-        guard model.state == .loaded, model.requestedFolder.isSamePlace(as: model.folder) else { return false }
+        guard !services.quitGate.isClosed, model.state == .loaded, model.requestedFolder.isSamePlace(as: model.folder) else { return false }
         return sidebarSource.ejectionRefusal(for: model.folder, device: model.folderDevice) == nil
     }
 
@@ -271,7 +275,7 @@ extension BrowserWindowController {
     /// Creates a folder with the first free name of "Neuer Ordner", "Neuer Ordner 2", … and opens the field on it
     /// as soon as the list shows it. Creating and naming stay two steps for ⌘Z.
     func createFolder(in folder: URL) {
-        guard canChangeFiles, !services.quitGate.isClosed, folder.isSamePlace(as: model.folder) else {
+        guard canChangeFiles, folder.isSamePlace(as: model.folder) else {
             beep()
             return
         }
@@ -349,7 +353,9 @@ extension BrowserWindowController {
     func trash(_ items: [FileItem], in folder: URL, fromDrag: Bool = false) {
         let shown = folder.isSamePlace(as: model.folder)
         let device = shown ? model.folderDevice : nil
-        let allowed = fromDrag ? sidebarSource.ejectionRefusal(for: folder, device: device) == nil : canChangeFiles && shown
+        let allowed = fromDrag
+            ? !services.quitGate.isClosed && sidebarSource.ejectionRefusal(for: folder, device: device) == nil
+            : canChangeFiles && shown
         guard allowed, !items.isEmpty else {
             beep()
             return
@@ -417,8 +423,12 @@ extension BrowserWindowController {
         start: @escaping @MainActor (OperationCenter, OperationDialogs) async -> OperationOutcome?,
         ended: @escaping @MainActor (OperationOutcome) -> Void = { _ in }
     ) {
-        // The app quits: nothing new starts.
-        guard !services.quitGate.isClosed else { return }
+        // The app quits: nothing new starts. The hand-off of a reception is no new job: it places files that have
+        // arrived already, which would be lost otherwise.
+        guard kind == .transfer(.receive) || !services.quitGate.isClosed else {
+            beep()
+            return
+        }
         let dialogs = OperationDialogs(window: dialogWindow, kind: kind, queue: services.dialogs)
         lastDialogs = dialogs
         let queue = services.dialogs

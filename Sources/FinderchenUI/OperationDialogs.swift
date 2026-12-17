@@ -426,8 +426,12 @@ final class DialogQueue {
         _ content: DialogContent, window: @escaping @MainActor () -> NSWindow?, owner: OperationDialogs? = nil,
         deliver: @escaping (DialogAnswer) -> Void
     ) {
-        if isQuitting || owner?.isCancelled == true {
+        if owner?.isCancelled == true {
             deliver(.cancel)
+            return
+        }
+        if isQuitting {
+            deliver(Self.answerWhileQuitting(content, owner: owner))
             return
         }
         requests.append(Request(content: content, window: window, owner: owner, deliver: deliver))
@@ -449,10 +453,28 @@ final class DialogQueue {
         end(requests.filter { $0.owner === owner }, with: .cancel)
     }
 
-    /// The app quits: every question is answered with cancel, and none is shown any more.
+    /// The app quits: every question is answered, and none is shown any more. Nobody can be asked now, so the
+    /// questions of a reception's hand-off keep what has arrived ("Beide behalten", "Überspringen"); every other
+    /// question is answered with cancel.
     func answerAll() {
         isQuitting = true
-        end(requests, with: .cancel)
+        let ending = requests
+        guard !ending.isEmpty else { return }
+        requests.removeAll()
+        for request in ending {
+            request.handle?.close()
+            request.handle = nil
+            request.deliver(Self.answerWhileQuitting(request.content, owner: request.owner))
+        }
+    }
+
+    private static func answerWhileQuitting(_ content: DialogContent, owner: OperationDialogs?) -> DialogAnswer {
+        guard owner?.kind == .transfer(.receive) else { return .cancel }
+        if content.buttons.contains(where: { $0.choice == .keepBoth }) {
+            return DialogAnswer(choice: .keepBoth, forAll: content.forAllTitle != nil)
+        }
+        if content.buttons.contains(where: { $0.choice == .skip }) { return DialogAnswer(choice: .skip, forAll: false) }
+        return .cancel
     }
 
     private func end(_ ending: [Request], with answer: DialogAnswer) {

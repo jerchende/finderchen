@@ -291,13 +291,20 @@ final class DropCoordinator {
         else { return false }
         drag.offer = nil
         if drag.promises > 0 {
-            guard window.canChangeFiles(in: target) else { return false }
+            guard window.canChangeFiles(in: target) else {
+                window.beep()
+                return false
+            }
             return window.receive(promisedFiles(info), into: target)
         }
         let move = offer.operation == .move
         // What lies in the target already does not move, as with ⌥⌘V.
         let sources = facts.sources.filter { !move || !$0.liesInTarget }.map(\.url)
-        guard !sources.isEmpty, window.canChangeFiles(in: target) else { return false }
+        guard !sources.isEmpty else { return false }
+        guard window.canChangeFiles(in: target) else {
+            window.beep()
+            return false
+        }
         return window.transfer(sources, kind: move ? .move : .copy, into: target)
     }
 }

@@ -124,7 +124,9 @@ extension BrowserWindowController {
     /// file has been called in, or when its entry in `OpenReceptions` is finished, and our folder goes in the end
     /// whatever happens. Nothing is lost without a word. Returns whether the drop was taken.
     func receive(_ promises: [PromisedFile], into target: URL) -> Bool {
-        guard !promises.isEmpty, !services.quitGate.isClosed else { return false }
+        // Refused at once, like any other change: while the app quits, and onto a volume that is being ejected as far
+        // as that is known without file access.
+        guard !promises.isEmpty, canChangeFiles(in: target) else { return false }
         let folder: ReceivingFolder
         switch ReceivingFolder.create(in: target, partials: services.operations.partials) {
         case let .failure(failure):
@@ -264,7 +266,14 @@ extension BrowserWindowController {
             }
         }
         guard !used.isEmpty, transfer(used, kind: .receive, into: folder.target, note: note, ended: finish) else {
-            if let note { showEnd(status: note) }
+            // The hand-off was refused: what arrived goes with our folder, and is named.
+            let lostToo = used.map { FileNames.shown($0.lastPathComponent) }
+            let all = (shown + lostToo).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            if !all.isEmpty || unnamed > 0 {
+                showEnd(status: Strings.notDelivered(all, unnamed: unnamed))
+            } else if let note {
+                showEnd(status: note)
+            }
             finish()
             return
         }

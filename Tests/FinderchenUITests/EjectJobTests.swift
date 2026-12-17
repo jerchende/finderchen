@@ -106,7 +106,7 @@ final class EjectJobTests: XCTestCase {
         XCTAssertNil(s.manager.sidebar.ejectionRefusal(for: s.inside))
         // The mark went with the refusal: the copy goes on when it is answered.
         s.services.recorded.open[0].press(.keepBoth)
-        waitUntil { s.center.jobs.isEmpty }
+        waitUntil { s.services.isSettled }
         XCTAssertTrue(s.exists("vol/Backup/Unterordner/x 2.txt"))
     }
 
@@ -121,7 +121,7 @@ final class EjectJobTests: XCTestCase {
         XCTAssertEqual(ejectAndWaitForTheSheet(s), "„Backup“ wird noch zum Verschieben benutzt.")
         XCTAssertTrue(s.recorder.ejected.isEmpty)
         s.services.recorded.open[0].press(.cancel)
-        waitUntil { s.center.jobs.isEmpty }
+        waitUntil { s.services.isSettled }
     }
 
     func testAJobThroughALinkCountsByTheDeviceOfItsFolder() throws {
@@ -133,7 +133,7 @@ final class EjectJobTests: XCTestCase {
         XCTAssertEqual(ejectAndWaitForTheSheet(s), "„Backup“ wird noch zum Kopieren benutzt.")
         XCTAssertTrue(s.recorder.ejected.isEmpty)
         s.services.recorded.open[0].press(.cancel)
-        waitUntil { s.center.jobs.isEmpty }
+        waitUntil { s.services.isSettled }
     }
 
     func testAnOpenReceptionOnTheVolumeRefusesTheEject() throws {
@@ -150,7 +150,7 @@ final class EjectJobTests: XCTestCase {
         XCTAssertEqual(ejectAndWaitForTheSheet(s), "„Backup“ wird noch zum Empfangen benutzt.")
         XCTAssertTrue(s.recorder.ejected.isEmpty)
         gate.open()
-        waitUntil { s.services.receptions.count == 0 && s.center.jobs.isEmpty }
+        waitUntil { s.services.receptions.count == 0 && s.services.isSettled }
         XCTAssertTrue(s.exists("vol/Backup/Unterordner/a.jpg"))
     }
 
@@ -178,7 +178,7 @@ final class EjectJobTests: XCTestCase {
         s.recorder.release()
         waitUntil { !s.sheets.alerts.isEmpty }
         s.services.recorded.open[0].press(.cancel)
-        waitUntil { s.center.jobs.isEmpty }
+        waitUntil { s.services.isSettled }
 
         // On its path it counts, answer or not.
         s.sheets.alerts.removeAll()
@@ -193,7 +193,7 @@ final class EjectJobTests: XCTestCase {
         XCTAssertTrue(s.recorder.ejected.isEmpty)
         hanging.set(false)
         s.services.recorded.open[0].press(.cancel)
-        waitUntil { s.center.jobs.isEmpty }
+        waitUntil { s.services.isSettled }
     }
 
     func testTheDevicesAreNeverAskedOnTheMainThread() throws {
@@ -219,7 +219,7 @@ final class EjectJobTests: XCTestCase {
         XCTAssertGreaterThan(lookups.value, before)
         XCTAssertEqual(onMain.value, 0)
         s.services.recorded.open[0].press(.cancel)
-        waitUntil { s.center.jobs.isEmpty }
+        waitUntil { s.services.isSettled }
     }
 
     // MARK: - While ejecting
@@ -245,6 +245,50 @@ final class EjectJobTests: XCTestCase {
         waitUntil { outcome != nil }
         XCTAssertNil(outcome?.failure)
         XCTAssertTrue(s.exists("vol/Backup/x.txt"))
+    }
+
+    func testTheSentenceNamesAnUndoAndAReceiveJob() throws {
+        let s = try setup()
+        var renamed: Result<URL, FileFailure>?
+        Task { renamed = await s.center.rename(s.url("vol/Backup/Unterordner/x.txt"), to: "y.txt") }
+        waitUntil { renamed != nil }
+        let hold = DispatchSemaphore(value: 0)
+        defer { hold.signal() }
+        s.center.hooks.beforeRun = { _ in hold.wait() }
+        s.window.undoOperation(nil)
+        waitUntil { !s.center.jobs.isEmpty }
+        XCTAssertEqual(ejectAndWaitForTheSheet(s), "„Backup“ wird noch zum Zurücknehmen benutzt.")
+        hold.signal()
+        s.center.hooks.beforeRun = nil
+        waitUntil { s.services.isSettled }
+        XCTAssertTrue(s.exists("vol/Backup/Unterordner/x.txt"))
+
+        s.sheets.alerts.removeAll()
+        XCTAssertTrue(s.window.receive([FakePromise([.file("x.txt")])], into: s.inside))
+        waitUntil { s.services.recorded.open.count == 1 }
+        XCTAssertEqual(ejectAndWaitForTheSheet(s), "„Backup“ wird noch zum Empfangen benutzt.")
+        s.services.recorded.open[0].press(.skip)
+        waitUntil { s.services.isSettled && s.services.receptions.count == 0 }
+    }
+
+    func testADropOfPromisesOntoAVolumeBeingEjectedIsRefusedAtOnce() throws {
+        let s = try setup()
+        let outside = s.url("elsewhere")
+        let other = s.manager.newWindow(at: outside)
+        other.waitForRows(of: outside)
+        var beeps = 0
+        other.beep = { beeps += 1 }
+        s.recorder.holds = true
+        s.window.eject(s.backup)
+        waitUntil { !s.recorder.ejected.isEmpty }
+        let promise = FakePromise([.file("a.jpg")])
+        XCTAssertFalse(other.receive([promise], into: s.url("vol/Backup")))
+        XCTAssertEqual(promise.folders, [], "no folder of ours was made there")
+        XCTAssertEqual(s.services.receptions.count, 0)
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: s.url("vol/Backup").path).sorted(), ["Unterordner"])
+        s.recorder.release()
+        waitUntil { s.manager.sidebar.ejectionRefusal(for: s.url("vol/Backup")) == nil }
     }
 
     func testUndoOnTheVolumeWhileItIsEjectedIsRefusedAndTheEntryStays() throws {

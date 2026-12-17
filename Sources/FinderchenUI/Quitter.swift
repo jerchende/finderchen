@@ -14,6 +14,10 @@ final class QuitGate {
 /// field is committed and everything that runs gets a second to end; what is still left after that is named in a
 /// question of its own, outside the line of job questions. The system gets exactly one answer per question, whatever
 /// happens meanwhile: jobs that end, a second ⌘Q, a question of a job, a drive that hangs.
+///
+/// While the system waits for the answer (`.terminateLater`), AppKit does not ask again on a second ⌘Q: it would
+/// quit at once. `FinderchenApplication.terminate` asks `interceptsTerminate()` first, so that a second ⌘Q only
+/// brings the question to the front.
 @MainActor
 final class Quitter {
     enum Phase: Equatable {
@@ -35,6 +39,9 @@ final class Quitter {
         var renames: Int
 
         var isEmpty: Bool { jobs.isEmpty && receptions == 0 && renames == 0 }
+        /// What keeps the app and is named in the question. A rename that waits for its answer is a job of the
+        /// center itself, so the session alone keeps nothing.
+        var keepsApp: Bool { !jobs.isEmpty || receptions > 0 }
     }
 
     private(set) var phase = Phase.idle
@@ -64,13 +71,27 @@ final class Quitter {
         kind = { [weak dialogs] in dialogs?.kind(of: $0) }
     }
 
+    /// A request to quit (⌘Q, the menu) before AppKit acts on it. True while an earlier request waits for its
+    /// answer: then this one only brings the question to the front, if there is one, and nothing else happens.
+    func interceptsTerminate() -> Bool {
+        switch phase {
+        case .idle, .done:
+            return false
+        case .asking:
+            question?.bringToFront()
+            return true
+        case .settling, .ending:
+            return true
+        }
+    }
+
     /// `applicationShouldTerminate`.
     func shouldTerminate() -> NSApplication.TerminateReply {
         switch phase {
         case .idle:
             break
         case .asking:
-            // A second ⌘Q: the question comes to the front; the first request keeps waiting for its answer.
+            // Not asked by AppKit while an answer is pending (see the type); kept safe should that change.
             question?.bringToFront()
             return .terminateCancel
         case .settling, .ending:
@@ -100,8 +121,10 @@ final class Quitter {
     /// Jobs, receptions or renames changed.
     func changed() {
         switch phase {
-        case .settling, .asking:
+        case .settling:
             if busy().isEmpty { quit() }
+        case .asking:
+            if !busy().keepsApp { quit() }
         case .ending:
             let left = busy()
             if cancelled, left.jobs.isEmpty, left.receptions == 0 { quit() }
@@ -112,8 +135,7 @@ final class Quitter {
 
     private func ask() {
         let left = busy()
-        guard !left.jobs.isEmpty || left.receptions > 0 else {
-            // Only renames that wait for their answer: the center's job would be in `jobs`, so they are as good as done.
+        guard left.keepsApp else {
             quit()
             return
         }
@@ -146,8 +168,10 @@ final class Quitter {
         reply(false)
     }
 
-    /// Receptions end with our folder removed, every job is cancelled; the answer comes when they have, at the latest
-    /// after `endLimit`.
+    /// Receptions are finished: what has arrived is placed by their hand-off, which is never cancelled (a taken name
+    /// keeps both, see `DialogQueue.answerAll`), and our folders go. Every other job is cancelled. The answer comes
+    /// when all of them have ended, at the latest after `endLimit`: only then, with a drive that hangs, may received
+    /// files stay behind in our folder.
     private func end() {
         phase = .ending
         cancelled = false
@@ -155,8 +179,9 @@ final class Quitter {
         services.dialogs.answerAll()
         for entry in services.receptions.entries { entry.finish() }
         let center = services.operations
+        let dialogs = services.dialogs
         Task { @MainActor [weak self] in
-            await center.cancelAll()
+            await center.cancelAll(keeping: { [weak dialogs] in dialogs?.kind(of: $0.id) == .transfer(.receive) })
             guard let self, self.round == current, self.phase == .ending else { return }
             self.cancelled = true
             self.changed()
