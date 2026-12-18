@@ -64,11 +64,13 @@ enum Strings {
     // Settings that cannot be saved: what is affected, no file name and no path. The cause is only said where we have
     // words of our own for it (as in `message(for:)`); a text of the system never is.
     private static func cause(_ code: Int32?) -> String {
-        switch code {
-        case EACCES, EPERM: " Dir fehlen die Rechte dafür."
-        case EROFS: " Das Laufwerk kann nur gelesen werden."
-        case ENOSPC, EDQUOT: " Auf dem Laufwerk ist nicht genug Platz."
-        default: ""
+        guard let code else { return "" }
+        // The one table of errors: the same reasons as in `message(for:)`.
+        switch FileFailure(url: URL(fileURLWithPath: "/"), errno: code).reason {
+        case .noPermission: return " Dir fehlen die Rechte dafür."
+        case .readOnlyVolume: return " Das Laufwerk kann nur gelesen werden."
+        case .volumeFull: return " Auf dem Laufwerk ist nicht genug Platz."
+        default: return ""
         }
     }
 

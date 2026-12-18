@@ -91,4 +91,26 @@ final class SettingsNoticeTests: XCTestCase {
         XCTAssertEqual(Set(seen), [Strings.favoritesNotSaved(cause: EACCES), Strings.viewNotSaved(cause: EACCES)])
         XCTAssertEqual(seen.count, 2)
     }
+
+    /// An error without words of our own adds nothing: the message is exactly the one without a cause.
+    func testAnErrorWithoutWordsOfOurOwnGivesTheMessageWithoutCause() throws {
+        let scratch = try Scratch()
+        var services = try testServices(scratch)
+        // A plain file where the folder should be: the write fails with "not a folder".
+        let blocker = try scratch.file("blocker")
+        services.favorites = JSONStore(file: blocker.appendingPathComponent("favorites.json"), default: Favorites(folders: []))
+        let manager = WindowManager(services: services, showsWindows: false)
+        let window = manager.newWindow(at: try scratch.folder("a"))
+        services.favorites.value = Favorites(folders: [try scratch.folder("fav")])
+        waitUntil { window.list.statusBar.messageText != nil }
+        XCTAssertEqual(window.list.statusBar.messageText, Strings.favoritesNotSaved())
+        XCTAssertFalse(try XCTUnwrap(window.list.statusBar.messageText).contains("Rechte"))
+    }
+
+    func testCausesComeFromTheTableOfFileFailures() {
+        XCTAssertTrue(Strings.favoritesNotSaved(cause: EPERM).contains("Rechte"))
+        XCTAssertTrue(Strings.favoritesNotSaved(cause: EROFS).contains("nur gelesen"))
+        XCTAssertTrue(Strings.favoritesNotSaved(cause: EDQUOT).contains("nicht genug Platz"))
+        XCTAssertEqual(Strings.favoritesNotSaved(cause: ENOTDIR), Strings.favoritesNotSaved())
+    }
 }
