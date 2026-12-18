@@ -33,7 +33,7 @@ final class OwnImage {
         imageURL = folder.url.appendingPathComponent("own.dmg").resolvingSymlinksInPath()
         mountPoint = try folder.folder("mnt").resolvingSymlinksInPath()
         do {
-            // One whole disk without partition map: the attach output has exactly one device entry.
+            // No partition map: the image's own disk is the one whole disk without content (see `ownDevice`).
             try OwnImage.hdiutil([
                 "create", "-size", size, "-fs", fileSystem, "-layout", "NONE", "-volname", "FNDTEST", imageURL.path,
             ])
@@ -43,14 +43,11 @@ final class OwnImage {
             ])
             let parsed = try PropertyListSerialization.propertyList(from: plist, format: nil) as? [String: Any]
             let entities = parsed?["system-entities"] as? [[String: Any]] ?? []
-            // HFS+ and ExFAT attach as one whole disk. APFS adds a synthesized container and its volume; the
-            // image's own device is the whole disk listed first, and detaching it takes the container along.
-            let entries = entities.compactMap { $0["dev-entry"] as? String }
             let mounted = entities.compactMap { $0["mount-point"] as? String }
-            guard let entry = entries.first, OwnImage.isWholeDisk(entry),
+            guard let entry = try OwnImage.ownDevice(in: entities),
                 mounted.map({ URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }) == [mountPoint.path]
             else {
-                throw OwnImageError.unidentified("attach reported \(entries) mounted at \(mounted)")
+                throw OwnImageError.unidentified("attach reported mounted at \(mounted)")
             }
             device = String(entry.dropFirst("/dev/".count))
         } catch {
@@ -62,12 +59,45 @@ final class OwnImage {
 
     deinit { cleanup() }
 
+    /// The image's own whole disk among the entities of an attach or of `hdiutil info`, by what each says about
+    /// itself, never by its place in the list (the order is not stable): the whole disk that has no content hint
+    /// (the raw image; an APFS container's disk carries one) and is not the parent of another listed device (the
+    /// container is the parent of the volume). HFS+ and ExFAT list this one disk only. Throws when that does not
+    /// leave exactly one, so that nothing is guessed; `nil` when nothing is listed at all.
+    static func ownDevice(in entities: [[String: Any]]) throws -> String? {
+        let entries = entities.compactMap { $0["dev-entry"] as? String }
+        if entries.isEmpty { return nil }
+        let parents = Set(entries.compactMap { entry in
+            entry.range(of: #"s\d+$"#, options: .regularExpression).map { String(entry[..<$0.lowerBound]) }
+        })
+        let candidates = entities.compactMap { entity -> String? in
+            guard let entry = entity["dev-entry"] as? String, isWholeDisk(entry), !parents.contains(entry) else { return nil }
+            let hint = entity["content-hint"] as? String ?? ""
+            return hint.isEmpty ? entry : nil
+        }
+        guard candidates.count == 1, let own = candidates.first else {
+            throw OwnImageError.unidentified("cannot tell the image's own disk among \(entries)")
+        }
+        return own
+    }
+
     private static func isWholeDisk(_ entry: String) -> Bool {
         entry.range(of: #"^/dev/disk\d+$"#, options: .regularExpression) != nil
     }
 
     /// Whether `hdiutil info` still lists this image's own path.
-    var isAttached: Bool { currentDevice() != nil }
+    var isAttached: Bool {
+        // Listed but not identifiable still counts as attached.
+        if case .gone = lookup() { return false }
+        return true
+    }
+
+    private enum Lookup {
+        case gone
+        case device(String)
+        /// Listed, but its own disk cannot be told (or `hdiutil info` failed): nothing may be detached or deleted.
+        case unknown
+    }
 
     /// Creates an image, runs `body`, and detaches the image whether `body` returns or throws.
     static func with<T>(
@@ -79,36 +109,33 @@ final class OwnImage {
     }
 
     /// The device that `hdiutil info` lists right now for this image's own path, `nil` when it is not attached.
-    private func currentDevice() -> String? {
+    private func lookup() -> Lookup {
         guard let data = try? OwnImage.hdiutil(["info", "-plist"]),
             let parsed = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
-        else { return nil }
+        else { return .unknown }
         for image in parsed["images"] as? [[String: Any]] ?? [] {
             guard let path = image["image-path"] as? String,
                 URL(fileURLWithPath: path).resolvingSymlinksInPath().path == imageURL.path
             else { continue }
-            let entries = (image["system-entities"] as? [[String: Any]] ?? []).compactMap { $0["dev-entry"] as? String }
-            if let whole = entries.first(where: OwnImage.isWholeDisk) {
-                return whole
-            }
+            guard let own = try? OwnImage.ownDevice(in: image["system-entities"] as? [[String: Any]] ?? []) else { return .unknown }
+            return .device(own)
         }
-        return nil
+        return .gone
     }
 
     /// Ejects the image and mounts it again at the same place, as a disk that is unplugged and plugged in again:
     /// the volume gets a new device number.
     func remount() throws {
-        guard let current = currentDevice() else { throw OwnImageError.unidentified("not attached") }
+        guard case .device(let current) = lookup() else { throw OwnImageError.unidentified("not attached or not identifiable") }
         _ = try OwnImage.hdiutil(["detach", current])
-        guard currentDevice() == nil else { throw OwnImageError.unidentified("still attached") }
+        guard case .gone = lookup() else { throw OwnImageError.unidentified("still attached") }
         // Another own image takes the number that was just freed, so that this one comes back under a new one.
         let placeholder = try OwnImage()
         defer { placeholder.cleanup() }
         let plist = try OwnImage.hdiutil(["attach", imageURL.path, "-nobrowse", "-mountpoint", mountPoint.path, "-plist"])
         let parsed = try PropertyListSerialization.propertyList(from: plist, format: nil) as? [String: Any]
-        let entries = (parsed?["system-entities"] as? [[String: Any]] ?? []).compactMap { $0["dev-entry"] as? String }
-        guard let entry = entries.first, OwnImage.isWholeDisk(entry) else {
-            throw OwnImageError.unidentified("attach reported \(entries)")
+        guard let entry = try OwnImage.ownDevice(in: parsed?["system-entities"] as? [[String: Any]] ?? []) else {
+            throw OwnImageError.unidentified("attach reported nothing")
         }
         device = String(entry.dropFirst("/dev/".count))
     }
@@ -118,14 +145,19 @@ final class OwnImage {
     func cleanup() {
         guard let folder else { return }
         for _ in 0..<10 {
-            guard let current = currentDevice() else {
+            switch lookup() {
+            case .gone:
                 self.folder = nil  // image confirmed gone; the TempFolder deletes itself
                 return
+            case .unknown:
+                // Nothing is detached on a guess; the folder stays (below).
+                break
+            case .device(let current):
+                _ = try? OwnImage.hdiutil(["detach", current])
             }
-            _ = try? OwnImage.hdiutil(["detach", current])
             Thread.sleep(forTimeInterval: 0.3)
         }
-        if currentDevice() == nil {
+        if case .gone = lookup() {
             self.folder = nil
         } else {
             OwnImage.leaked.append(folder)
