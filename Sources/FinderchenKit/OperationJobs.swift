@@ -213,7 +213,7 @@ struct JobReport: @unchecked Sendable {
         var urls: [URL] = outcome.placed + outcome.moved.flatMap { [$0.from, $0.to] }
         for step in steps {
             switch step {
-            case .moveBack(let now, let original, _, _): urls += [now, original]
+            case .moveBack(let now, let original, _, _, _): urls += [now, original]
             case .trashCreated(let url, _): urls.append(url)
             case .recreateFolder(let url, _): urls.append(url)
             }

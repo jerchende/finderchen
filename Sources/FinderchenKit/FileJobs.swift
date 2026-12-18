@@ -28,7 +28,9 @@ enum FileJobs {
         }
         let original = folder.appendingPathComponent(stored, isDirectory: item.hasDirectoryPath)
         guard let stamp = try? FileStamp.read(target) else { return (.success(target), nil, true) }
-        return (.success(target), .moveBack(now: target, original: original, originalPath: oldPath, stamp: stamp), true)
+        let step = UndoStep.moveBack(
+            now: target, original: original, originalPath: oldPath, stamp: stamp, folder: FolderIdentity(folderOf: oldPath))
+        return (.success(target), step, true)
     }
 
     /// `mkdir` never takes an existing name.
@@ -137,7 +139,9 @@ final class TrashRun: @unchecked Sendable {
             outcome.trashed.append(item.path.url)
             if let stamp = try? FileStamp.read(place) {
                 outcome.undo.append(
-                    .moveBack(now: place, original: item.path.url, originalPath: item.storedPath, stamp: stamp))
+                    .moveBack(
+                        now: place, original: item.path.url, originalPath: item.storedPath, stamp: stamp,
+                        folder: FolderIdentity(folderOf: item.storedPath)))
             }
             return true
         }

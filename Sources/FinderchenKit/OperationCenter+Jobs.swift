@@ -407,7 +407,7 @@ extension OperationCenter {
     static func places(of steps: [UndoStep]) -> [URL] {
         steps.flatMap { step -> [URL] in
             switch step {
-            case .moveBack(let now, let original, _, _): return [now, original]
+            case .moveBack(let now, let original, _, _, _): return [now, original]
             case .trashCreated(let url, _), .recreateFolder(let url, _): return [url]
             }
         }
@@ -416,7 +416,7 @@ extension OperationCenter {
     /// Where the first step of the undo puts or takes something.
     static func folder(of entry: UndoEntry) -> URL {
         switch entry.steps.last {
-        case .moveBack(_, let original, _, _): return original.deletingLastPathComponent()
+        case .moveBack(_, let original, _, _, _): return original.deletingLastPathComponent()
         case .trashCreated(let url, _), .recreateFolder(let url, _): return url.deletingLastPathComponent()
         case nil: return URL(fileURLWithPath: "/")
         }

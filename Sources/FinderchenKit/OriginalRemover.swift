@@ -101,7 +101,8 @@ extension Transfer {
                 if let stamp = try? FileStamp.read(final.url) {
                     undoGroups[group].append(
                         .moveBack(
-                            now: final.url, original: item.source.url, originalPath: item.storedSource.path, stamp: stamp))
+                            now: final.url, original: item.source.url, originalPath: item.storedSource.path, stamp: stamp,
+                            folder: FolderIdentity(folderOf: item.storedSource.path)))
                 }
                 outcome.moved.append((from: item.source.url, to: final.url))
             }
@@ -199,7 +200,9 @@ extension Transfer {
             } else {
                 if let stamp {
                     undoGroups[group].append(
-                        .moveBack(now: copy.url, original: source.url, originalPath: source.path, stamp: stamp))
+                        .moveBack(
+                            now: copy.url, original: source.url, originalPath: source.path, stamp: stamp,
+                            folder: FolderIdentity(folderOf: source.path)))
                 }
                 outcome.moved.append((from: source.url, to: copy.url))
             }

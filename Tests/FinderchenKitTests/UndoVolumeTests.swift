@@ -129,7 +129,7 @@ final class UndoVolumeTests: XCTestCase {
                 let start = Date()
                 runner.now = { start }
                 runner.beforeStep = { step in
-                    guard case .moveBack(_, let original, _, _) = step, original == f.url("src/Single.txt") else { return }
+                    guard case .moveBack(_, let original, _, _, _) = step, original == f.url("src/Single.txt") else { return }
                     if cancels { control.cancel() } else { try? f.write("foreign", "src/Single.txt") }
                 }
             }
@@ -158,7 +158,7 @@ final class UndoVolumeTests: XCTestCase {
             runner.now = { start }
             runner.syncVolume = { _ in EIO }
             runner.beforeStep = { step in
-                if case .moveBack(_, let original, _, _) = step, original == f.url("src/Single.txt") { control.cancel() }
+                if case .moveBack(_, let original, _, _, _) = step, original == f.url("src/Single.txt") { control.cancel() }
             }
         }
 

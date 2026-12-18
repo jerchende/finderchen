@@ -12,7 +12,7 @@ final class UndoTests: XCTestCase {
         let old = f.url("dir/Old.txt")
         let new = f.url("dir/New.txt")
         try FileMover.move(path: old.path, to: new.path)
-        let step = UndoStep.moveBack(now: new, original: old, originalPath: old.path, stamp: try FileStamp.read(new))
+        let step = UndoStep.moveBack(now: new, original: old, originalPath: old.path, stamp: try FileStamp.read(new), folder: FolderIdentity(folderOf: old.path))
         let decider = ScriptedDecider()
 
         let (remaining, outcome) = f.undo(UndoEntry(action: .rename, steps: [step]), decider: decider)
@@ -32,7 +32,7 @@ final class UndoTests: XCTestCase {
         let old = f.url("dir/name.txt")
         let new = f.url("dir/Name.txt")
         try FileMover.move(path: old.path, to: new.path)
-        let step = UndoStep.moveBack(now: new, original: old, originalPath: old.path, stamp: try FileStamp.read(new))
+        let step = UndoStep.moveBack(now: new, original: old, originalPath: old.path, stamp: try FileStamp.read(new), folder: FolderIdentity(folderOf: old.path))
 
         let (remaining, outcome) = f.undo(UndoEntry(action: .rename, steps: [step]))
 
@@ -57,6 +57,69 @@ final class UndoTests: XCTestCase {
         XCTAssertEqual(outcome.placed, [f.url("src/Tree"), f.url("src/A.txt")])
     }
 
+    /// Ruling R42: a move goes back only into the folder it came from, not into another folder at that path.
+    func testMoveIsNotUndoneIntoAnotherFolderOfTheSameName() throws {
+        let f = try TransferFixture()
+        try f.write("a", "src/A.txt")
+        try f.temp.folder("dst")
+        let entry = try f.entry(.move, ["src/A.txt"], to: "dst")
+        // The user renames the folder the item came from and makes a new one under the old name.
+        try FileMover.move(path: f.url("src").path, to: f.url("renamed").path)
+        try f.temp.folder("src")
+        let before = treeSnapshot(f.root)
+
+        let (remaining, outcome) = f.undo(entry)
+
+        XCTAssertEqual(remaining, entry, "the step stays")
+        XCTAssertEqual(outcome.failure?.reason, .originChanged)
+        XCTAssertEqual(outcome.failure?.url.path, f.url("src").path)
+        XCTAssertEqual(treeSnapshot(f.root), before, "nothing touched")
+    }
+
+    /// The folder is replaced after the check, while an earlier step runs: the step refuses all the same.
+    func testMoveChecksItsFolderAgainWhenItRuns() throws {
+        let f = try TransferFixture()
+        try f.write("a", "src/A.txt")
+        try f.write("b", "other/B.txt")
+        try f.temp.folder("dst")
+        let entry = try f.entry(.move, ["src/A.txt", "other/B.txt"], to: "dst")
+        let (remaining, outcome) = f.undo(entry) { runner in
+            runner.beforeStep = { step in
+                guard case .moveBack(_, let original, _, _, _) = step, original == f.url("src/A.txt") else { return }
+                try? FileMover.move(path: f.url("src").path, to: f.url("renamed").path)
+                try? FileManager.default.createDirectory(at: f.url("src"), withIntermediateDirectories: false)
+            }
+        }
+
+        XCTAssertEqual(outcome.failure?.reason, .originChanged)
+        XCTAssertEqual(outcome.failure?.url.path, f.url("src").path)
+        XCTAssertEqual(remaining?.steps.count, 1, "the step of A.txt stays")
+        XCTAssertTrue(f.exists("dst/A.txt"))
+        XCTAssertEqual(FileChecks.names(atPath: f.url("src").path), [])
+        XCTAssertTrue(f.exists("other/B.txt"), "the step before went back")
+    }
+
+    /// A folder that undo creates again is the folder of the steps that go into it.
+    func testMoveGoesBackIntoAFolderUndoCreatesAgain() throws {
+        let f = try TransferFixture()
+        try f.write("a", "dir/A.txt")
+        let original = f.url("dir/A.txt")
+        let now = f.url("A.txt")
+        let step = UndoStep.moveBack(
+            now: now, original: original, originalPath: original.path, stamp: try FileStamp.read(original),
+            folder: FolderIdentity(folderOf: original.path))
+        try FileMover.move(path: original.path, to: now.path)
+        XCTAssertEqual(rmdir(f.url("dir").path), 0)
+        // As recorded: the folder was removed after its item moved; undo runs backwards.
+        let entry = UndoEntry(action: .move(1), steps: [step, .recreateFolder(f.url("dir"), path: f.url("dir").path)])
+
+        let (remaining, outcome) = f.undo(entry)
+
+        XCTAssertNil(remaining)
+        XCTAssertNil(outcome.failure)
+        XCTAssertTrue(f.exists("dir/A.txt"))
+    }
+
     func testTrash() throws {
         let f = try TransferFixture()
         try f.write("a", "dir/A.txt")
@@ -66,7 +129,8 @@ final class UndoTests: XCTestCase {
         let steps = try ["dir/A.txt", "dir/Folder"].map { relative in
             let trashed = try trasher.trash(f.url(relative))
             return UndoStep.moveBack(
-                now: trashed, original: f.url(relative), originalPath: f.url(relative).path, stamp: try FileStamp.read(trashed))
+                now: trashed, original: f.url(relative), originalPath: f.url(relative).path, stamp: try FileStamp.read(trashed),
+                folder: FolderIdentity(folderOf: f.url(relative).path))
         }
 
         let (remaining, outcome) = f.undo(UndoEntry(action: .trash(2), steps: steps))
@@ -208,7 +272,7 @@ final class UndoTests: XCTestCase {
         let (remaining, outcome) = f.undo(entry) { runner in
             // After the check: B goes back, then A finds its old place taken.
             runner.beforeStep = { step in
-                if case .moveBack(_, let original, _, _) = step, original == intruder {
+                if case .moveBack(_, let original, _, _, _) = step, original == intruder {
                     try? Data("foreign".utf8).write(to: intruder)
                 }
             }

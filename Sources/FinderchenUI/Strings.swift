@@ -265,6 +265,8 @@ extension Strings {
         case .noTrash: return "Auf diesem Laufwerk gibt es keinen Papierkorb für \(file)."
         case .targetChanged:
             return "\(file) ist nicht mehr der Ordner, der beim Start das Ziel war. Ab da wurde nichts mehr verändert."
+        case .originChanged:
+            return "\(file) ist nicht mehr der Ordner, aus dem das Objekt kam. Darum legt finderchen nichts dorthin zurück."
         case .unsupportedKind: return "\(file) ist von einer Art, die finderchen nicht bearbeiten kann."
         case let .ejecting(volume): return "\(quoted(volume)) wird gerade ausgeworfen."
         case let .other(code):

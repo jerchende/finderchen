@@ -30,8 +30,9 @@ struct UndoCheck {
         for step in steps.reversed() {
             try control.checkpoint()
             switch step {
-            case .moveBack(let now, let original, let originalPath, let stamp):
-                bytes += try checkMoveBack(now: now, original: original, originalPath: originalPath, stamp: stamp)
+            case .moveBack(let now, let original, let originalPath, let stamp, let folder):
+                bytes += try checkMoveBack(
+                    now: now, original: original, originalPath: originalPath, stamp: stamp, folder: folder)
             case .trashCreated(let url, let stamp):
                 try checkTrash(url, stamp: stamp)
             case .recreateFolder(let url, let path):
@@ -43,7 +44,9 @@ struct UndoCheck {
 
     /// The item at `now` must be the same item (`FileStamp.isSameItem`), size and date aside; its old place
     /// free or the same item under another spelling of the name; the folder of the old place present.
-    private mutating func checkMoveBack(now: URL, original: URL, originalPath: String, stamp: FileStamp) throws -> Int64 {
+    private mutating func checkMoveBack(
+        now: URL, original: URL, originalPath: String, stamp: FileStamp, folder: FolderIdentity?
+    ) throws -> Int64 {
         let expected: Identity
         let isFolder: Bool
         switch place(now.path, follow: false) {
@@ -65,6 +68,10 @@ struct UndoCheck {
         let folderPath = Self.folder(of: originalPath)
         let folderURL = original.deletingLastPathComponent()
         let folderOnDisk = try requireFolder(folderPath, naming: folderURL)
+        // A folder on disk must be the one the item came from; one that undo creates again is its own.
+        if folderOnDisk, case .disk(let info) = place(folderPath, follow: true) {
+            try Self.requireOrigin(info, folder, naming: folderURL)
+        }
         switch place(originalPath, follow: false) {
         case .free:
             break
@@ -146,6 +153,13 @@ struct UndoCheck {
         let key = Transfer.pathKey(path)
         freed.remove(key)
         planned[key] = (identity, isFolder)
+    }
+
+    /// Ruling R42: nothing goes back into another folder at the old path. A step without a known folder (made
+    /// before the folder was looked at, or when it could not be) is not bound.
+    static func requireOrigin(_ info: stat, _ folder: FolderIdentity?, naming url: URL) throws {
+        guard let folder, FolderIdentity(info) != folder else { return }
+        throw FileFailure(url: url, reason: .originChanged)
     }
 
     /// The folder part of a path, with its bytes as they are.

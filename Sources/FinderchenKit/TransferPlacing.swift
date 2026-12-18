@@ -244,12 +244,18 @@ extension Transfer {
             // Still in the Trash when it cannot come back: then undo can bring it. Own: it just came out of
             // the Trash, and RENAME_EXCL keeps anything that took the name meanwhile.
             if (try? FileMover.move(path: trashed.path, to: old.path)) == nil, let oldStamp {
-                undoGroups[group].append(.moveBack(now: trashed, original: old.url, originalPath: old.path, stamp: oldStamp))
+                undoGroups[group].append(
+                    .moveBack(
+                        now: trashed, original: old.url, originalPath: old.path, stamp: oldStamp,
+                        folder: FolderIdentity(folderOf: old.path)))
             }
             throw error
         }
         if let oldStamp {
-            undoGroups[group].append(.moveBack(now: trashed, original: old.url, originalPath: old.path, stamp: oldStamp))
+            undoGroups[group].append(
+                .moveBack(
+                    now: trashed, original: old.url, originalPath: old.path, stamp: oldStamp,
+                    folder: FolderIdentity(folderOf: old.path)))
         }
         return .placed(old)
     }

@@ -136,8 +136,8 @@ final class TransferConflictTests: XCTestCase {
         XCTAssertFalse(f.exists("src/A.txt"))
         XCTAssertEqual(
             outcome.undo,
-            [.moveBack(now: f.url("Trash/A.txt"), original: f.url("dst/A.txt"), originalPath: f.url("dst/A.txt").path, stamp: try FileStamp.read(f.url("Trash/A.txt"))),
-             .moveBack(now: f.url("dst/A.txt"), original: f.url("src/A.txt"), originalPath: f.url("src/A.txt").path, stamp: try FileStamp.read(f.url("dst/A.txt")))])
+            [.moveBack(now: f.url("Trash/A.txt"), original: f.url("dst/A.txt"), originalPath: f.url("dst/A.txt").path, stamp: try FileStamp.read(f.url("Trash/A.txt")), folder: FolderIdentity(folderOf: f.url("dst/A.txt").path)),
+             .moveBack(now: f.url("dst/A.txt"), original: f.url("src/A.txt"), originalPath: f.url("src/A.txt").path, stamp: try FileStamp.read(f.url("dst/A.txt")), folder: FolderIdentity(folderOf: f.url("src/A.txt").path))])
         XCTAssertEqual(f.partialLeftovers, [])
     }
 

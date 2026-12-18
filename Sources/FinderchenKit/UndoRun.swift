@@ -81,12 +81,14 @@ final class UndoRun {
         runner.beforeStep?(step)
         try runner.control.checkpoint()
         switch step {
-        case .moveBack(let now, let original, let originalPath, let stamp):
+        case .moveBack(let now, let original, let originalPath, let stamp, let folder):
             current = now
             let folderURL = original.deletingLastPathComponent()
             let isRename = environment.isSameVolume(now, folderURL)
             if needsFlush(before: [now.path, originalPath], isCopy: !isRename), let failure = flush() { throw failure }
-            try moveBack(now: now, original: original, originalPath: originalPath, stamp: stamp, isRename: isRename, group: group)
+            try moveBack(
+                now: now, original: original, originalPath: originalPath, stamp: stamp, folder: folder, isRename: isRename,
+                group: group)
         case .trashCreated(let url, let stamp):
             current = url
             if needsFlush(before: [url.path], isCopy: false), let failure = flush() { throw failure }
@@ -95,13 +97,15 @@ final class UndoRun {
             current = url
             if needsFlush(before: [path], isCopy: false), let failure = flush() { throw failure }
             try recreate(url, path: path)
+            rebind(below: path, before: group)
         }
     }
 
     // MARK: - Steps
 
     private func moveBack(
-        now: URL, original: URL, originalPath: String, stamp: FileStamp, isRename: Bool, group: Int
+        now: URL, original: URL, originalPath: String, stamp: FileStamp, folder: FolderIdentity?, isRename: Bool,
+        group: Int
     ) throws {
         guard let info = FileChecks.info(now.path) else { throw FileFailure(url: now, reason: .gone) }
         guard stamp.isSameItem(info) else { throw FileFailure(url: now, reason: .changed) }
@@ -112,6 +116,7 @@ final class UndoRun {
         guard stat(folderPath, &folderInfo) == 0, FileChecks.isFolder(folderInfo) else {
             throw FileFailure(url: original.deletingLastPathComponent(), reason: .gone)
         }
+        try UndoCheck.requireOrigin(folderInfo, folder, naming: original.deletingLastPathComponent())
         if let there = FileChecks.info(originalPath), Identity(there) != expected {
             throw FileFailure(url: original, reason: .taken)
         }
@@ -235,6 +240,19 @@ final class UndoRun {
             throw code == EEXIST ? FileFailure(url: url, reason: .taken) : FileFailure(url: url, errno: code)
         }
         outcome.placed.append(url)
+    }
+
+    /// A folder created again is the folder of the steps that go back into it, not the one that was removed:
+    /// the steps not undone yet are bound to it, also in an entry that stays after a failure.
+    private func rebind(below path: String, before group: Int) {
+        guard let folder = FolderIdentity(folderOf: path + "/x") else { return }
+        let key = Transfer.pathKey(path)
+        for index in 0..<group {
+            guard case .moveBack(let now, let original, let originalPath, let stamp, _) = steps[index],
+                Transfer.pathKey(UndoCheck.folder(of: originalPath)) == key
+            else { continue }
+            steps[index] = .moveBack(now: now, original: original, originalPath: originalPath, stamp: stamp, folder: folder)
+        }
     }
 
     // MARK: - Items on the other volume
