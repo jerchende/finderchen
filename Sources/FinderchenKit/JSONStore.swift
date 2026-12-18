@@ -20,8 +20,9 @@ public final class JSONStore<Value: Codable>: @unchecked Sendable {
     private var pending: Data?
     private var current: Value
     private var failed = false
+    private var cause: Int32?
     private var reported = false
-    private var callback: (@Sendable () -> Void)?
+    private var callback: (@Sendable (Int32?) -> Void)?
 
     /// False when the existing file could not be read or set aside; nothing is written then.
     public let isWritable: Bool
@@ -34,8 +35,9 @@ public final class JSONStore<Value: Codable>: @unchecked Sendable {
     }
 
     /// Called on the main thread, once, after the first write that failed (or the first change of a store
-    /// that never writes). A failure from before the callback was set is reported when it is set.
-    public var onWriteFailure: (@Sendable () -> Void)? {
+    /// that never writes), with the POSIX error behind it when there is one (`EACCES`, `EROFS`, `ENOSPC`).
+    /// A failure from before the callback was set is reported when it is set, unless a write worked since.
+    public var onWriteFailure: (@Sendable (Int32?) -> Void)? {
         get {
             lock.lock()
             defer { lock.unlock() }
@@ -87,15 +89,36 @@ public final class JSONStore<Value: Codable>: @unchecked Sendable {
         do {
             try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: file, options: .atomic)
+            // Whatever failed before is over: nothing is said about it any more.
+            lock.lock()
+            failed = false
+            lock.unlock()
         } catch {
             // The value stays in memory; the next set tries again.
-            writeFailed()
+            writeFailed(Self.errno(of: error))
         }
     }
 
-    private func writeFailed() {
+    /// The POSIX error behind a failed write, for the few that have words of our own.
+    private static func errno(of error: Error) -> Int32? {
+        let nsError = error as NSError
+        if nsError.domain == NSPOSIXErrorDomain { return Int32(nsError.code) }
+        if nsError.domain == NSCocoaErrorDomain {
+            switch nsError.code {
+            case NSFileWriteNoPermissionError: return EACCES
+            case NSFileWriteVolumeReadOnlyError: return EROFS
+            case NSFileWriteOutOfSpaceError: return ENOSPC
+            default: break
+            }
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? Error { return errno(of: underlying) }
+        return nil
+    }
+
+    private func writeFailed(_ code: Int32? = nil) {
         lock.lock()
         failed = true
+        if !reported { cause = code }
         lock.unlock()
         announceFailure()
     }
@@ -104,10 +127,11 @@ public final class JSONStore<Value: Codable>: @unchecked Sendable {
     private func announceFailure() {
         DispatchQueue.main.async { [self] in
             lock.lock()
-            let call = reported ? nil : callback
+            let call = reported || !failed ? nil : callback
+            let code = cause
             if call != nil { reported = true }
             lock.unlock()
-            call?()
+            call?(code)
         }
     }
 

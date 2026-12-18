@@ -264,7 +264,7 @@ for row in rows {
 say("")
 say("Bedingungen: Alle Ordner liegen warm im Dateisystem-Cache (eben angelegt und mehrfach gelesen); ein Ordner, der seit dem Start des Macs nicht gelesen wurde, braucht länger.")
 say("Typ- und Ordner-Symbole sind im Cache; echte Symbole von Ordnern und Paketen können später nachkommen. Die Filterzeit beginnt, wenn der Text in der App ankommt, nicht beim Tastendruck.")
-say("Umbenennen läuft von Return im Feld bis die Zeile mit dem neuen Namen in der Liste gezeichnet ist, mit Zentrale, Watcher und Lesen im Hintergrund, soweit die Liste darauf wartet; das Feld öffnen und tippen zählt nicht.")
+say("Umbenennen läuft von der Übernahme des Textes im Feld (nicht vom Tastendruck) bis die Zeile mit dem neuen Namen in der Liste gezeichnet ist, mit Zentrale, Watcher und Lesen im Hintergrund, soweit die Liste darauf wartet; das Feld öffnen und tippen zählt nicht.")
 say("Der App-Start misst den direkten Aufruf des Programms, ohne LaunchServices, mit drei erfundenen Favoriten in der Seitenleiste.")
 say("Gezeichnet heißt: Zeilen angeordnet, dargestellt und die Transaktion abgeschickt. Nicht enthalten: GPU und Bildschirm.")
 say("Beim Scrollen mit 10.000 Dateien gilt das Ziel dem mittleren Bild; das längste Bild steht unter Maximum, ohne Grenze.")

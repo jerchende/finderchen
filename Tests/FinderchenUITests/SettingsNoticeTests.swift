@@ -30,7 +30,8 @@ final class SettingsNoticeTests: XCTestCase {
         services.favorites.value = Favorites(folders: [folder])
         waitUntil { bar.messageText != nil }
         let text = try XCTUnwrap(bar.messageText)
-        XCTAssertEqual(text, Strings.favoritesNotSaved)
+        XCTAssertEqual(text, Strings.favoritesNotSaved(cause: EACCES))
+        XCTAssertTrue(text.contains("Rechte"), "the cause in our own words")
         XCTAssertFalse(text.contains("/"), "no path")
         XCTAssertFalse(text.contains("favorites.json"), "no file name")
 
@@ -64,7 +65,7 @@ final class SettingsNoticeTests: XCTestCase {
         services.favorites.value = Favorites(folders: [try scratch.folder("fav")])
         waitUntil { manager.pendingNotices == 1 }
         let window = manager.newWindow(at: try scratch.folder("a"))
-        waitUntil { window.list.statusBar.messageText == Strings.favoritesNotSaved }
+        waitUntil { window.list.statusBar.messageText == Strings.favoritesNotSaved(cause: EACCES) }
         XCTAssertEqual(manager.pendingNotices, 0)
         XCTAssertEqual(manager.lostMessages, [], "not given up as lost")
     }
@@ -87,7 +88,7 @@ final class SettingsNoticeTests: XCTestCase {
             if let text = bar.messageText, seen.last != text { seen.append(text) }
             RunLoop.current.run(until: Date().addingTimeInterval(0.002))
         }
-        XCTAssertEqual(Set(seen), [Strings.favoritesNotSaved, Strings.viewNotSaved])
+        XCTAssertEqual(Set(seen), [Strings.favoritesNotSaved(cause: EACCES), Strings.viewNotSaved(cause: EACCES)])
         XCTAssertEqual(seen.count, 2)
     }
 }

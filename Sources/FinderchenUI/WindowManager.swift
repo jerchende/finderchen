@@ -82,10 +82,10 @@ final class WindowManager {
         services.operations.onFoldersChanged = { [weak self] folders in self?.reload(folders) }
         services.operations.onMoved = { [weak self] old, new in self?.moved(from: old, to: new) }
         services.clipboard.onChange = { [weak self] in self?.controllers.forEach { $0.clipboardChanged() } }
-        watch(services.sorts, text: Strings.sortsNotSaved)
-        watch(services.favorites, text: Strings.favoritesNotSaved)
-        watch(services.windows, text: Strings.windowsNotSaved)
-        watch(services.view, text: Strings.viewNotSaved)
+        watch(services.sorts, text: { Strings.sortsNotSaved(cause: $0) })
+        watch(services.favorites, text: { Strings.favoritesNotSaved(cause: $0) })
+        watch(services.windows, text: { Strings.windowsNotSaved(cause: $0) })
+        watch(services.view, text: { Strings.viewNotSaved(cause: $0) })
     }
 
     // MARK: - Operations
@@ -124,10 +124,10 @@ final class WindowManager {
 
     /// Each store says once that it cannot write: the status bar of the front window shows it, one text after the
     /// other, and a window that opens later shows what came while there was none.
-    private func watch(_ store: JSONStore<some Codable>, text: String) {
-        store.onWriteFailure = { [weak self] in
+    private func watch(_ store: JSONStore<some Codable>, text: @escaping @Sendable (Int32?) -> String) {
+        store.onWriteFailure = { [weak self] code in
             MainActor.assumeIsolated {
-                self?.notices.append(text)
+                self?.notices.append(text(code))
                 self?.showNextNotice()
             }
         }

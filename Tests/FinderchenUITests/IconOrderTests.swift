@@ -162,8 +162,18 @@ final class IconOrderTests: XCTestCase {
         XCTAssertFalse(delivered.names.contains("a1"))
     }
 
-    /// The manager tells the provider which window is in front, and that a closed one is gone.
-    func testWindowManagerTellsWhoIsInFrontAndWhoLeft() throws {
+    /// Two real windows of a manager, an icon provider that records what it loads, and its first load held.
+    private struct Windows {
+        let manager: WindowManager
+        let first: BrowserWindowController
+        let second: BrowserWindowController
+        let provider: IconProvider
+        let log: Log
+        let delivered = Delivered()
+        let scratch: Scratch
+    }
+
+    private func windows(isSeen: ((BrowserWindowController) -> Bool)? = nil) throws -> Windows {
         let scratch = try Scratch()
         var services = try testServices(scratch)
         let log = Log()
@@ -171,26 +181,67 @@ final class IconOrderTests: XCTestCase {
             log.record(path)
             return NSImage(size: NSSize(width: 16, height: 16))
         }
-        let provider = services.icons
         let manager = WindowManager(services: services, showsWindows: false)
+        if let isSeen { manager.isShowingJobs = isSeen }
         let first = manager.newWindow(at: try scratch.folder("one"))
         let second = manager.newWindow(at: try scratch.folder("two"))
-        let delivered = Delivered()
-        _ = provider.icon(for: FinderchenUITests.folder("held"), in: root, appearance: light) { _ in delivered.names.append("held") }
+        let rig = Windows(manager: manager, first: first, second: second, provider: services.icons, log: log, scratch: scratch)
+        _ = rig.provider.icon(for: FinderchenUITests.folder("held"), in: root, appearance: light) { _ in }
         XCTAssertEqual(log.entered.wait(timeout: .now() + 5), .success)
-        func ask(_ controller: BrowserWindowController, _ name: String) {
-            _ = provider.icon(
+        return rig
+    }
+
+    private func ask(_ rig: Windows, _ controller: BrowserWindowController, _ names: [String]) {
+        for name in names {
+            _ = rig.provider.icon(
                 for: FinderchenUITests.folder(name), in: root, appearance: light, requester: ObjectIdentifier(controller.list)
-            ) { _ in delivered.names.append(name) }
+            ) { _ in rig.delivered.names.append(name) }
         }
-        ask(first, "f1")
-        ask(second, "s1")
-        ask(first, "f2")
-        second.onBecomeKey?(second)
-        first.window?.close()
-        XCTAssertEqual(provider.pendingCount, 2, "what the closed window waited for is gone: the held one and s1")
-        log.hold.signal()
-        waitUntil { provider.pendingCount == 0 }
-        XCTAssertEqual(log.loaded, ["held", "s1"])
+    }
+
+    private func finish(_ rig: Windows) {
+        rig.log.hold.signal()
+        waitUntil { rig.provider.pendingCount == 0 }
+    }
+
+    /// Both windows stay open and ask; the one that becomes key is served first.
+    func testWindowThatBecomesKeyIsServedFirst() throws {
+        let rig = try windows()
+        ask(rig, rig.first, ["f1", "f2", "f3"])
+        ask(rig, rig.second, ["s1", "s2", "s3"])
+        rig.second.onBecomeKey?(rig.second)
+        finish(rig)
+        XCTAssertEqual(Array(rig.log.loaded.dropFirst()), ["s3", "s2", "s1", "f3", "f2", "f1"])
+
+        // And the other way round: the first comes to the front, what waits changes places.
+        let again = try windows()
+        ask(again, again.first, ["f1", "f2", "f3"])
+        ask(again, again.second, ["s1", "s2", "s3"])
+        again.first.onBecomeKey?(again.first)
+        finish(again)
+        XCTAssertEqual(Array(again.log.loaded.dropFirst()), ["f3", "f2", "f1", "s3", "s2", "s1"])
+    }
+
+    /// A window that is not seen (covered, minimized) is told through the occlusion notification and is served last.
+    func testWindowThatIsNotSeenIsServedLast() throws {
+        var hidden: BrowserWindowController?
+        let rig = try windows { $0 !== hidden }
+        hidden = rig.first
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: rig.first.window)
+        ask(rig, rig.first, ["f1", "f2"])
+        ask(rig, rig.second, ["s1", "s2"])
+        finish(rig)
+        XCTAssertEqual(Array(rig.log.loaded.dropFirst()), ["s2", "s1", "f2", "f1"])
+    }
+
+    /// A closed window is forgotten: what it waited for is not loaded.
+    func testClosedWindowIsForgotten() throws {
+        let rig = try windows()
+        ask(rig, rig.first, ["f1", "f2"])
+        ask(rig, rig.second, ["s1"])
+        rig.first.window?.close()
+        XCTAssertEqual(rig.provider.pendingCount, 2, "the held one and s1")
+        finish(rig)
+        XCTAssertEqual(rig.log.loaded, ["held", "s1"])
     }
 }

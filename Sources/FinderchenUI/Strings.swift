@@ -61,11 +61,33 @@ enum Strings {
     static let ok = "OK"
     static func openFailed(_ name: String) -> String { "„\(name)“ konnte nicht geöffnet werden." }
 
-    // Settings that cannot be saved: what is affected, no file name and no path.
-    static let favoritesNotSaved = "Favoriten können nicht gespeichert werden. Deine Änderungen gelten nur bis zum Beenden."
-    static let sortsNotSaved = "Die Sortierung der Ordner kann nicht gespeichert werden. Deine Änderungen gelten nur bis zum Beenden."
-    static let viewNotSaved = "Die Einstellungen der Ansicht können nicht gespeichert werden. Deine Änderungen gelten nur bis zum Beenden."
-    static let windowsNotSaved = "Die offenen Fenster können nicht gespeichert werden. Beim nächsten Start sind sie nicht wieder da."
+    // Settings that cannot be saved: what is affected, no file name and no path. The cause is only said where we have
+    // words of our own for it (as in `message(for:)`); a text of the system never is.
+    private static func cause(_ code: Int32?) -> String {
+        switch code {
+        case EACCES, EPERM: " Dir fehlen die Rechte dafür."
+        case EROFS: " Das Laufwerk kann nur gelesen werden."
+        case ENOSPC, EDQUOT: " Auf dem Laufwerk ist nicht genug Platz."
+        default: ""
+        }
+    }
+
+    static func favoritesNotSaved(cause code: Int32? = nil) -> String {
+        "Favoriten können nicht gespeichert werden." + cause(code) + " Deine Änderungen gelten nur bis zum Beenden."
+    }
+
+    static func sortsNotSaved(cause code: Int32? = nil) -> String {
+        "Die Sortierung der Ordner kann nicht gespeichert werden." + cause(code) + " Deine Änderungen gelten nur bis zum Beenden."
+    }
+
+    static func viewNotSaved(cause code: Int32? = nil) -> String {
+        "Die Einstellungen der Ansicht können nicht gespeichert werden." + cause(code)
+            + " Deine Änderungen gelten nur bis zum Beenden."
+    }
+
+    static func windowsNotSaved(cause code: Int32? = nil) -> String {
+        "Die offenen Fenster können nicht gespeichert werden." + cause(code) + " Beim nächsten Start sind sie nicht wieder da."
+    }
 
     // File list: columns
     static let columnName = "Name"

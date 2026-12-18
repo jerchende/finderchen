@@ -67,10 +67,16 @@ final class SidebarNameTests: XCTestCase {
         let row = fixture.row(longName)
         XCTAssertGreaterThanOrEqual(row, 0)
         let cell = try XCTUnwrap(fixture.controller.table.view(atColumn: 0, row: row, makeIfNecessary: true) as? SidebarCellView)
-        cell.layoutSubtreeIfNeeded()
-        let symbol = cell.ejectControlForTests.frame
-        let ink = try XCTUnwrap(inkColumns(of: cell))
-        XCTAssertLessThan(CGFloat(ink.upperBound), symbol.minX)
-        XCTAssertLessThanOrEqual(symbol.maxX, cell.bounds.width)
+        // The row as it is, highlighted, and with the spinner in place of the symbol: the same cell of the real table.
+        for (busy, highlighted) in [(false, false), (false, true), (true, false), (true, true)] {
+            cell.setEject(.init(label: "Auswerfen", volumeName: "X", isBusy: busy, token: 1, action: {}))
+            cell.backgroundStyle = highlighted ? .emphasized : .normal
+            cell.layoutSubtreeIfNeeded()
+            let symbol = cell.ejectControlForTests.frame
+            let ink = try XCTUnwrap(inkColumns(of: cell))
+            XCTAssertLessThan(CGFloat(ink.upperBound), symbol.minX, "busy \(busy), highlighted \(highlighted)")
+            XCTAssertLessThanOrEqual(symbol.maxX, cell.bounds.width)
+            for view in cell.ejectControlsForTests { view.isHidden = false }
+        }
     }
 }
