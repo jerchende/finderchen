@@ -118,6 +118,31 @@ final class OperationCenterUndoTests: XCTestCase {
         XCTAssertEqual(f.files.text("dst/a.txt"), "a")
     }
 
+    /// ⌘Z twice in a row: the second undo takes entry 1 at the call, while the first still copies Tree back. The
+    /// rebind after the copy back reaches the entry the waiting undo holds, so both go through.
+    func testASecondQuickUndoGetsTheRebindOfTheFirst() async throws {
+        let f = try CenterFixture(isSameVolume: { _, _ in false })
+        try f.files.write("a", "src/Tree/a.txt")
+        try f.files.temp.folder("dst")
+        try f.files.temp.folder("dst2")
+        for (source, folder) in [("src/Tree/a.txt", "dst"), ("src/Tree", "dst2")] {
+            let request = TransferRequest(kind: .move, sources: [f.url(source)], folder: f.url(folder))
+            let moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
+            XCTAssertNil(moved.failure, source)
+        }
+        let hold = Hold(expectation(description: "first undo runs"))
+        f.center.hooks.beforeRun = { _ in hold.wait() }
+        let second = Task.immediate { await f.center.undo(decider: ScriptedDecider()) }
+        await fulfillment(of: [hold.reached], timeout: 30)
+        f.center.hooks.beforeRun = nil
+        let first = Task.immediate { await f.center.undo(decider: ScriptedDecider()) }
+        XCTAssertNil(f.center.undoAction, "the second undo holds entry 1 already")
+        hold.release()
+        let outcomes = await within("both undone") { [await second.value, await first.value] }
+        XCTAssertEqual(outcomes?.map { $0?.failure?.reason }, [nil, nil], "both undos go through")
+        XCTAssertEqual(f.files.text("src/Tree/a.txt"), "a")
+    }
+
     /// The same on a real second volume (FINDERCHEN_DISK_TESTS=1).
     func testAFolderCopiedBackFromADriveTakesTheOlderEntriesAlong() async throws {
         try requireDiskTests()

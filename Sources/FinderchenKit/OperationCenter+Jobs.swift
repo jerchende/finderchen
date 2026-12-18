@@ -164,6 +164,7 @@ extension OperationCenter {
         _ continuation: CheckedContinuation<OperationOutcome?, Never>
     ) {
         let entry = taken.entry
+        record.heldEntry = entry
         record.action = entry.action
         record.waitsFor = nil
         record.folder = Self.folder(of: entry)
@@ -179,7 +180,10 @@ extension OperationCenter {
             progress: progressReporter(record))
         let marks = ejectMarks
         let places = record.places
-        record.launch = { [unowned self] in
+        record.launch = { [unowned self, unowned record] in
+            // The entry as it is now: rebound meanwhile if an undo before this one copied a folder back.
+            let entry = record.heldEntry ?? entry
+            record.heldEntry = nil
             start(record, on: .undo) {
                 if let failure = marks.failure(for: places) {
                     // Refused before any change: the entry goes back as it was and does not count towards giving up.
@@ -359,7 +363,7 @@ extension OperationCenter {
         if let entry = report.entry {
             history.push(entry, at: report.order ?? record.id, lastFailure: report.lastFailure)
         }
-        history.rebind(report.foldersPutBack)
+        rebind(report.foldersPutBack)
         if record.kind != .undo { bindUndos(waitingFor: record, order: report.order ?? record.id) }
         // Fixed before any callback: an undo asked for from one of them is not waiting behind this one.
         let behind = record.kind == .undo ? undosBehind(record) : []
@@ -421,6 +425,21 @@ extension OperationCenter {
         case .moveBack(_, let original, _, _, _): return original.deletingLastPathComponent()
         case .trashCreated(let url, _), .recreateFolder(let url, _): return url.deletingLastPathComponent()
         case nil: return URL(fileURLWithPath: "/")
+        }
+    }
+}
+
+extension OperationCenter {
+    /// Folders put back by a copy: the history and the entries that undos waiting in line took already (R44).
+    func rebind(_ folders: [FolderIdentity: FolderIdentity?]) {
+        guard !folders.isEmpty else { return }
+        history.rebind(folders)
+        for record in undoLine {
+            guard var entry = record.heldEntry else { continue }
+            entry.rebind(folders)
+            record.heldEntry = entry
+            // Ended before it starts, it hands back the entry as it is now.
+            record.notStarted?.report.entry = entry
         }
     }
 }

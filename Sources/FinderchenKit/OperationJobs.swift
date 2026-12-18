@@ -283,6 +283,9 @@ final class JobRecord {
     let trasher: RecordingTrasher
     /// Ends the job without starting its work: the report and the call's answer for that case.
     var notStarted: (report: JobReport, resume: () -> Void)?
+    /// Undo only: the entry it took back, from the call until it starts. Held here, not in the history, so that the
+    /// rebind after an earlier undo's copy back reaches it too; it is read when the undo starts.
+    var heldEntry: UndoEntry?
 
     init(
         id: Int, kind: Kind, action: UndoEntry.Action, folder: URL, places: [URL], phase: Phase,
