@@ -135,9 +135,9 @@ final class RenameTests: XCTestCase {
         let session = try startRename("file 40.txt", in: s.window)
         type("zebra.txt", in: session)
         enter(session)
-        waitUntil { s.exists("zebra.txt") && s.window.model.rows.last?.name == "zebra.txt" }
+        // The session ends on the main actor after the rename's answer, a turn after the job is gone: waited for.
+        waitUntil { s.exists("zebra.txt") && s.window.model.rows.last?.name == "zebra.txt" && s.window.renameSession == nil }
         XCTAssertFalse(s.exists("file 40.txt"))
-        XCTAssertNil(s.window.renameSession)
         waitUntil { s.window.list.selectedItems.map(\.name) == ["zebra.txt"] }
         let row = try XCTUnwrap(s.window.model.rows.firstIndex { $0.name == "zebra.txt" })
         let table = s.window.list.table
@@ -151,9 +151,10 @@ final class RenameTests: XCTestCase {
         let session = try startRename("notiz.txt", in: s.window)
         type("notiz.md", in: session)
         enter(session)
-        waitUntil { s.exists("notiz.md") && s.services.isSettled }
+        // The field is closed, nothing waits for an answer. The session ends on the main actor after the rename's
+        // answer, a turn after the job is gone: waited for, not asserted at once.
+        waitUntil { s.exists("notiz.md") && s.services.isSettled && s.window.renameSession == nil }
         XCTAssertFalse(s.exists("notiz.txt"))
-        XCTAssertNil(s.window.renameSession, "the field is closed, nothing waits for an answer")
         XCTAssertEqual(s.services.recorded.shown.count, 0, "no question")
         XCTAssertEqual(s.services.operations.undoAction, .rename)
     }
