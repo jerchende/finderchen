@@ -187,6 +187,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         split.preview = preview
         list.onPreview = { [weak self] _ in self?.preview.toggle() }
         list.onSelectionChange = { [weak self] in self?.preview.selectionChanged() }
+        // A new folder that is only to be selected later gives way to what the user selects meanwhile.
+        list.onUserSelection = { [weak self] in
+            if self?.pendingNewFolder?.opensField == false { self?.pendingNewFolder = nil }
+        }
         list.contextActions = contextActions()
         preview.selection = { [weak self] in (self?.model.folder ?? URL(fileURLWithPath: "/"), self?.list.selectedItems ?? []) }
         preview.moveSelection = { [weak self] delta in self?.list.moveSelection(by: delta) }

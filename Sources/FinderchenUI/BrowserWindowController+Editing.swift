@@ -341,8 +341,11 @@ extension BrowserWindowController {
             var name = first
             var lastFailure: FileFailure?
             // A name taken meanwhile tries the next; the limit only guards against a volume that says "taken" to all.
-            for _ in 0..<100 {
-                if let self, self.isShowing(folder) { self.model.select(whenShown: [name]) }
+            for attempt in 0..<100 {
+                // A later name follows the wish only while the user has not chosen something else meanwhile.
+                if let self, self.isShowing(folder), attempt == 0 || self.model.hasSelectionWish {
+                    self.model.select(whenShown: [name])
+                }
                 let result = await center.createFolder(named: name, in: folder)
                 switch result {
                 case let .success(url):

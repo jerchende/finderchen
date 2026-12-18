@@ -23,6 +23,8 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     var contextActions = ContextMenu.Actions()
     /// The selection of the table changed, by the user or from the model.
     var onSelectionChange: (() -> Void)?
+    /// The user changed the selection (not the model or the list itself).
+    var onUserSelection: (() -> Void)?
     /// Called after the list has processed a change of the model.
     var onModelChange: ((FolderModel.Change) -> Void)?
     /// What a drop on `target` would do now, while the mouse moves; the owner asks its `DropCoordinator`.
@@ -620,6 +622,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         guard !syncing else { return }
         model.selection = Set(selectedItems.map(\.name))
         refreshChrome()
+        onUserSelection?()
     }
 
     func tableView(_ tableView: NSTableView, didClick tableColumn: NSTableColumn) {

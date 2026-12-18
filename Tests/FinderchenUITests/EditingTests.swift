@@ -198,6 +198,22 @@ final class EditingTests: XCTestCase {
         XCTAssertEqual(s.window.model.selection, ["Neuer Ordner"])
     }
 
+    /// The user selects another row while the new folder is hidden by the filter: their choice stays when the
+    /// filter is cleared.
+    func testASelectionByTheUserDropsTheWishToSelectTheNewFolder() throws {
+        let s = try setup(files: ["x.txt", "y.txt"])
+        XCTAssertTrue(perform(newFolderItem, in: s.window))
+        s.window.model.filter = "t"  // shows x.txt and y.txt, not the new folder
+        waitUntil { s.window.pendingNewFolder?.opensField == false }
+        let row = try XCTUnwrap(s.window.list.items.firstIndex { $0.name == "y.txt" })
+        s.window.list.table.selectRowIndexes([row], byExtendingSelection: false)
+        XCTAssertNil(s.window.pendingNewFolder, "the user chose")
+        s.window.model.filter = ""
+        drainMainQueue()
+        XCTAssertEqual(s.window.model.selection, ["y.txt"])
+        XCTAssertNil(s.window.renameSession)
+    }
+
     func testANewFolderKeepsItsNameAfterEscAndUndoTakesBackTheNameFirst() throws {
         let s = try setup(files: ["x.txt"])
         s.window.newFolder(nil)
