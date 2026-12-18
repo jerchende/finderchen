@@ -198,6 +198,7 @@ final class DropAheadTests: XCTestCase {
         private let condition = NSCondition()
         private var isOpen = false
         private var running = 0
+        private var passes = 0
         private(set) var mostAtOnce = 0
         let holds: @Sendable (URL) -> Bool
 
@@ -205,6 +206,7 @@ final class DropAheadTests: XCTestCase {
 
         func pass(_ folder: URL) {
             condition.lock()
+            passes += 1
             running += 1
             mostAtOnce = max(mostAtOnce, running)
             while !isOpen && holds(folder) { condition.wait() }
@@ -223,6 +225,13 @@ final class DropAheadTests: XCTestCase {
             condition.lock()
             defer { condition.unlock() }
             return mostAtOnce
+        }
+
+        /// How many looks came to the valve, held or not.
+        var total: Int {
+            condition.lock()
+            defer { condition.unlock() }
+            return passes
         }
     }
 
@@ -263,6 +272,28 @@ final class DropAheadTests: XCTestCase {
         XCTAssertLessThanOrEqual(valve.most, DropCoordinator.aheadWidth + 1, "the width, and the pointer's own ask")
         XCTAssertEqual(s.window.drops.aheadOrder(drag).count, DropCoordinator.aheadLimit, "the cap")
         XCTAssertEqual(s.window.drops.askedTargets(drag).count, DropCoordinator.aheadLimit)
+        _ = many
+    }
+
+    /// No update for longer than the gap: the drag ended outside the window, or in another one. What waits in its
+    /// queue is not started when a running ask ahead finishes.
+    func testAQueueOfADragThatEndedStartsNothing() throws {
+        let valve = Valve { _ in true }
+        defer { valve.open() }
+        let s = try valveSetup(valve)
+        let many = try many(s)
+        var clock: TimeInterval = 100
+        s.window.drops.now = { clock }
+        let drag = s.drag(["a/x.txt"])
+        _ = hover(s, drag, row: -1)
+        waitUntil { s.window.drops.runningAhead(drag) == DropCoordinator.aheadWidth }
+        clock += 5
+        valve.open()
+        waitUntil { s.window.drops.runningAhead(drag) == 0 }
+        drainMainQueue()
+        // What could still be on its way to the valve gets there: a started ask is counted when it looks.
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertLessThanOrEqual(valve.total, DropCoordinator.aheadWidth + 1, "the width and the pointer's ask, no more")
         _ = many
     }
 
