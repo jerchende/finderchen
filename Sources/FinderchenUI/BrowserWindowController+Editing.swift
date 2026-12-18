@@ -453,7 +453,9 @@ extension BrowserWindowController {
         }
         if fromDrag {
             // Promised to the Trash in the Dock: the window is held until the job starts.
-            afterRenames(of: items, in: folder) { [self] items in startTrash(items, in: folder, rows: leavingRows, selected: moved) }
+            afterRenames(of: items, in: folder) { [self] items in
+                startTrash(items, in: folder, rows: leavingRows, selected: moved, fromDrag: true)
+            }
         } else {
             afterRenames(of: items, in: folder) { [weak self] items in
                 self?.startTrash(items, in: folder, rows: leavingRows, selected: moved)
@@ -461,12 +463,15 @@ extension BrowserWindowController {
         }
     }
 
-    private func startTrash(_ items: [FileItem], in folder: URL, rows: TrashingRows, selected: Set<String>) {
+    /// The sound of the end is the Finder's, played here once per job. Not for the Trash in the Dock (`fromDrag`),
+    /// which plays its own when the drag lands.
+    private func startTrash(_ items: [FileItem], in folder: URL, rows: TrashingRows, selected: Set<String>, fromDrag: Bool = false) {
         let urls = items.map { $0.url(in: folder) }
         run(.trash, requested: urls, in: folder, start: { center, dialogs in
             await center.trash(urls, decider: dialogs)
         }, ended: { [weak self] outcome, _ in
             rows.end()
+            if !fromDrag { Sound.effects(afterTrashJob: outcome).forEach(Sound.effect) }
             guard let self else { return }
             let gone = Set((outcome.trashed + outcome.deletedForGood + outcome.vanished + (outcome.finder?.trashed ?? [])).map(\.path))
             let left = urls.filter { !gone.contains($0.path) }

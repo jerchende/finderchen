@@ -254,6 +254,8 @@ final class EditingTests: XCTestCase {
     // MARK: - Trash
 
     func testTrashTakesTheSelectionWithoutAQuestionSaysSoAndSelectsTheNextRow() throws {
+        // The trash of this test ends with the Finder's sound, counted here.
+        _ = ExpectedEffects(self)
         let s = try setup(files: ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"])
         s.window.list.showSelection(["b.txt", "c.txt", "d.txt"])
         XCTAssertTrue(perform(trashItem, in: s.window))
@@ -274,6 +276,8 @@ final class EditingTests: XCTestCase {
     private func selected(_ s: Setup) -> [String] { s.window.list.selectedItems.map(\.name) }
 
     func testTrashAgainAndAgainMovesTheSelectionAtOnceAndNeverTrashesTwice() throws {
+        // The trash of this test ends with the Finder's sound, counted here.
+        _ = ExpectedEffects(self)
         let s = try setup(files: ["a.txt", "b.txt", "c.txt"])
         s.window.list.showSelection(["a.txt"])
         s.window.moveToTrash(nil)
@@ -337,6 +341,8 @@ final class EditingTests: XCTestCase {
     }
 
     func testWithoutATrashItAsksBeforeDeletingForGoodWithCancelAsDefault() throws {
+        // The trash of this test ends with the Finder's sound, counted here.
+        _ = ExpectedEffects(self)
         let s = try setup(files: ["a.txt", "b.txt"], noTrash: true)
         s.window.list.showSelection(["a.txt"])
         s.window.moveToTrash(nil)
@@ -413,6 +419,8 @@ final class EditingTests: XCTestCase {
     }
 
     func testUndoWorksInEveryWindowAndSelectsWhatCameBackWhereItWasPressed() throws {
+        // The trash of this test ends with the Finder's sound, counted here.
+        _ = ExpectedEffects(self)
         let s = try setup(files: ["a.txt", "b.txt", "c.txt"])
         let other = s.manager.newWindow(at: s.folder)
         other.waitForRows(of: s.folder)
@@ -439,6 +447,8 @@ final class EditingTests: XCTestCase {
     }
 
     func testTheUndoMessageCountsWhatTheEntryHolds() throws {
+        // The trash of this test ends with the Finder's sound, counted here.
+        _ = ExpectedEffects(self)
         let s = try setup(files: ["a.txt", "b.txt", "c.txt"])
         let locked = s.url("c.txt").path
         XCTAssertEqual(lchflags(locked, UInt32(UF_IMMUTABLE)), 0)
@@ -523,6 +533,8 @@ final class EditingTests: XCTestCase {
     }
 
     func testTheContextMenuHasTrashAndNewFolderAndBothAct() throws {
+        // The trash of this test ends with the Finder's sound, counted here.
+        _ = ExpectedEffects(self)
         let s = try setup(files: ["a.txt", "b.txt"])
         let items = s.window.model.rows.filter { $0.name == "a.txt" }
         let menu = ContextMenu.menu(for: items, in: s.folder, actions: s.window.list.contextActions)

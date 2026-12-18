@@ -87,6 +87,8 @@ final class LinkAddressTests: XCTestCase {
     // MARK: - The Trash
 
     func testTheTrashGetsEachLinkWithoutASlashAndTheTargetsStay() throws {
+        // The trash of this test ends with the Finder's sound, counted here.
+        _ = ExpectedEffects(self)
         let s = try setup()
         XCTAssertEqual(s.item("toFolder")?.kind, .folder, "the list sees through the link")
         s.window.list.showSelection(Set(Self.links))

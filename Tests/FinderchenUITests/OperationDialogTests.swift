@@ -547,6 +547,8 @@ final class OperationDialogTests: XCTestCase {
     }
 
     func testNothingKeepsTheDialogsTheWindowOrTheJobAlive() throws {
+        // The trash of this test ends with the Finder's sound, counted here.
+        _ = ExpectedEffects(self)
         let scratch = try Scratch()
         let folder = try scratch.folder("a")
         try scratch.file("a/x.txt", size: 3)

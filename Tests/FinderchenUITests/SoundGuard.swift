@@ -14,13 +14,23 @@ final class SoundGuard: NSObject, XCTestObservation, @unchecked Sendable {
 
     static func install() { _ = shared }
 
+    /// What a test did wrong, in words: nothing when no real sound was asked for.
+    static func issues(beeps: Int, effects: Int) -> [String] {
+        var issues: [String] = []
+        if beeps > 0 { issues.append("the alert sound was asked for \(beeps) times") }
+        if effects > 0 { issues.append("a delete sound was asked for \(effects) times without the test expecting it") }
+        return issues
+    }
+
     /// Checked in a teardown block of the test itself: after it has finished, nothing can be recorded on it.
     func testCaseWillStart(_ testCase: XCTestCase) {
-        let before = MainActor.assumeIsolated { Sound.reachedUnderTests }
+        let (beepsBefore, effectsBefore) = MainActor.assumeIsolated { (Sound.reachedUnderTests, Sound.reachedEffectsUnderTests) }
         testCase.addTeardownBlock { @MainActor [weak testCase] in
-            let now = Sound.reachedUnderTests
-            guard now > before else { return }
-            testCase?.record(XCTIssue(type: .assertionFailure, compactDescription: "the alert sound was asked for \(now - before) times"))
+            let issues = Self.issues(
+                beeps: Sound.reachedUnderTests - beepsBefore, effects: Sound.reachedEffectsUnderTests - effectsBefore)
+            for issue in issues {
+                testCase?.record(XCTIssue(type: .assertionFailure, compactDescription: issue))
+            }
         }
     }
 }
@@ -68,5 +78,20 @@ final class ExpectedBeeps {
         // Held by the seam until the teardown puts the saved sound back.
         Sound.play = { self.count += 1 }
         testCase.addTeardownBlock { @MainActor in Sound.play = saved }
+    }
+}
+
+/// Effects (the Finder's sounds for deleting) a test expects, collected at the app's one place for sounds instead of
+/// the real one; put back when the test ends. An effect a test did not expect reaches the real one and fails it.
+@MainActor
+final class ExpectedEffects {
+    private(set) var played: [Sound.Effect] = []
+
+    init(_ testCase: XCTestCase) {
+        SoundGuard.install()
+        let saved = Sound.playEffect
+        // Held by the seam until the teardown puts the saved sound back.
+        Sound.playEffect = { self.played.append($0) }
+        testCase.addTeardownBlock { @MainActor in Sound.playEffect = saved }
     }
 }

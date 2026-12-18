@@ -86,6 +86,8 @@ final class RenameBridgeTests: XCTestCase {
     }
 
     func testTrashAfterAnUndoneRenameTrashesTheSelectedItem() throws {
+        // The trash of this test ends with the Finder's sound, counted here.
+        _ = ExpectedEffects(self)
         let s = try renamedUndoneAndNameTakenAgain()
         s.window.list.showSelection(["a.txt"])
         s.window.moveToTrash(nil)
@@ -112,6 +114,8 @@ final class RenameBridgeTests: XCTestCase {
     }
 
     func testARenameTakenBackFromOutsideNoLongerRedirectsTheRow() throws {
+        // The trash of this test ends with the Finder's sound, counted here.
+        _ = ExpectedEffects(self)
         let s = try setup(files: ["a.txt", "c.txt"])
         try rename("a.txt", to: "b.txt", in: s)
         waitUntil { s.window.renameSession == nil && s.shown == ["b.txt", "c.txt"] }
@@ -174,6 +178,8 @@ final class RenameBridgeTests: XCTestCase {
 
     /// Two hard links of one file in one folder: a rename of one says nothing about the other.
     func testAWaitingRenameOfOneHardLinkLeavesTheOtherAlone() throws {
+        // The trash of this test ends with the Finder's sound, counted here.
+        _ = ExpectedEffects(self)
         let s = try setup(files: ["a.txt"])
         XCTAssertEqual(Darwin.link(s.url("a.txt").path, s.url("b.txt").path), 0)
         waitUntil { s.shown == ["a.txt", "b.txt"] }
