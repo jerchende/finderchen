@@ -294,6 +294,7 @@ final class DropAheadTests: XCTestCase {
         // What could still be on its way to the valve gets there: a started ask is counted when it looks.
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         XCTAssertLessThanOrEqual(valve.total, DropCoordinator.aheadWidth + 1, "the width and the pointer's ask, no more")
+        XCTAssertFalse(s.window.drops.isAskingAny(drag), "the queue is dropped: nothing waits for it")
         _ = many
     }
 

@@ -173,9 +173,15 @@ final class DropCoordinator {
 
     /// Starts queued asks ahead while fewer than `aheadWidth` run; their time limit counts from here.
     private func pumpAhead(_ drag: Drag) {
-        // No update for longer than the gap: the drag ended outside this window or in another one. Its queue waits;
-        // a new update pumps it again.
-        guard now() - drag.lastUpdate <= updateGap else { return }
+        // No update for longer than the gap: the drag ended outside this window or in another one. Its queue is
+        // dropped, so nothing waits for asks that never start; a new update of the drag queues them again.
+        guard now() - drag.lastUpdate <= updateGap else {
+            let dropped = Set(drag.pendingAhead.map(Self.key))
+            drag.askedAhead -= drag.pendingAhead.count
+            drag.aheadOrder.removeAll { dropped.contains($0) }
+            drag.pendingAhead.removeAll()
+            return
+        }
         while drag.runningAhead.count < Self.aheadWidth, !drag.pendingAhead.isEmpty {
             let target = drag.pendingAhead.removeFirst()
             guard !drag.asked.contains(Self.key(target)), !isEjecting(target) else { continue }
