@@ -101,7 +101,11 @@ extension BrowserWindowController {
             cleaningWanted = true
         }
         applyPending()
-        if change == .replaced { clipboardChanged() }
+        if change == .replaced {
+            clipboardChanged()
+            // Another folder in the list during a drag: its rows are new targets.
+            drops.targetsChanged()
+        }
         // Once the first rows of a folder are on screen, never while it is only being opened.
         if cleaningWanted, model.state == .loaded {
             cleaningWanted = false

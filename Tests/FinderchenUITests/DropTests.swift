@@ -219,7 +219,8 @@ final class DropTests: XCTestCase {
         let s = try setup()
         var services = s.services
         let gate = Gate()
-        defer { gate.open(times: 10) }
+        // Enough for every lookup a window asks ahead, so that no worker stays held after the test.
+        defer { gate.open(times: 200) }
         let calls = Flag()
         let offMain = Flag()
         offMain.value = true
@@ -245,7 +246,8 @@ final class DropTests: XCTestCase {
         let scratch = try Scratch()
         var services = try testServices(scratch)
         let gate = Gate()
-        defer { gate.open(times: 10) }
+        // Enough for every lookup a window asks ahead, so that no worker stays held after the test.
+        defer { gate.open(times: 200) }
         let hung = scratch.url.appendingPathComponent("a/x.txt").standardizedFileURL.path
         services.sameVolume = { item, folder in
             if item.standardizedFileURL.path == hung { gate.wait() }
@@ -393,7 +395,8 @@ final class DropTests: XCTestCase {
         XCTAssertFalse(drop(s.b, s.drag(["a/x.txt"]), row: -1))
         // Asked, but the answer is not in yet.
         let gate = Gate()
-        defer { gate.open(times: 10) }
+        // Enough for every lookup a window asks ahead, so that no worker stays held after the test.
+        defer { gate.open(times: 200) }
         var services = s.services
         services.sameVolume = { _, _ in gate.wait(); return true }
         let slow = DropCoordinator(services: services, sidebar: s.manager.sidebar)
@@ -496,7 +499,8 @@ final class DropTests: XCTestCase {
 
     func testALookupOfOneDragNeverAnswersADragInAnotherWindow() throws {
         let gate = Gate()
-        defer { gate.open(times: 10) }
+        // Enough for every lookup a window asks ahead, so that no worker stays held after the test.
+        defer { gate.open(times: 200) }
         let s = try setup(configure: { services in
             services.checkTimeout = 3
             services.sameVolume = { item, folder in
@@ -524,7 +528,8 @@ final class DropTests: XCTestCase {
 
     func testALookupOfOneDragNeverAnswersTheNextDragInTheSameWindow() throws {
         let gate = Gate()
-        defer { gate.open(times: 10) }
+        // Enough for every lookup a window asks ahead, so that no worker stays held after the test.
+        defer { gate.open(times: 200) }
         let s = try setup(configure: { services in
             services.checkTimeout = 3
             services.sameVolume = { item, folder in

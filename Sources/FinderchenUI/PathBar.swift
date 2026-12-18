@@ -326,6 +326,11 @@ final class PathBar: NSView, NSTextFieldDelegate {
         onSelect?(segments[sender.tag].url)
     }
 
+    /// The folders of the segments that take drops now (the visible ones), for the facts a drag asks ahead.
+    var dropTargets: [URL] {
+        buttons.indices.filter { !buttons[$0].isHidden && segments.indices.contains($0) }.map { segments[$0].url }
+    }
+
     /// The segment under `point` of the path strip that takes drops: every visible one, the last one too; not
     /// "…" and not the gaps.
     private func segment(at point: NSPoint) -> Int? {

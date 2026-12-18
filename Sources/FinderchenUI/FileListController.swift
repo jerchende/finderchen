@@ -92,9 +92,11 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     private var changingFilter = false
 
     private var clipObserver: NSObjectProtocol?
+    private var scrollObserver: NSObjectProtocol?
 
     deinit {
         if let clipObserver { NotificationCenter.default.removeObserver(clipObserver) }
+        if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
     }
 
     private var clipView: NSClipView { scrollView.contentView }
@@ -191,6 +193,12 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
                 guard let self else { return }
                 self.fitColumns(to: self.clipView.bounds.width)
             }
+        }
+        clipView.postsBoundsChangedNotifications = true
+        scrollObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification, object: clipView, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.onVisibleRowsChange?() }
         }
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
@@ -677,6 +685,21 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     // MARK: - Dropping
+
+    /// The folders a drop in the list can go into now: the folder shown and the folder rows in sight, for the facts
+    /// a drag asks ahead. Nothing while the list cannot take a drop.
+    var dropTargets: [URL] {
+        guard model.state == .loaded, model.requestedFolder.isSamePlace(as: model.folder) else { return [] }
+        let visible = table.rows(in: table.visibleRect)
+        let rows = visible.location..<min(visible.location + visible.length, items.count)
+        return [model.folder] + rows.compactMap { row in
+            let item = items[row]
+            return item.kind == .folder && !item.isSymlink ? model.folder.appendingPathComponent(item.name, isDirectory: true) : nil
+        }
+    }
+
+    /// The rows in sight changed by scrolling; a drag going on asks ahead for the folders that came in.
+    var onVisibleRowsChange: (() -> Void)?
 
     /// Where a drop at `row` goes: a folder row is the folder itself; a file, a package, the gap between rows and
     /// the free area are the folder on screen (-1, the whole list). Nothing while the list shows an error or

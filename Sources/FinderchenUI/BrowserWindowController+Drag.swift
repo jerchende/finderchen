@@ -20,6 +20,12 @@ extension BrowserWindowController {
             guard let self else { return false }
             return self.drops.perform(info, target: target, from: self)
         }
+        drops.reachableTargets = { [weak self] in
+            guard let self else { return [] }
+            // Under the pointer first in the usual order of a drag: the list, then the sidebar, then the path.
+            return self.list.dropTargets + self.sidebar.dropTargets + self.pathBar.dropTargets
+        }
+        list.onVisibleRowsChange = { [weak self] in self?.drops.targetsChanged() }
         list.onDropUpdate = update
         list.onDropWithdraw = withdraw
         list.onDrop = drop

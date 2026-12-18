@@ -190,6 +190,11 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         }
     }
 
+    /// The folders a drop on a row would go into: usable favourites and devices, for the facts a drag asks ahead.
+    var dropTargets: [URL] {
+        rows.indices.compactMap { dropFolder(row: $0) }
+    }
+
     private func entry(at row: Int) -> SidebarEntry? {
         guard rows.indices.contains(row) else { return nil }
         switch rows[row] {

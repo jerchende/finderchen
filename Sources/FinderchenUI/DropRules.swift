@@ -36,7 +36,10 @@ enum DropRules {
 /// are resolved and compared with the target in the background, once per drag and target, with the time limit of
 /// `Lookups`. Each drag has lookups of its own, so no answer ever reaches another drag. Until that answer is in
 /// nothing is offered, and a drop does exactly what the last update of its drag offered for its target, with the
-/// sources resolved then.
+/// sources resolved then. So that the target under the pointer is offered at once in the usual case, a drag asks
+/// ahead, when it first reaches the window and when the reachable targets change while it goes on: for every
+/// target a drop in this window can reach (`reachableTargets`), up to `aheadLimit` per drag, each once. Nothing is
+/// decided from those asks; they only bring the same facts in earlier.
 @MainActor
 final class DropCoordinator {
     /// What the background learned about the items of a drag for one target, by device and inode, so that
@@ -69,6 +72,8 @@ final class DropCoordinator {
         /// The answers by target path; `.some(nil)` when the items could not be resolved in time.
         var facts: [String: Facts?] = [:]
         var asked: Set<String> = []
+        /// How many targets were asked ahead, against `aheadLimit`.
+        var askedAhead = 0
         /// What the last update offered: the target path and `.move` or `.copy`.
         var offer: (target: String, operation: NSDragOperation)?
         var cancels: [() -> Void] = []
@@ -83,6 +88,14 @@ final class DropCoordinator {
     private let services: Services
     private let sidebar: SidebarSource
     private var drag: Drag?
+
+    /// The folders a drop in this window can reach now: the folder shown, its folder rows in sight, the sidebar
+    /// rows and the path bar segments. The window sets it; a coordinator of its own asks nothing ahead.
+    var reachableTargets: () -> [URL] = { [] }
+    /// Whether a drag is going on now (the button is down): only then does a change of targets ask ahead.
+    var isDragGoingOn: () -> Bool = { NSEvent.pressedMouseButtons & 1 != 0 }
+    /// At most this many targets are asked ahead per drag; the one under the pointer is always asked.
+    static let aheadLimit = 64
 
     /// The promises of a drop, read from its pasteboard at the drop; tests give fakes.
     var promisedFiles: (NSDraggingInfo) -> [PromisedFile] = { info in
@@ -113,8 +126,34 @@ final class DropCoordinator {
 
     /// The mouse is over something that takes no drop of this kind: nothing is offered any more.
     func withdraw(_ info: NSDraggingInfo) {
-        guard let drag, drag.sequence == info.draggingSequenceNumber else { return }
-        drag.offer = nil
+        current(info).offer = nil
+    }
+
+    /// The targets in reach changed (the list opened another folder, rows scrolled in): a drag that goes on asks
+    /// ahead for the new ones.
+    func targetsChanged() {
+        guard let drag, isDragGoingOn() else { return }
+        askAhead(drag)
+    }
+
+    private func askAhead(_ drag: Drag) {
+        guard isUsable(drag) else { return }
+        for target in reachableTargets() where drag.askedAhead < Self.aheadLimit {
+            guard !drag.asked.contains(Self.key(target)), !isEjecting(target) else { continue }
+            drag.askedAhead += 1
+            ask(drag, target: target)
+        }
+    }
+
+    /// Plain files or promises, not both, and not nothing.
+    private func isUsable(_ drag: Drag) -> Bool {
+        (drag.promises == 0 || drag.addresses.isEmpty) && (drag.promises > 0 || !drag.addresses.isEmpty)
+    }
+
+    /// The targets this drag asked about, ahead or under the pointer; for tests.
+    func askedTargets(_ info: NSDraggingInfo) -> Set<String> {
+        guard let drag, drag.sequence == info.draggingSequenceNumber else { return [] }
+        return drag.asked
     }
 
     /// Whether an answer for this drag is still on its way; tests wait for it.
@@ -141,14 +180,15 @@ final class DropCoordinator {
         }
         let fresh = Drag(sequence: sequence, addresses: addresses, promises: promises)
         drag = fresh
+        // The drag has just reached this window: the facts of what it can reach here are asked now, so that they
+        // are in by the time the pointer gets there.
+        askAhead(fresh)
         return fresh
     }
 
     private func decide(_ drag: Drag, mask: NSDragOperation, target: URL) -> NSDragOperation {
         // Promises and plain files mixed in one drag: nothing.
-        guard drag.promises == 0 || drag.addresses.isEmpty, drag.promises > 0 || !drag.addresses.isEmpty,
-            !isEjecting(target)
-        else { return [] }
+        guard isUsable(drag), !isEjecting(target) else { return [] }
         let key = Self.key(target)
         guard let known = drag.facts[key] else {
             ask(drag, target: target)
