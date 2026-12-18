@@ -181,11 +181,9 @@ final class FolderModelTests: XCTestCase {
 
     func testStaleLoadIsDropped() {
         let gate = DispatchSemaphore(value: 0)
-        let aReturned = DispatchSemaphore(value: 0)
         let (model, probe) = makeModel { url in
             if url.lastPathComponent == "a" {
                 gate.wait()
-                defer { aReturned.signal() }
                 return [item("fromA")]
             }
             return [item("fromB")]
@@ -193,11 +191,14 @@ final class FolderModelTests: XCTestCase {
         model.open(a)
         model.open(b)
         wait(probe) { self.names(model) == ["fromB"] }
+        XCTAssertEqual(model.deliveriesForTests, 1, "only B has answered")
         gate.signal()
-        // A's read has returned; its answer goes to the main queue right after. There is no sign for that last
-        // step, so a main-queue turn follows: a slow machine can only make this miss a wrong takeover, not fail.
-        XCTAssertEqual(aReturned.wait(timeout: .now() + 30), .success)
-        drainMainQueue()
+        // The model counts an answer before it decides whether to use it, so with the count at 2, A's answer has
+        // been dealt with: used, if the model were wrong, or dropped.
+        // (No change of the model comes with it, so the probe cannot be used: look at the count as the queue runs.)
+        let deadline = Date().addingTimeInterval(30)
+        while model.deliveriesForTests < 2 && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
+        XCTAssertEqual(model.deliveriesForTests, 2, "A's answer was dealt with")
         XCTAssertEqual(names(model), ["fromB"])
         XCTAssertEqual(model.folder, b)
     }

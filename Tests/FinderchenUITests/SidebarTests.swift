@@ -881,10 +881,15 @@ final class SidebarEjectTests: XCTestCase {
         XCTAssertEqual(outcome, .ejected(names: ["Backup"], isNetwork: false, isDiskImage: false))
         XCTAssertTrue(source.volumes.isEmpty, "gone at once: no second click possible")
         box.value = []
+        // From here every change of the source is written down: a later query would put things right again, so
+        // only the list at each change shows whether the stale answer was ever taken.
+        var listsSeen: [[Volume]] = []
+        source.observe(self) { listsSeen.append(source.volumes) }
         hold.open()
         // The stale answer has come in and been dealt with when no query runs or waits to run any more.
         waitUntil { running.value >= 2 && !source.isQueryingVolumesForTests }
         XCTAssertTrue(source.volumes.isEmpty, "the stale answer is dropped")
+        XCTAssertFalse(listsSeen.contains { $0.contains(backup) }, "the volume was never in the list again")
     }
 
     func testTabReachesTheSidebarAndComesBackThroughTheKeyViewLoop() throws {
@@ -970,10 +975,14 @@ final class SidebarEjectTests: XCTestCase {
         s.window.ejectVolume(nil)
         waitUntil { !s.recorder.ejected.isEmpty }
         XCTAssertTrue(s.manager.sidebar.isEjecting(s.backup))
+        var changes = 0
+        s.manager.sidebar.observe(self) { changes += 1 }
         s.window.ejectVolume(nil)
         s.window.eject(s.backup)
-        // Both requests are turned away on the main thread before anything is started.
+        // Both requests are turned away on the main thread before anything is started. A request that got through
+        // would put its marks on the source, which says so to its observers, on that same turn.
         drainMainQueue()
+        XCTAssertEqual(changes, 0, "neither request got past the guards")
         XCTAssertEqual(s.recorder.ejected.count, 1)
         let row = try XCTUnwrap(s.window.sidebar.rowInfos.firstIndex { $0.title == "Backup" })
         XCTAssertEqual(s.window.sidebar.ejectControl(row: row)?.isBusy, true)

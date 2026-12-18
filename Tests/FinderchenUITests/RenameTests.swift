@@ -854,7 +854,7 @@ extension RenameTests {
         s.window.model.filter = "a"
         let session = try startRename("a1.txt", in: s.window)
         // Out of reach for a test run: the Tab must go on by the load, not by the limit running out.
-        session.settleLimit = 3600
+        session.settleLimitForTests = 3600
         type("x.txt", in: session)
         tab(session)
         waitUntil { s.window.renameSession?.item.name == "a2.txt" }

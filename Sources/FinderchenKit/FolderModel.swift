@@ -173,6 +173,8 @@ public final class FolderModel {
     /// Set by `open`, cleared when the first rows (or an error) take over.
     private var awaitingFirstRows = false
     private(set) var loadToken = 0
+    /// For tests: how many answers of a read have come back to the main thread, used or dropped.
+    private(set) var deliveriesForTests = 0
     private var isLoading = false
     private var reloadQueued = false
     /// Newest recompute wins; a commit of other data invalidates a running recompute.
@@ -275,6 +277,7 @@ public final class FolderModel {
     }
 
     private func deliver(_ outcome: Outcome, of target: URL, token: Int) {
+        deliveriesForTests += 1
         guard token == loadToken else { return }
         switch outcome {
         case let .loaded(raw, prepared, device):

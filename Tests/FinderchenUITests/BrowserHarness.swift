@@ -55,10 +55,10 @@ func waitUntil(_ timeout: TimeInterval = 30, file: StaticString = #filePath, lin
 /// Returns once everything that was queued on the main queue before the call has run. Proves nothing about work on
 /// other threads, which hands its result to the main queue later.
 @MainActor
-func drainMainQueue() {
+func drainMainQueue(file: StaticString = #filePath, line: UInt = #line) {
     var drained = false
     DispatchQueue.main.async { drained = true }
-    waitUntil { drained }
+    waitUntil(file: file, line: line) { drained }
 }
 
 final class OpenerLog {

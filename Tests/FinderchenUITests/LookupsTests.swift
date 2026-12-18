@@ -85,8 +85,7 @@ extension LookupsTests {
         let lookups = Lookups<Int>(staleAfter: 0.1)
         let counter = Counter()
         let results = Results()
-        let firstReturned = DispatchSemaphore(value: 0)
-        lookups.request("key", work: { counter.bump(); counter.gate.wait(); defer { firstReturned.signal() }; return 1 }) { outcome in
+        lookups.request("key", work: { counter.bump(); counter.gate.wait(); return 1 }) { outcome in
             if case let .value(value) = outcome { results.add("first \(value)") }
         }
         // The pause is what is tested: the first lookup must be older than `staleAfter`. A slow machine only
@@ -103,14 +102,20 @@ extension LookupsTests {
         }
         secondMayAnswer.signal()
         wait { results.all.count == 3 }
-        counter.gate.signal()
-        // The first lookup has returned. What it does with its answer takes the lock of `lookups`, so a
-        // call that takes the lock too comes after it in all but a vanishingly rare case; there is no
-        // sign for the very last step, and a late answer that was not ignored could only add a result.
-        XCTAssertEqual(firstReturned.wait(timeout: .now() + 30), .success)
-        _ = lookups.waitingCount("key")
-        XCTAssertEqual(counter.count, 2)
-        XCTAssertEqual(results.all.count, 3, "the late answer is ignored")
         XCTAssertEqual(Set(results.all.map { $0.split(separator: " ")[1] }).count, 1, "all got the same answer")
+        // A new run for the same key is open when the old answer comes: the old answer must not be taken for
+        // its answer. (The second lookup has ended and taken its run out of the list by now.)
+        let fourthMayAnswer = DispatchSemaphore(value: 0)
+        lookups.request("key", work: { counter.bump(); fourthMayAnswer.wait(); return 4 }) { outcome in
+            if case let .value(value) = outcome { results.add("fourth \(value)") }
+        }
+        counter.gate.signal()
+        // Both runs that have been answered (the second and the stale first) have finished with their answers.
+        wait { lookups.finishedForTests == 2 }
+        XCTAssertEqual(counter.count, 3, "first, second and fourth; the third joined")
+        XCTAssertEqual(results.all.count, 3, "the late answer is ignored, the fourth has not been answered")
+        fourthMayAnswer.signal()
+        wait { results.all.count == 4 }
+        XCTAssertEqual(results.all.last, "fourth 4", "the fourth got its own answer")
     }
 }

@@ -85,11 +85,9 @@ final class SettingsNoticeTests: XCTestCase {
         services.favorites.value = Favorites(folders: [try scratch.folder("fav")])
         services.view.value = ViewSettings(showHidden: true)
         var seen: [String] = []
-        let deadline = Date().addingTimeInterval(30)
-        while seen.count < 2 && Date() < deadline {
-            if let text = bar.messageText, seen.last != text { seen.append(text) }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.002))
-        }
+        // Every message is announced when it is shown, so none is missed between two looks, however short it stays.
+        bar.announce = { seen.append($0) }
+        waitUntil { seen.count >= 2 }
         XCTAssertEqual(Set(seen), [Strings.favoritesNotSaved(cause: EACCES), Strings.viewNotSaved(cause: EACCES)])
         XCTAssertEqual(seen.count, 2)
     }

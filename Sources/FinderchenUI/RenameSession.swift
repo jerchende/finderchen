@@ -79,8 +79,8 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
     private var selectionBeforeWait = NSRange(location: 0, length: 0)
     private var settled: (name: String, fileID: UInt64, next: FileItem)?
     /// How long a Tab waits for the list to show the new name before going on with the list as it is.
-    /// Internal so that a test can lift it and see that a Tab goes on without it.
-    var settleLimit: TimeInterval = 2
+    /// A test lifts it to see that a Tab goes on without it; nothing else sets it.
+    var settleLimitForTests: TimeInterval = 2
 
     init(list: FileListController, item: FileItem, operations: OperationCenter) {
         self.list = list
@@ -329,7 +329,7 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
                 settled = (name, renamedItem.fileID, following)
                 phase = .settling
                 didSettle?()
-                DispatchQueue.main.asyncAfter(deadline: .now() + settleLimit) { [weak self] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + settleLimitForTests) { [weak self] in
                     MainActor.assumeIsolated {
                         if self?.phase == .settling { self?.completeAdvance() }
                     }

@@ -3,8 +3,9 @@ import XCTest
 @testable import FinderchenKit
 
 final class VolumeTests: XCTestCase {
-    /// Whether any process has `file` open (`lsof -t` prints the ids of those that do).
-    private static func isHeld(_ file: URL) -> Bool {
+    /// Whether the process `pid` has `file` open (`lsof -t` prints the ids of all processes that do; Spotlight may
+    /// be one of them on a fresh image, so only the holder's own id counts).
+    private static func isHeld(_ file: URL, by pid: Int32) -> Bool {
         let lsof = Process()
         lsof.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
         lsof.arguments = ["-t", file.path]
@@ -14,7 +15,8 @@ final class VolumeTests: XCTestCase {
         guard (try? lsof.run()) != nil else { return false }
         let data = output.fileHandleForReading.readDataToEndOfFile()
         lsof.waitUntilExit()
-        return !data.isEmpty
+        let holders = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).compactMap { Int32($0) }
+        return holders.contains(pid)
     }
 
     private func volume(_ name: String, device: String?, path: String? = nil, identity: String? = nil) -> Volume {
@@ -262,8 +264,8 @@ final class VolumeTests: XCTestCase {
         }
         // Wait until `tail` really holds the file: lsof lists a process only once it has the file open.
         let holding = Date().addingTimeInterval(30)
-        while Date() < holding, !Self.isHeld(busyFile) { try await Task.sleep(nanoseconds: 20_000_000) }
-        XCTAssertTrue(Self.isHeld(busyFile), "tail holds the file")
+        while Date() < holding, !Self.isHeld(busyFile, by: holder.processIdentifier) { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertTrue(Self.isHeld(busyFile, by: holder.processIdentifier), "tail holds the file")
 
         try image.assertOwn(volume)
         do {

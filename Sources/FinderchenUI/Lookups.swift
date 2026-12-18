@@ -34,6 +34,7 @@ final class Lookups<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var runs: [String: Run] = [:]
     private var nextID = 0
+    private var finished = 0
     private let staleAfter: TimeInterval
 
     init(staleAfter: TimeInterval = 10) {
@@ -84,6 +85,7 @@ final class Lookups<Value: Sendable>: @unchecked Sendable {
                 lock.lock()
                 // A late answer of a replaced lookup is ignored.
                 guard let run = runs[key], run.id == start else {
+                    finished += 1
                     lock.unlock()
                     return
                 }
@@ -95,6 +97,9 @@ final class Lookups<Value: Sendable>: @unchecked Sendable {
                 }
                 lock.unlock()
                 for completion in completions { completion(.value(value)) }
+                lock.lock()
+                finished += 1
+                lock.unlock()
             }
         }
         return { [weak self, weak waiter] in
@@ -113,6 +118,13 @@ final class Lookups<Value: Sendable>: @unchecked Sendable {
         // The run stays while the lookup runs, even with nobody waiting: nobody starts a second one.
         runs[key]?.waiters.removeAll { $0 === waiter }
         return completion
+    }
+
+    /// For tests: how many lookups have ended and dealt with their answer (used or ignored, completions called).
+    var finishedForTests: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return finished
     }
 
     /// For tests: how many callers wait for a key.
