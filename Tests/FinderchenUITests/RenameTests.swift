@@ -293,6 +293,18 @@ final class RenameTests: XCTestCase {
     // MARK: - Failures and changes from outside
 
     /// A bubble that could not be shown (the window is minimized or hidden): the status bar says it instead.
+    /// A bubble that cannot show closes the one shown before: an old reason never stays next to the new one, which
+    /// goes to the status bar.
+    func testABubbleThatCannotShowClosesTheOneBefore() {
+        let bubble = PopoverBubble()
+        bubble.popover = NSPopover()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: true)
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 100, height: 22))
+        window.contentView?.addSubview(field)
+        XCTAssertFalse(bubble.show("neu", at: field), "the window is not on screen")
+        XCTAssertNil(bubble.popover, "the earlier bubble is closed")
+    }
+
     func testARefusalTheBubbleCannotShowGoesToTheStatusBar() throws {
         let s = try setup(files: ["a.txt", "b.txt"])
         let session = try startRename("a.txt", in: s.window)

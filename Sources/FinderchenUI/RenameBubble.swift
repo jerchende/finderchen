@@ -15,14 +15,16 @@ protocol RenameBubble: AnyObject {
 /// (`applicationDefined`), so a click elsewhere goes on to its target as usual.
 @MainActor
 final class PopoverBubble: RenameBubble {
-    private var popover: NSPopover?
+    /// Internal for tests: a real one is never shown there.
+    var popover: NSPopover?
 
     var isShown: Bool { popover?.isShown == true }
 
     func show(_ text: String, at field: NSView) -> Bool {
+        // Closed first, also when nothing new can show: an old reason never stays next to a new one.
+        close()
         // A field in a window that is not on screen has nowhere to point.
         guard field.window?.isVisible == true else { return false }
-        close()
         let label = NSTextField(wrappingLabelWithString: text)
         label.preferredMaxLayoutWidth = 280
         label.isSelectable = false
