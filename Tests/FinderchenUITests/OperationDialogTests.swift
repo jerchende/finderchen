@@ -434,6 +434,9 @@ final class OperationDialogTests: XCTestCase {
             let dialogs = OperationDialogs(window: { target }, kind: .trash, queue: queue)
             Task { outcomes[name] = await queue.run(dialogs) { await center.trash([file], decider: dialogs) } }
             waitUntil { center.jobs.count == (name == "a" ? 1 : 2) }
+            // Each job asks from its own thread: only when the first question is on screen does the second one
+            // know its place in line.
+            if name == "a" { waitUntil { presenter.open.count == 1 } }
         }
         waitUntil { presenter.open.count == 1 && queue.waitingCount == 1 }
         let shown = presenter.open[0]
