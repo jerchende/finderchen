@@ -33,9 +33,11 @@ final class StayingMessageTests: XCTestCase {
         return Setup(scratch: scratch, services: services, manager: manager, window: window)
     }
 
-    /// A key press in the window, as AppKit hands it over. Nothing takes "q", so the window beeps: counted, not heard.
-    private func press(in window: BrowserWindowController) {
-        _ = ExpectedBeeps(self)
+    /// A key press in the window, as AppKit hands it over. Nothing takes "q", so the window beeps once: counted, not
+    /// heard, and checked, so that another beep is noticed.
+    private func press(in window: BrowserWindowController, file: StaticString = #filePath, line: UInt = #line) {
+        let beeps = ExpectedBeeps(self)
+        defer { XCTAssertEqual(beeps.count, 1, "one beep for the key nobody takes", file: file, line: line) }
         let event = NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.window!.windowNumber,
             context: nil, characters: "q", charactersIgnoringModifiers: "q", isARepeat: false, keyCode: 12)!

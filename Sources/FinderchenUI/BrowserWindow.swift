@@ -43,6 +43,18 @@ final class BrowserWindow: NSWindow {
         onSwipe?(deltaX)
     }
 
+    /// One field editor for all text fields of the window, so that a refused key sounds through `Sound`.
+    private lazy var ownFieldEditor: FieldEditor = {
+        let editor = FieldEditor()
+        editor.isFieldEditor = true
+        return editor
+    }()
+
+    override func fieldEditor(_ createFlag: Bool, for object: Any?) -> NSText? {
+        guard object is NSTextField else { return super.fieldEditor(createFlag, for: object) }
+        return ownFieldEditor
+    }
+
     /// A key that nothing in the window took: AppKit's beep, through the app's one place for sounds.
     override func noResponder(for eventSelector: Selector) {
         if eventSelector == #selector(NSResponder.keyDown(with:)) { Sound.beep() } else { super.noResponder(for: eventSelector) }

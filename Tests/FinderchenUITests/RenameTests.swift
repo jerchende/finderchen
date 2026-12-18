@@ -491,9 +491,14 @@ final class RenameTests: XCTestCase {
         enter(session)
         XCTAssertEqual(session.phase, .waiting)
         let window = try XCTUnwrap(s.window.window)
+        XCTAssertTrue(editor(session) is FieldEditor, "the window's own field editor, which beeps through Sound")
+        // The typed "x" and space are refused with one beep each, counted here; Delete, Return, Tab and Esc are
+        // commands the waiting session takes without a sound.
+        let beeps = ExpectedBeeps(self)
         for (characters, code) in [("x", UInt16(7)), ("\u{7F}", 51), (" ", 49), ("\r", 36), ("\t", 48), ("\u{1B}", 53)] {
             press(characters, code: code, in: window)
         }
+        XCTAssertEqual(beeps.count, 2)
         enter(session)
         tab(session)
         escape(session)

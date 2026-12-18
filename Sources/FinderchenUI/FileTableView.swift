@@ -90,6 +90,12 @@ final class FileTableView: NSTableView, NSTextInputClient {
         }
     }
 
+    /// A command from a key that nobody in the responder chain takes is refused through `Sound`, not through the
+    /// beep of NSResponder: the same one sound for the user, none in tests.
+    override func doCommand(by selector: Selector) {
+        if !tryToPerform(selector, with: nil) { Sound.beep() }
+    }
+
     override func keyDown(with event: NSEvent) {
         if !event.modifierFlags.intersection([.command, .control]).isEmpty {
             super.keyDown(with: event)

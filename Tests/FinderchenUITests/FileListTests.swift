@@ -51,11 +51,14 @@ final class Harness {
 
     init(_ items: [FileItem], failure: ReadError? = nil, size: NSSize = NSSize(width: 1000, height: 640)) {
         _ = NSApplication.shared
+        // These tests send keys but make no throwaway folder: the sound check starts here too.
+        SoundGuard.install()
         content = Content(items, failure: failure)
         let content = content
         model = FolderModel(reader: { _ in try content.read() }, loadingDelay: 1, makeWatcher: { _, _ in NoWatcher() })
         list = FileListController(model: model)
-        window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+        // The app's window class: a key nobody takes sounds through `Sound`, which tests silence and count.
+        window = BrowserWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .resizable], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         window.contentView = list.view
         list.view.frame = NSRect(origin: .zero, size: size)
