@@ -1,6 +1,6 @@
 import Foundation
 
-/// A throwaway folder that removes itself on `deinit`.
+/// A throwaway folder that removes itself on `deinit`, and at the latest when the test ends (`TestFolders`).
 final class TempFolder {
     let url: URL
 
@@ -8,10 +8,11 @@ final class TempFolder {
         url = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("finderchen-test-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        TestFolders.register(url)
     }
 
     deinit {
-        try? FileManager.default.removeItem(at: url)
+        TestFolders.remove(url)
     }
 
     func file(_ name: String, size: Int = 0, modified: Date? = nil) throws {

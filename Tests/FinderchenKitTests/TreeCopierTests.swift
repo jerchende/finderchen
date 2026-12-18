@@ -448,7 +448,9 @@ final class TreeCopierTests: XCTestCase {
         let (done, outcome) = copyAway(pausingCopier(control, bytes: bytes), source, to: target)
         waitUntil("pause") { control.isPaused && bytes.value > 0 }
         control.cancel()
-        wait(for: [done], timeout: 5)
+        // Not a measure of speed: the cancelled copy must end at all. Normally milliseconds; room for a machine many
+        // times slower than ours.
+        wait(for: [done], timeout: 30)
         XCTAssertThrowsError(try outcome.value?.get()) { XCTAssertTrue($0 is Cancelled) }
         XCTAssertFalse(exists(target))
     }

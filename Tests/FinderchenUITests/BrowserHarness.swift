@@ -3,7 +3,7 @@ import XCTest
 @testable import FinderchenKit
 @testable import FinderchenUI
 
-/// A throwaway folder that removes itself on `deinit`.
+/// A throwaway folder that removes itself on `deinit`, and at the latest when the test ends (`TestFolders`).
 final class Scratch {
     let url: URL
 
@@ -12,13 +12,14 @@ final class Scratch {
             .appendingPathComponent("finderchen-ui-test-\(UUID().uuidString)", isDirectory: true)
             .standardizedFileURL
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        TestFolders.register(url)
     }
 
     /// Pasteboards made for the test, released with it.
     private var pasteboards: [NSPasteboard] = []
 
     deinit {
-        try? FileManager.default.removeItem(at: url)
+        TestFolders.remove(url)
         pasteboards.forEach { $0.releaseGlobally() }
     }
 

@@ -231,6 +231,53 @@ final class UndoTests: XCTestCase {
         XCTAssertEqual(treeSnapshot(f.root), before)
     }
 
+    /// Only the check before acting can refuse here: the copy whose step runs last was edited (same size). The step
+    /// itself would refuse it too, but only after the other copy had gone to the Trash.
+    func testAnEditedCopyStopsTheWholeEntryBeforeAnythingMoves() throws {
+        let f = try TransferFixture()
+        try f.write("a", "src/A.txt")
+        try f.write("b", "src/B.txt")
+        try f.temp.folder("dst")
+        let entry = try f.entry(.copy, ["src/A.txt", "src/B.txt"], to: "dst")
+        XCTAssertEqual(entry.steps.count, 2)
+        // The steps run from the end: the one of A, the first, runs last.
+        guard case .trashCreated(let last, _) = entry.steps[0] else { return XCTFail("\(entry.steps)") }
+        XCTAssertEqual(last.path, f.url("dst/A.txt").path)
+        try Data("x".utf8).write(to: last)
+        var steps = 0
+
+        let (remaining, outcome) = f.undo(entry) { runner in runner.beforeStep = { _ in steps += 1 } }
+
+        XCTAssertEqual(outcome.failure?.reason, .changed)
+        XCTAssertEqual(outcome.failure?.url.path, last.path)
+        XCTAssertEqual(steps, 0, "no step began")
+        XCTAssertEqual(remaining?.steps, entry.steps)
+        XCTAssertEqual(f.text("dst/A.txt"), "x")
+        XCTAssertEqual(f.text("dst/B.txt"), "b", "untouched")
+        XCTAssertFalse(f.exists("Trash/B.txt"))
+    }
+
+    /// Only the check at run time can refuse here: the copy is edited after the check, right before its step.
+    func testACopyEditedAfterTheCheckIsLeftAlone() throws {
+        let f = try TransferFixture()
+        try f.write("a", "src/A.txt")
+        try f.temp.folder("dst")
+        let entry = try f.entry(.copy, ["src/A.txt"], to: "dst")
+        let copy = f.url("dst/A.txt")
+
+        let (remaining, outcome) = f.undo(entry) { runner in
+            runner.beforeStep = { step in
+                if case .trashCreated(let url, _) = step, url.path == copy.path { try? Data("x".utf8).write(to: copy) }
+            }
+        }
+
+        XCTAssertEqual(outcome.failure?.reason, .changed)
+        XCTAssertEqual(outcome.failure?.url.path, copy.path)
+        XCTAssertEqual(remaining?.steps, entry.steps)
+        XCTAssertEqual(f.text("dst/A.txt"), "x")
+        XCTAssertFalse(f.exists("Trash/A.txt"))
+    }
+
     func testCancelInTheMiddleKeepsTheRest() throws {
         let f = try TransferFixture()
         try f.write("a", "src/A.txt")

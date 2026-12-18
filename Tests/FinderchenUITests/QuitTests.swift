@@ -28,7 +28,9 @@ final class QuitTests: XCTestCase {
         var answers: [Bool] = []
     }
 
-    private func setup(settle: TimeInterval = 0.2, endLimit: TimeInterval = 5) throws -> Setup {
+    /// `settlesNever`: the second before the question never runs out, so what the test sees happened within it, on a
+    /// machine of any speed.
+    private func setup(settle: TimeInterval = 0.2, endLimit: TimeInterval = 5, settlesNever: Bool = false) throws -> Setup {
         let scratch = try Scratch()
         try scratch.file("quelle/x.txt", size: 2)
         try scratch.file("quelle/z.txt", size: 2)
@@ -43,6 +45,13 @@ final class QuitTests: XCTestCase {
         manager.quitter.reply = { replies.answers.append($0) }
         manager.quitter.settleTime = settle
         manager.quitter.endLimit = endLimit
+        if settlesNever {
+            let quitter = manager.quitter
+            let schedule = quitter.schedule
+            quitter.schedule = { [unowned quitter] delay, block in
+                if quitter.phase != .settling { schedule(delay, block) }
+            }
+        }
         return Setup(scratch: scratch, services: services, manager: manager, window: window, replies: replies)
     }
 
@@ -62,7 +71,7 @@ final class QuitTests: XCTestCase {
     }
 
     func testAnOpenRenameIsCommittedAndTheAppQuitsWithoutAQuestion() throws {
-        let s = try setup(settle: 5)
+        let s = try setup(settlesNever: true)
         let item = try XCTUnwrap(s.window.list.items.first { $0.name == "x.txt" })
         s.window.beginRename(of: item, chain: nil)
         let session = try XCTUnwrap(s.window.renameSession)
@@ -187,7 +196,7 @@ final class QuitTests: XCTestCase {
     }
 
     func testAJobThatEndsWithinTheSecondQuitsWithoutAQuestion() throws {
-        let s = try setup(settle: 5)
+        let s = try setup(settlesNever: true)
         copyThatAsks(s)
         XCTAssertEqual(s.quitter.shouldTerminate(), .terminateLater)
         s.dialogs.open[0].press(.keepBoth)
@@ -262,7 +271,7 @@ final class QuitTests: XCTestCase {
     }
 
     func testFilesThatArriveInTheFirstSecondArePlacedAndTheAppQuits() throws {
-        let s = try setup(settle: 5)
+        let s = try setup(settlesNever: true)
         let gate = Gate()
         defer { gate.open(times: 2) }
         XCTAssertTrue(s.window.receive([FakePromise([.file("shot.png")], gate: gate)], into: s.url("ziel")))

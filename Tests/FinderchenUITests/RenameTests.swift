@@ -145,6 +145,19 @@ final class RenameTests: XCTestCase {
         XCTAssertTrue(s.window.window?.firstResponder === table)
     }
 
+    /// The rule of the spec: a changed extension is taken without a question, and ⌘Z brings the old name back.
+    func testAChangedExtensionIsTakenWithoutAQuestion() throws {
+        let s = try setup(files: ["notiz.txt"])
+        let session = try startRename("notiz.txt", in: s.window)
+        type("notiz.md", in: session)
+        enter(session)
+        waitUntil { s.exists("notiz.md") && s.services.isSettled }
+        XCTAssertFalse(s.exists("notiz.txt"))
+        XCTAssertNil(s.window.renameSession, "the field is closed, nothing waits for an answer")
+        XCTAssertEqual(s.services.recorded.shown.count, 0, "no question")
+        XCTAssertEqual(s.services.operations.undoAction, .rename)
+    }
+
     func testEscapeChangesNothing() throws {
         let s = try setup(files: ["a.txt"])
         let center = s.services.operations

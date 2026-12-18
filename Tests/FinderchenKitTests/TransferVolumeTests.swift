@@ -44,12 +44,25 @@ final class TransferVolumeTests: XCTestCase {
         XCTAssertEqual(f.partialLeftovers, [])
     }
 
+    /// An edit in place of the same size: same inode, same size, only the stamp (here the modification date) tells.
     func testChangedOriginalSurvives() throws {
         let f = try acrossFixture()
+        let path = f.url("src/Tree/Sub/b.txt").path
+        let before = try FileStamp.read(f.url("src/Tree/Sub/b.txt"))
 
-        let outcome = try move(f) { _ in try? Data("edited".utf8).write(to: f.url("src/Tree/Sub/b.txt")) }
+        let outcome = try move(f) { _ in
+            guard let handle = FileHandle(forWritingAtPath: path) else { return }
+            handle.write(Data("B".utf8))
+            try? handle.close()
+            // A date of its own, so that a coarse clock cannot leave the stamp as it was.
+            var times = [timeval(tv_sec: 1_000_000_000, tv_usec: 0), timeval(tv_sec: 1_000_000_000, tv_usec: 0)]
+            utimes(path, &times)
+        }
 
-        XCTAssertEqual(f.text("src/Tree/Sub/b.txt"), "edited")
+        let after = try FileStamp.read(f.url("src/Tree/Sub/b.txt"))
+        XCTAssertEqual(after.inode, before.inode, "the same file")
+        XCTAssertEqual(after.size, before.size, "of the same size")
+        XCTAssertEqual(f.text("src/Tree/Sub/b.txt"), "B")
         XCTAssertEqual(f.text("dst/Tree/Sub/b.txt"), "b")
         XCTAssertFalse(f.exists("src/Tree/a.txt"), "unchanged ones went")
         XCTAssertEqual(outcome.keptOriginals, [f.url("src/Tree")])

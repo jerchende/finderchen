@@ -209,7 +209,6 @@ final class PasteCommandTests: XCTestCase {
         let referred = NSPasteboardItem()
         referred.setString(reference, forType: .fileURL)
         board.writeObjects([plain, referred])
-        s.b.window?.makeKeyAndOrderFront(nil)
         s.b.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
         XCTAssertTrue(s.b.validateMenuItem(pasteItem))
         XCTAssertTrue(perform(pasteItem, in: s.b))
