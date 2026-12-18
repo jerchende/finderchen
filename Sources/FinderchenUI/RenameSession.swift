@@ -325,7 +325,7 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
     }
 
     private func send(_ item: FileItem, to name: String, from startFolder: URL, following: FileItem?) {
-        let source = startFolder.appendingPathComponent(item.name, isDirectory: item.kind != .file)
+        let source = item.url(in: startFolder)
         let operations = operations
         // The task keeps the session alive until the answer, also when the field is gone.
         Task { @MainActor in
@@ -426,7 +426,7 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
     }
 
     private func url(of item: FileItem) -> URL {
-        folder.appendingPathComponent(item.name, isDirectory: item.kind != .file)
+        item.url(in: folder)
     }
 
     /// Puts the field over the name of the item's row.

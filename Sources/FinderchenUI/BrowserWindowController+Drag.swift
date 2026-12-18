@@ -50,6 +50,6 @@ extension BrowserWindowController {
     /// moment ago and the list does not show that yet.
     func dragURL(of item: FileItem, in folder: URL) -> URL? {
         guard let name = currentName(of: item, in: folder) else { return nil }
-        return folder.appendingPathComponent(name, isDirectory: item.kind != .file)
+        return item.url(in: folder, named: name)
     }
 }

@@ -28,4 +28,14 @@ public struct FileItem: Equatable, Sendable {
         self.modified = modified
         self.fileID = fileID
     }
+
+    /// The address of the item in `folder`, the one place that builds it. Only a real folder (or package) ends in a
+    /// slash: a path with a trailing slash names what a link points to, so a link, whatever it points to, is
+    /// addressed as the link itself. `isSymlink` comes from the listing's `lstat` view of the entry.
+    public func url(in folder: URL) -> URL { url(in: folder, named: name) }
+
+    /// The same under `name`, the name a rename gave the item a moment ago.
+    public func url(in folder: URL, named name: String) -> URL {
+        folder.appendingPathComponent(name, isDirectory: kind != .file && !isSymlink)
+    }
 }

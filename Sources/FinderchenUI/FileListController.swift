@@ -649,7 +649,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     private func address(of item: FileItem, in folder: URL) -> URL? {
-        guard let dragURL else { return folder.appendingPathComponent(item.name, isDirectory: item.kind != .file) }
+        guard let dragURL else { return item.url(in: folder) }
         return dragURL(item, folder)
     }
 
@@ -710,7 +710,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         let ordered = rows.sorted { abs($0 - center) == abs($1 - center) ? $0 > $1 : abs($0 - center) < abs($1 - center) }
         return ordered.compactMap { row in
             let item = items[row]
-            return item.kind == .folder && !item.isSymlink ? model.folder.appendingPathComponent(item.name, isDirectory: true) : nil
+            return item.kind == .folder && !item.isSymlink ? item.url(in: model.folder) : nil
         }
     }
 
@@ -726,7 +726,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     private func dropTarget(row: Int, operation: NSTableView.DropOperation) -> (row: Int, url: URL)? {
         guard model.state == .loaded, model.requestedFolder.isSamePlace(as: model.folder) else { return nil }
         if operation == .on, row >= 0, row < items.count, items[row].kind == .folder, !items[row].isSymlink {
-            return (row, model.folder.appendingPathComponent(items[row].name, isDirectory: true))
+            return (row, items[row].url(in: model.folder))
         }
         return (-1, model.folder)
     }

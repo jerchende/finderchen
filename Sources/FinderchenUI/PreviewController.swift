@@ -82,7 +82,7 @@ final class PreviewController: NSObject, QLPreviewPanelDataSource, QLPreviewPane
 
         init(file: FileItem, folder: URL) {
             self.file = file
-            url = folder.appendingPathComponent(file.name, isDirectory: file.kind != .file)
+            url = file.url(in: folder)
         }
 
         var previewItemURL: URL! { url }

@@ -462,7 +462,7 @@ extension BrowserWindowController {
     }
 
     private func startTrash(_ items: [FileItem], in folder: URL, rows: TrashingRows, selected: Set<String>) {
-        let urls = items.map { folder.appendingPathComponent($0.name, isDirectory: $0.kind != .file) }
+        let urls = items.map { $0.url(in: folder) }
         run(.trash, requested: urls, in: folder, start: { center, dialogs in
             await center.trash(urls, decider: dialogs)
         }, ended: { [weak self] outcome, _ in

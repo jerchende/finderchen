@@ -27,14 +27,16 @@ extension BrowserWindowController {
     }
 
     private func perform(_ items: [FileItem], newWindow: Bool, in base: URL) {
-        func url(_ item: FileItem) -> URL { base.appendingPathComponent(item.name, isDirectory: item.kind == .folder) }
+        // A folder is shown, also through a link: the slash makes the window show what the link leads to. It only
+        // reads there. Everything else goes to its app by its own address.
+        func shown(_ folder: FileItem) -> URL { base.appendingPathComponent(folder.name, isDirectory: true) }
         let folders = items.filter { $0.kind == .folder }
         if folders.count == 1, items.count == 1, !newWindow {
-            go(to: url(folders[0]))
+            go(to: shown(folders[0]))
             return
         }
-        for folder in folders { requestNewWindow(url(folder)) }
-        for item in items where item.kind != .folder { services.opener(url(item)) }
+        for folder in folders { requestNewWindow(shown(folder)) }
+        for item in items where item.kind != .folder { services.opener(item.url(in: base)) }
     }
 
     /// The entries of the context menu of the list.
