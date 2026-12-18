@@ -186,6 +186,10 @@ final class SheetPresenter: DialogPresenter {
 
 /// The views of one dialog. Enter presses the default button, Esc the cancel button.
 final class DialogPanel: NSPanel {
+    /// The panel grows with its content between these widths; longer names wrap or are cut in the middle.
+    static let minWidth: CGFloat = 420
+    static let maxWidth: CGFloat = 560
+
     private let answer: (DialogAnswer) -> Void
     private let content: DialogContent
     private(set) var buttons: [NSButton] = []
@@ -195,7 +199,14 @@ final class DialogPanel: NSPanel {
     init(content: DialogContent, answer: @escaping (DialogAnswer) -> Void) {
         self.content = content
         self.answer = answer
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 460, height: 160), styleMask: [.titled], backing: .buffered, defer: true)
+        // Titled, so that the panel can be key and has the frame of a sheet, but the content fills it: a free
+        // panel (the question before quitting) would else carry an empty title strip on top.
+        super.init(
+            contentRect: NSRect(x: 0, y: 0, width: Self.minWidth, height: 160), styleMask: [.titled, .fullSizeContentView],
+            backing: .buffered, defer: true)
+        titleVisibility = .hidden
+        titlebarAppearsTransparent = true
+        for kind: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] { standardWindowButton(kind)?.isHidden = true }
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = false
@@ -240,24 +251,46 @@ final class DialogPanel: NSPanel {
         return found
     }
 
+    private static let margin: CGFloat = 20
+    private static let iconSize: CGFloat = 48
+    private static let iconGap: CGFloat = 16
+    /// The widest the text beside the icon gets.
+    private static let textWidth = maxWidth - 2 * margin - iconSize - iconGap
+
+    /// A text as wide as one line of it, up to the widest the column gets; beyond that it wraps. The width is
+    /// fixed here because a wrapping text has no width of its own for the layout, so the panel would not grow for
+    /// it and the text would wrap at whatever width was left.
     private func label(_ text: String, bold: Bool = false, secondary: Bool = false) -> NSTextField {
         let field = NSTextField(wrappingLabelWithString: text)
         field.font = bold ? .boldSystemFont(ofSize: 13) : .systemFont(ofSize: secondary ? 11 : 12)
         if secondary { field.textColor = .secondaryLabelColor }
-        field.preferredMaxLayoutWidth = 380
+        let line = field.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: CGFloat.greatestFiniteMagnitude, height: 1_000)).width ?? Self.textWidth
+        let width = min(ceil(line), Self.textWidth)
+        field.preferredMaxLayoutWidth = width
+        field.widthAnchor.constraint(equalToConstant: width).isActive = true
         return field
     }
 
+    /// One line that gives way at the maximum width with "…" in the middle, so that both ends of a name stay.
+    private func nameLine(_ text: String) -> NSTextField {
+        let field = NSTextField(labelWithString: text)
+        field.font = .boldSystemFont(ofSize: 13)
+        field.lineBreakMode = .byTruncatingMiddle
+        return field
+    }
+
+    /// Pinned by hand: the icon and the text column hold the leading edge, the buttons the trailing one, and the
+    /// panel is as wide as the wider of the two needs, between `minWidth` and `maxWidth`. (A stack aligned to the
+    /// trailing edge at a fixed width pushed everything to the right and the heading against the edge.)
     private func build() {
         let icon = NSImageView(image: NSApp?.applicationIconImage ?? NSImage(named: NSImage.cautionName) ?? NSImage())
         icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.widthAnchor.constraint(equalToConstant: 48).isActive = true
-        icon.heightAnchor.constraint(equalToConstant: 48).isActive = true
 
         let column = NSStackView()
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = 8
+        column.translatesAutoresizingMaskIntoConstraints = false
         column.addArrangedSubview(label(content.title, bold: true))
         if let detail = content.detail { column.addArrangedSubview(label(detail)) }
         for side in content.sides { column.addArrangedSubview(sideView(side)) }
@@ -266,11 +299,13 @@ final class DialogPanel: NSPanel {
             forAllBox = box
             column.addArrangedSubview(box)
         }
+        // Nothing wider than the column: a long name gives way there instead of pushing past the edge.
+        for view in column.arrangedSubviews { view.widthAnchor.constraint(lessThanOrEqualTo: column.widthAnchor).isActive = true }
 
         let row = NSStackView()
         row.orientation = .horizontal
         row.spacing = 8
-        // The default button on the right, as on the Mac.
+        row.translatesAutoresizingMaskIntoConstraints = false
         for button in content.buttons {
             let view = NSButton(title: button.title, target: self, action: #selector(buttonPressed(_:)))
             view.bezelStyle = .push
@@ -282,29 +317,35 @@ final class DialogPanel: NSPanel {
             view.hasDestructiveAction = button.isDestructive
             buttons.append(view)
         }
-        for view in buttons.reversed() { row.addArrangedSubview(view) }
+        // As on the Mac: the others from right to left in the order given, the default button on the far right.
+        let defaultIndex = content.buttons.firstIndex(where: \.isDefault)
+        let order = content.buttons.indices.reversed().filter { $0 != defaultIndex } + (defaultIndex.map { [$0] } ?? [])
+        for index in order { row.addArrangedSubview(buttons[index]) }
         // Space presses the button with the focus: that is the default one, never the one that deletes.
-        if let index = content.buttons.firstIndex(where: \.isDefault) { initialFirstResponder = buttons[index] }
+        if let defaultIndex { initialFirstResponder = buttons[defaultIndex] }
 
-        let body = NSStackView(views: [icon, column])
-        body.orientation = .horizontal
-        body.alignment = .top
-        body.spacing = 16
-
-        let outer = NSStackView(views: [body, row])
-        outer.orientation = .vertical
-        outer.alignment = .trailing
-        outer.spacing = 16
-        outer.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
-        outer.translatesAutoresizingMaskIntoConstraints = false
         let container = NSView()
-        container.addSubview(outer)
+        for view in [icon, column, row] as [NSView] { container.addSubview(view) }
+        let margin = Self.margin
+        let narrow = container.widthAnchor.constraint(equalToConstant: Self.minWidth)
+        // Only as narrow as the content allows.
+        narrow.priority = .defaultLow
         NSLayoutConstraint.activate([
-            outer.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            outer.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            outer.topAnchor.constraint(equalTo: container.topAnchor),
-            outer.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            container.widthAnchor.constraint(equalToConstant: 480),
+            icon.widthAnchor.constraint(equalToConstant: Self.iconSize),
+            icon.heightAnchor.constraint(equalToConstant: Self.iconSize),
+            icon.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: margin),
+            icon.topAnchor.constraint(equalTo: container.topAnchor, constant: margin),
+            column.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: Self.iconGap),
+            column.topAnchor.constraint(equalTo: container.topAnchor, constant: margin),
+            column.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -margin),
+            row.topAnchor.constraint(greaterThanOrEqualTo: column.bottomAnchor, constant: margin),
+            row.topAnchor.constraint(greaterThanOrEqualTo: icon.bottomAnchor, constant: margin),
+            row.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -margin),
+            row.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: margin),
+            row.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -margin),
+            container.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.minWidth),
+            container.widthAnchor.constraint(lessThanOrEqualToConstant: Self.maxWidth),
+            narrow,
         ])
         contentView = container
         setContentSize(container.fittingSize)
@@ -326,7 +367,7 @@ final class DialogPanel: NSPanel {
         lines.alignment = .leading
         lines.spacing = 2
         lines.addArrangedSubview(label(side.label, secondary: true))
-        lines.addArrangedSubview(label(side.name, bold: true))
+        lines.addArrangedSubview(nameLine(side.name))
         let facts = NSStackView()
         facts.orientation = .horizontal
         facts.spacing = 8

@@ -141,14 +141,8 @@ final class Quitter {
         }
         phase = .asking
         let running = Self.running(left.jobs, receptions: left.receptions, kind: kind)
-        let content = DialogContent(
-            title: Strings.quitQuestion(running), detail: nil,
-            buttons: [
-                DialogContent.Button(title: Strings.cancelAndQuit, choice: .quit, isDestructive: true),
-                DialogContent.Button(title: Strings.keepGoing(running), choice: .keepGoing, isDefault: true, isCancel: true),
-            ])
         let current = round
-        question = services.dialogs.presenter.present(content, on: nil) { [weak self] answer in
+        question = services.dialogs.presenter.present(Self.question(running), on: nil) { [weak self] answer in
             guard let self, self.round == current, self.phase == .asking else { return }
             self.answered(answer.choice)
         }
@@ -201,6 +195,16 @@ final class Quitter {
     }
 
     /// Copies only, moves only, or anything else (receptions, trash, undo, a mix).
+    /// The question before quitting while something runs.
+    static func question(_ running: Strings.Running) -> DialogContent {
+        DialogContent(
+            title: Strings.quitQuestion(running), detail: nil,
+            buttons: [
+                DialogContent.Button(title: Strings.cancelAndQuit, choice: .quit, isDestructive: true),
+                DialogContent.Button(title: Strings.keepGoing(running), choice: .keepGoing, isDefault: true, isCancel: true),
+            ])
+    }
+
     static func running(_ jobs: [OperationCenter.Job], receptions: Int, kind: (Int) -> JobKind?) -> Strings.Running {
         guard receptions == 0, !jobs.isEmpty else { return .other }
         let kinds: [JobKind] = jobs.map { job in
