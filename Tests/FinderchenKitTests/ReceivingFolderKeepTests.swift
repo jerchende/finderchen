@@ -61,6 +61,41 @@ final class ReceivingFolderKeepTests: XCTestCase {
         guard case .absent = folder.lateArrival("shot.png") else { return XCTFail("a stranger's folder") }
     }
 
+    func testAGivenUpFileThatVanishedIsNotCalledTrashed() throws {
+        let (_, folder) = try make()
+        try write("gone.png", in: folder)
+        // The other app takes it away in the moment it is given up; there is no Trash.
+        let ending = finish(folder, giveUp: { name in
+            try? FileManager.default.removeItem(at: folder.url.appendingPathComponent(name))
+            return true
+        }, noTrash: true)
+        XCTAssertEqual(ending, .empty(trashed: []))
+    }
+
+    func testAnUnreadableFolderOfOursIsNotCalledMoved() throws {
+        let (_, folder) = try make()
+        try write("shot.png", in: folder)
+        chmod(folder.url.path, 0)
+        defer { chmod(folder.url.path, 0o700) }
+        XCTAssertEqual(finish(folder), .unreadable)
+        chmod(folder.url.path, 0o700)
+        XCTAssertEqual(names(folder.url), ["shot.png"], "left as it is")
+    }
+
+    func testAFolderThatWasNeverBoundIsLeftAloneAndOnlyAMissingOneIsMoved() throws {
+        let temp = try TempFolder()
+        temps.append(temp)
+        let target = try temp.folder("ziel")
+        let partials = PartialNames(installation: "0badc0de")
+        let unbound = try ReceivingFolder.create(in: target, partials: partials).get()
+        try write("shot.png", in: unbound)
+        XCTAssertEqual(finish(unbound), .unreadable, "there, but not known to be ours")
+        XCTAssertEqual(names(unbound.url), ["shot.png"])
+        let missing = try ReceivingFolder.create(in: target, partials: partials).get()
+        XCTAssertEqual(rmdir(missing.url.path), 0)
+        XCTAssertEqual(finish(missing), .moved)
+    }
+
     func testEverythingLeftGetsAFreeVisibleFolder() throws {
         let (_, folder) = try make()
         try write("shot.png", in: folder)

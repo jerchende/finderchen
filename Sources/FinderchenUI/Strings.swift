@@ -526,6 +526,17 @@ extension Strings {
     }
 
     /// Received files whose folder of ours was moved away from outside before they could be placed or kept.
+    /// Our receiving folder could not be read at the end, or was never known as ours: it stays as it is, hidden.
+    static func receivedUnreadable(_ names: [String], in target: String) -> String {
+        let what: String
+        switch names.count {
+        case 0: what = "Was angekommen ist, liegt"
+        case 1: what = "\(given(FileNames.shown(names[0]))) liegt"
+        default: what = "\(names.count) Dateien liegen"
+        }
+        return what + " noch in einem versteckten Ordner in \(quoted(target)), den finderchen nicht lesen konnte; er bleibt, wie er ist."
+    }
+
     static func receivedMoved(_ names: [String]) -> String {
         names.count == 1
             ? "\(given(FileNames.shown(names[0]))) ist angekommen, aber der versteckte Ordner, in dem es lag, wurde von außerhalb verschoben."

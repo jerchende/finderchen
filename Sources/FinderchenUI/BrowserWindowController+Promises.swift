@@ -311,6 +311,8 @@ extension BrowserWindowController {
                             parts.append(Strings.receivedHidden(names, in: folder.target.lastPathComponent))
                         case .moved:
                             if !waiting.isEmpty { parts.append(Strings.receivedMoved(waiting)) }
+                        case .unreadable:
+                            parts.append(Strings.receivedUnreadable(waiting, in: folder.target.lastPathComponent))
                         }
                         // The message of the end stays; this is added to it.
                         if !parts.isEmpty { self.showEnd(status: ([end].compactMap { $0 } + parts).joined(separator: " ")) }

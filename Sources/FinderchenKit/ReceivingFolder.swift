@@ -87,8 +87,12 @@ public final class ReceivingFolder: @unchecked Sendable {
         /// Our folder could not be given a name: `names` lie in it, hidden, in the target. The cleaning of the next
         /// start tries again to make it visible.
         case hidden(names: [String], trashed: [String], notTrashed: [String])
-        /// Our folder is not where it was (moved away from outside); what was in it went along.
+        /// Our folder is not where it was: moved away from outside, or another item stands at its place; what was in
+        /// it went along.
         case moved
+        /// Our folder is there but could not be read, or what stands at its place was never known as ours (it could
+        /// not be looked at after `create`): it is left as it is, hidden, in the target.
+        case unreadable
     }
 
     /// Where a file that another app reports after the end of the reception lies.
@@ -134,20 +138,25 @@ public final class ReceivingFolder: @unchecked Sendable {
         defer { lock.unlock() }
         guard !finished else { return .empty(trashed: []) }
         finished = true
-        guard let identity, Identity(path: url.path) == identity, let present = OwnTree.names(in: url.path) else {
-            return .moved
+        guard let identity else {
+            // Never learned what our folder is: whatever stands there now is left alone.
+            return Identity(path: url.path) == nil ? .moved : .unreadable
         }
+        guard Identity(path: url.path) == identity else { return .moved }
+        guard let present = OwnTree.names(in: url.path) else { return .unreadable }
         var trashed: [String] = []
         var notTrashed: [String] = []
         for item in present.sorted() where giveUp(item) {
             let path = url.appendingPathComponent(item)
-            if (try? trasher.trash(path)) != nil || FileChecks.info(path) == nil {
+            if (try? trasher.trash(path)) != nil {
                 trashed.append(item)
-            } else {
+            } else if FileChecks.info(path) != nil {
                 notTrashed.append(item)
             }
+            // Gone by itself (the other app took it back): neither in the Trash nor kept, so it is not named.
         }
-        guard Identity(path: url.path) == identity, let left = OwnTree.names(in: url.path)?.sorted() else { return .moved }
+        guard Identity(path: url.path) == identity else { return .moved }
+        guard let left = OwnTree.names(in: url.path)?.sorted() else { return .unreadable }
         // Only an empty folder goes: rmdir never takes what lies in it.
         if left.isEmpty, rmdir(url.path) == 0 {
             partials.release(self.name)
