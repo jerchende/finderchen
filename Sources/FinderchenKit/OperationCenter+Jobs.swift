@@ -402,7 +402,7 @@ extension OperationCenter {
         let placed = outcome.placed.filter { request.kind == .copy || !request.sources.contains($0) }
         let action: UndoEntry.Action = request.kind == .move ? .move(placed.count) : .copy(placed.count)
         return JobReport(
-            entry: UndoEntry(action: action, steps: outcome.undo), moves: outcome.moved,
+            entry: UndoEntry(action: action, steps: outcome.undo, folderTrees: outcome.folderTrees), moves: outcome.moved,
             folders: JobReport.folders(of: outcome, steps: outcome.undo, also: [request.folder]))
     }
 

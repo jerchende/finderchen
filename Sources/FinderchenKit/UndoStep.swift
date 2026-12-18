@@ -19,7 +19,7 @@ public enum UndoStep: Equatable, Sendable {
 /// R42). Ruling R44: the identity outlives a remount, which gives the volume a new `st_dev`: it is the volume's
 /// UUID with the file id, read only where the volume has a UUID and ids that last. Elsewhere there is none, and
 /// the step is not bound.
-public struct FolderIdentity: Equatable, Sendable {
+public struct FolderIdentity: Hashable, Sendable {
     let volume: String
     let fileID: UInt64
 

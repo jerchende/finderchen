@@ -9,10 +9,15 @@ public struct UndoEntry: Equatable, Sendable {
 
     public var action: Action
     public var steps: [UndoStep]
+    /// For an item that a move took to another volume: the folders of its tree as they were before they went, by
+    /// the original path of the item (`Transfer.pathKey`), then by place inside the tree ("" for the item). Copied
+    /// back, each place gets a new identity; the steps of older entries bound to the old one follow it (R44).
+    public var folderTrees: [String: [String: FolderIdentity]]
 
-    public init(action: Action, steps: [UndoStep]) {
+    public init(action: Action, steps: [UndoStep], folderTrees: [String: [String: FolderIdentity]] = [:]) {
         self.action = action
         self.steps = steps
+        self.folderTrees = folderTrees
     }
 }
 
@@ -49,16 +54,12 @@ public struct UndoHistory: Sendable {
 
     /// After an undo put folders back by copying (R44): the steps whose items go back into one of them are bound to
     /// its new identity, as `UndoRun` does within an entry for a folder it creates again.
-    mutating func rebind(_ folders: [String: FolderIdentity]) {
+    /// Folders put back by a copy have new identities: every step bound to an old one is bound to the new one, or
+    /// to none where the new one could not be read (then it goes back by path, R44). A step bound to any other
+    /// folder, also one of the same name, is not touched.
+    mutating func rebind(_ folders: [FolderIdentity: FolderIdentity?]) {
         guard !folders.isEmpty else { return }
-        for index in entries.indices {
-            entries[index].entry.steps = entries[index].entry.steps.map { step in
-                guard case .moveBack(let now, let original, let originalPath, let stamp, _) = step,
-                    let folder = folders[Transfer.pathKey(UndoCheck.folder(of: originalPath))]
-                else { return step }
-                return .moveBack(now: now, original: original, originalPath: originalPath, stamp: stamp, folder: folder)
-            }
-        }
+        for index in entries.indices { entries[index].entry.rebind(folders) }
     }
 
     /// The place of the newest entry; jobs with a higher id were started after it.
@@ -112,5 +113,18 @@ struct UndoRunner {
     /// order, and `outcome.failure` or `outcome.isCancelled` says why.
     func run(_ entry: UndoEntry) -> (remaining: UndoEntry?, outcome: OperationOutcome) {
         UndoRun(self).run(entry)
+    }
+}
+
+extension UndoEntry {
+    /// See `UndoHistory.rebind`.
+    mutating func rebind(_ folders: [FolderIdentity: FolderIdentity?]) {
+        guard !folders.isEmpty else { return }
+        steps = steps.map { step in
+            guard case .moveBack(let now, let original, let originalPath, let stamp, let bound?) = step,
+                let folder = folders[bound]
+            else { return step }
+            return .moveBack(now: now, original: original, originalPath: originalPath, stamp: stamp, folder: folder)
+        }
     }
 }

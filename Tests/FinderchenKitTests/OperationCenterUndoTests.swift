@@ -93,6 +93,31 @@ final class OperationCenterUndoTests: XCTestCase {
         XCTAssertNil(f.center.undoAction)
     }
 
+    /// Entry 1 moves a.txt out of src/Tree. The user renames that Tree away and makes a new one, which entry 2 moves
+    /// to another volume. Its undo copies the new Tree back; the undo of entry 1 must not put a.txt into it (R42):
+    /// only steps bound to the old identity of a folder that came back are rebound (R44).
+    func testAnOlderEntryIsNotReboundToAReplacedFolderOfTheSameName() async throws {
+        let f = try CenterFixture(isSameVolume: { _, _ in false })
+        try f.files.write("a", "src/Tree/a.txt")
+        try f.files.temp.folder("dst")
+        try f.files.temp.folder("dst2")
+        var request = TransferRequest(kind: .move, sources: [f.url("src/Tree/a.txt")], folder: f.url("dst"))
+        var moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
+        XCTAssertNil(moved.failure)
+        XCTAssertEqual(rename(f.url("src/Tree").path, f.url("src/TreeOld").path), 0)
+        try f.files.write("n", "src/Tree/new.txt")
+        request = TransferRequest(kind: .move, sources: [f.url("src/Tree")], folder: f.url("dst2"))
+        moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
+        XCTAssertNil(moved.failure)
+        let second = await within("undo 2") { await f.center.undo(decider: ScriptedDecider()) }
+        XCTAssertNil(try XCTUnwrap(second ?? nil).failure)
+        XCTAssertEqual(f.files.text("src/Tree/new.txt"), "n", "the new Tree is back")
+        let first = await within("undo 1") { await f.center.undo(decider: ScriptedDecider()) }
+        XCTAssertEqual(try XCTUnwrap(first ?? nil).failure?.reason, .originChanged, "R42: refused")
+        XCTAssertFalse(f.files.exists("src/Tree/a.txt"), "not put into another folder of the same name")
+        XCTAssertEqual(f.files.text("dst/a.txt"), "a")
+    }
+
     /// The same on a real second volume (FINDERCHEN_DISK_TESTS=1).
     func testAFolderCopiedBackFromADriveTakesTheOlderEntriesAlong() async throws {
         try requireDiskTests()

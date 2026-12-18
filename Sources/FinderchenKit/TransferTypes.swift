@@ -143,8 +143,11 @@ public struct ConflictSkip: Equatable, Sendable {
 }
 
 public struct OperationOutcome: Sendable {
-    /// Undo only: folders put back by copying, by `Transfer.pathKey`, with their new identities.
-    var foldersPutBack: [String: FolderIdentity] = [:]
+    /// Undo only: folders put back by copying, their identity before the move to the other volume with the one
+    /// they have now (nil: it cannot be read).
+    var foldersPutBack: [FolderIdentity: FolderIdentity?] = [:]
+    /// Moves only: see `UndoEntry.folderTrees`.
+    var folderTrees: [String: [String: FolderIdentity]] = [:]
     /// In the order things happened; undo runs them backwards.
     public var undo: [UndoStep] = []
     /// Top-level items as they lie in the target folder now.

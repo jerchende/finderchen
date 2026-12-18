@@ -15,6 +15,8 @@ final class UndoRun {
     /// The item of the step that runs, for a failure that names none.
     private var current = URL(fileURLWithPath: "/")
     private var steps: [UndoStep] = []
+    /// See `UndoEntry.folderTrees`.
+    private var folderTrees: [String: [String: FolderIdentity]] = [:]
     /// Steps whose item the user agreed to delete for good, all asked in one question.
     private var agreedDeletions: Set<Int> = []
 
@@ -31,6 +33,7 @@ final class UndoRun {
 
     func run(_ entry: UndoEntry) -> (remaining: UndoEntry?, outcome: OperationOutcome) {
         steps = entry.steps
+        folderTrees = entry.folderTrees
         guard !steps.isEmpty else { return (nil, outcome) }
         do {
             var check = UndoCheck(environment: environment, control: runner.control)
@@ -58,7 +61,8 @@ final class UndoRun {
             // What went back keeps its place; its item on the other volume goes after the sync as well.
             if let failure = flush(), outcome.failure == nil { outcome.failure = failure }
         }
-        let remaining = next == 0 ? nil : UndoEntry(action: entry.action, steps: Array(steps[..<next]))
+        let remaining =
+            next == 0 ? nil : UndoEntry(action: entry.action, steps: Array(steps[..<next]), folderTrees: folderTrees)
         return (remaining, outcome)
     }
 
@@ -176,8 +180,9 @@ final class UndoRun {
         }
         staged.finish(at: originalPath, environment.partials)
         outcome.placed.append(original)
-        // Copied back, a folder and the folders in it have new identities: older entries are bound to them (R44).
-        collectFolders(below: originalPath)
+        // Copied back, a folder and the folders in it have new identities: older entries bound to the old ones
+        // follow them (R44), place by place inside the tree.
+        putBack(tree: folderTrees.removeValue(forKey: Transfer.pathKey(originalPath)), at: originalPath)
         let copy = ItemPath(path: originalPath, url: original)
         let device = FileChecks.info(originalPath)?.st_dev ?? FileChecks.folderDevice(folder.path) ?? -1
         pending.append(
@@ -258,13 +263,14 @@ final class UndoRun {
         }
     }
 
-    /// The folders at and below `path`, by `Transfer.pathKey`, with their identities now; never through a link.
-    private func collectFolders(below path: String) {
-        var pending = [path]
-        while let next = pending.popLast() {
-            guard let info = FileChecks.info(next), FileChecks.isFolder(info) else { continue }
-            if let identity = environment.folderIdentity(next) { outcome.foldersPutBack[Transfer.pathKey(next)] = identity }
-            for name in FileChecks.names(atPath: next) ?? [] { pending.append(next + "/" + name) }
+    /// Each folder of `tree` as it was before the move, with the folder at the same place under `path` now: its
+    /// identity, or none where it cannot be read or is no folder (lstat: never through a link).
+    private func putBack(tree: [String: FolderIdentity]?, at path: String) {
+        for (place, old) in tree ?? [:] {
+            let now = path + place
+            let isFolder = FileChecks.info(now).map(FileChecks.isFolder) ?? false
+            // `.some`: a nil value would remove the key, and "cannot be read" must stay to unbind (R44).
+            outcome.foldersPutBack[old] = .some(isFolder ? environment.folderIdentity(now) : nil)
         }
     }
 
@@ -306,7 +312,7 @@ final class UndoRun {
         for case .original(let result, let source, let copy, let identity, _, _, let volume) in batch {
             let removal =
                 synced.contains(volume.device)
-                ? OriginalRemover.remove(result, source: source.url, copy: copy, identity: identity) : .none
+                ? OriginalRemover.remove(result, source: source.url, copy: copy, identity: identity).removal : .none
             if removal == .all {
                 outcome.moved.append((from: source.url, to: copy.url))
             } else {
