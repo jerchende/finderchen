@@ -32,7 +32,9 @@ Das geht jetzt:
 - Rückgängig (⌘Z) für Umbenennen, Verschieben, Kopieren, Papierkorb und neuen Ordner, für alle Fenster gemeinsam, bis zum Beenden. Kopien wandern dabei in den Papierkorb.
 - Kopieren und Verschieben über Laufwerke laufen als Aufträge im Hintergrund, nacheinander, eine Schlange für alle Fenster. Die Statusleiste zeigt Fortschritt, Pause und Abbrechen. Kopieren auf demselben APFS-Laufwerk klont und startet sofort.
 - Bei einem Namenskonflikt fragt ein Dialog: beide behalten (der neue heißt „Name 2“), ersetzen, überspringen oder abbrechen, bei zwei Ordnern auch zusammenführen. „Für alle weiteren“ gilt je Art: Dateien, Ordner, gemischt.
-- Beenden mit laufendem Auftrag fragt nach.
+- Beenden mit laufendem Auftrag fragt nach; vorgewählt ist „Weiter kopieren“. „Abbrechen und beenden“ legt vorher noch ab, was schon von anderen Programmen angekommen ist.
+- Ein Laufwerk, das ein Auftrag noch benutzt, wird nicht ausgeworfen; die Meldung sagt, wofür es benutzt wird („zum Kopieren“, „zum Verschieben“ und so weiter).
+- Dateien aus anderen Programmen (Mail, Fotos) landen im Zielordner, sobald sie ankommen; die Statusleiste zeigt das Empfangen. Was nicht abgelegt werden kann, bleibt im Zielordner im Ordner „Empfangene Dateien“.
 - Lässt sich eine Einstellungsdatei nicht schreiben, sagt die Statusleiste es einmal je Datei und Start. Die Änderung gilt dann nur bis zum Beenden.
 
 Das ist geplant:
@@ -48,17 +50,19 @@ Der ganze Entwurf steht in `docs/superpowers/specs/2026-12-16-finderchen-design.
 - Es löscht nichts endgültig außer dreierlei: eigene vorläufige Dateien, Originale, die beim Verschieben auf ein anderes Laufwerk schon vollständig kopiert sind, und was du in einem Dialog ausdrücklich endgültig löschen lässt.
 - Kopiert wird unter einem vorläufigen Namen im Zielordner und erst am Ende umbenannt. Bricht etwas ab, bleibt keine halbe Datei mit dem richtigen Namen. Reste eines Absturzes räumt finderchen beim nächsten Öffnen des Ordners weg.
 - Wird beim Verschieben auf ein anderes Laufwerk etwas übersprungen oder schlägt es fehl, bleibt das betroffene Original liegen, und die Meldung sagt das.
-- Löschen heißt Papierkorb. Ersetzen legt die alte Datei oder den alten Ordner in den Papierkorb.
+- Löschen heißt Papierkorb. Ersetzen legt die alte Datei oder den alten Ordner in den Papierkorb, auf Laufwerken mit Papierkorb. Auf anderen wartet das Alte unter einem sichtbaren, nummerierten Namen neben dem Neuen.
+- Was von anderen Programmen angekommen ist, wird nur entfernt, wenn du es selbst abbrichst oder überspringst. Was nicht abgelegt werden kann, bleibt im Zielordner im Ordner „Empfangene Dateien“.
 - ⌘Z nimmt nur zurück, was finderchen selbst getan hat, und nur, solange es sich nicht verändert hat. Ist etwas inzwischen verändert worden oder der Platz belegt, bricht finderchen ab und sagt warum, statt zu überschreiben. Der Verlauf gilt bis zum Beenden. Wiederholen gibt es nicht. ⌘Z in einem Textfeld bearbeitet nur den Text.
-- Ändern ist ausgeschaltet, solange ein Ordner noch öffnet, damit nichts im falschen Ordner landet.
+- Ändern ist ausgeschaltet, solange ein Ordner noch öffnet, damit nichts im falschen Ordner landet. Ausgenommen ist ⌘Z.
 
 ## Bekannte Grenzen
 
 - Auf ExFAT und FAT32 gibt es kein Umbenennen, das nie überschreibt. Zwischen der Prüfung, ob der Name frei ist, und dem Umbenennen bleibt ein sehr kleiner Zeitraum, in dem ein anderes Programm eine Datei mit diesem Namen anlegen könnte. Auf APFS und HFS+ gibt es ihn nicht.
 - ⌘Z erkennt eine verschobene Datei an ihrer Dateinummer, bei Dateien auch an einem feinen Erstelldatum. Hat ein Programm die Datei danach neu gespeichert, indem es sie durch eine neue ersetzt, lehnt finderchen das Rückgängig als „verändert“ ab, wenn Dateinummer und Erstelldatum nichts mehr sicher sagen. Das trifft ExFAT und HFS+ und Dokumente mit grobem Erstelldatum; auf APFS geht es in aller Regel.
-- Die gemerkte Sortierung hängt am Pfad. Wird ein Ordner durch einen anderen mit demselben Namen ersetzt, gilt für den neuen die Sortierung des alten.
+- Ersetzt finderchen einen Ordner, indem es einen anderen darauf verschiebt, verliert der alte Ordner seine gemerkte Sortierung, auch nach ⌘Z. Ein Favorit des alten Ordners zeigt dann auf den verschobenen und geht bei ⌘Z mit ihm weg. Der Ordner selbst kommt zurück. Sonst hängt die gemerkte Sortierung am Pfad: Ersetzt ein Kopieren oder ein anderes Programm einen Ordner, gilt für den neuen die Sortierung des alten.
+- ⌘Z für eine Umbenennung zwischen zwei Schreibweisen desselben Namens (Unicode-Formen) tut nichts und meldet trotzdem Erfolg; beide Namen sehen gleich aus, nichts geht verloren. ⌘Z für einen neuen Ordner kann eine Datei mitnehmen, die genau zwischen Prüfung und Papierkorb hineingelegt wurde; sie liegt dann mit dem Ordner im Papierkorb.
+- Beim Beenden mit einem Laufwerk, das länger als fünf Sekunden nicht antwortet, kann eine Datei, die gerade von einem anderen Programm angekommen ist, verloren gehen.
 - Auf Netzlaufwerken erscheinen Änderungen anderer Rechner erst, wenn das Fenster nach vorn kommt oder du ⌘R drückst.
-- Es gibt kein Wiederholen und keine Rückgängig-Schritte über das Beenden hinaus.
 
 ## Bauen
 
@@ -120,7 +124,7 @@ Bedingungen: Alle Ordner liegen warm im Dateisystem-Cache (eben angelegt und meh
 
 Gemessen heißt: Zeilen angeordnet, dargestellt und an den Render-Server übergeben. Was GPU und Bildschirm danach brauchen, ist nicht enthalten.
 
-Ziele: Ordner mit 700 Dateien unter 50 ms, mit 10.000 Dateien unter 100 ms (jeweils bis gezeichnet, Median), Tastendruck im Filter bei 10.000 Dateien unter 16 ms, Scrollen bei 10.000 Dateien mit einem mittleren Bild unter 16,7 ms, Scrollen bei 100.000 Dateien ohne Aussetzer (drei Läufe mit je 100 Seiten; der Median der längsten Bilder je Lauf unter 16,7 ms), Umbenennen bei 10.000 Dateien unter 100 ms (von Return im Feld, bis die Zeile mit dem neuen Namen gezeichnet ist; Zentrale, Watcher und Lesen im Hintergrund sind dabei, soweit die Liste darauf wartet), Start bis zum Fenster mit Liste unter 500 ms, im Leerlauf weniger als 0,1 s CPU-Zeit in 10 s. Öffnen und Filter bei 100.000 Dateien werden nur zur Information mitgemessen. Alle Ziele zählen für den Exitcode; „Bild“ meint die eigene Arbeit der App, ohne GPU und Bildschirm.
+Ziele: Ordner mit 700 Dateien unter 50 ms, mit 10.000 Dateien unter 100 ms (jeweils bis gezeichnet, Median), Tastendruck im Filter bei 10.000 Dateien unter 16 ms, Scrollen bei 10.000 Dateien mit einem mittleren Bild unter 16,7 ms, Scrollen bei 100.000 Dateien ohne Aussetzer (drei Läufe mit je 100 Seiten; der Median der längsten Bilder je Lauf unter 16,7 ms), Umbenennen bei 10.000 Dateien unter 100 ms (von der Übernahme des Textes im Feld, nicht vom Tastendruck, bis die Zeile mit dem neuen Namen gezeichnet ist; Zentrale, Watcher und Lesen im Hintergrund sind dabei, soweit die Liste darauf wartet), Start bis zum Fenster mit Liste unter 500 ms, im Leerlauf weniger als 0,1 s CPU-Zeit in 10 s. Öffnen und Filter bei 100.000 Dateien werden nur zur Information mitgemessen. Alle Ziele zählen für den Exitcode; „Bild“ meint die eigene Arbeit der App, ohne GPU und Bildschirm.
 
 Messwerte vom 17.12.2026 auf einem M1 Ultra, zwei Läufe, jeweils der schlechtere Median. Sie stammen aus Stufe 1; Stufe 2 ist noch nicht neu gemessen, und „Umbenennen“ ist neu:
 
