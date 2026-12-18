@@ -2,35 +2,30 @@ import AppKit
 import XCTest
 @testable import FinderchenUI
 
-/// No test may make a sound: after every test, a real beep asked for during it fails that test. The sound itself
-/// never plays under XCTest (`Sound`); this makes the place that asked for it visible. Installed with the first
-/// throwaway folder or services of the bundle, like `TestFolders`, and by `SoundTests`.
-final class SoundGuard: NSObject, XCTestObservation, @unchecked Sendable {
-    private static let shared: SoundGuard = {
-        let guardian = SoundGuard()
-        XCTestObservationCenter.shared.addTestObserver(guardian)
-        return guardian
-    }()
+/// No test may make a sound: a real beep or an effect asked for during a test fails that test at once, on the test
+/// that is running (`Sound.onReachUnderTests`), however early in the run the guard was installed: it does not depend
+/// on having seen the test start. The sound itself never plays under XCTest (`Sound`); this makes the place that
+/// asked for it visible. Installed with the first throwaway folder or services of the bundle, like `TestFolders`,
+/// by `ExpectedEffects` and by `SoundTests`; a reach before that stops the app (`Sound`).
+enum SoundGuard {
+    @MainActor private static var installed = false
 
-    static func install() { _ = shared }
-
-    /// What a test did wrong, in words: nothing when no real sound was asked for.
-    static func issues(beeps: Int, effects: Int) -> [String] {
-        var issues: [String] = []
-        if beeps > 0 { issues.append("the alert sound was asked for \(beeps) times") }
-        if effects > 0 { issues.append("a delete sound was asked for \(effects) times without the test expecting it") }
-        return issues
+    static func install() {
+        func set() {
+            MainActor.assumeIsolated {
+                guard !installed else { return }
+                installed = true
+                Sound.onReachUnderTests = { XCTFail(message(for: $0)) }
+            }
+        }
+        if Thread.isMainThread { set() } else { DispatchQueue.main.sync(execute: set) }
     }
 
-    /// Checked in a teardown block of the test itself: after it has finished, nothing can be recorded on it.
-    func testCaseWillStart(_ testCase: XCTestCase) {
-        let (beepsBefore, effectsBefore) = MainActor.assumeIsolated { (Sound.reachedUnderTests, Sound.reachedEffectsUnderTests) }
-        testCase.addTeardownBlock { @MainActor [weak testCase] in
-            let issues = Self.issues(
-                beeps: Sound.reachedUnderTests - beepsBefore, effects: Sound.reachedEffectsUnderTests - effectsBefore)
-            for issue in issues {
-                testCase?.record(XCTIssue(type: .assertionFailure, compactDescription: issue))
-            }
+    /// What a test did wrong, in words.
+    static func message(for reach: Sound.Reach) -> String {
+        switch reach {
+        case .beep: "the alert sound was asked for"
+        case let .effect(effect): "the sound \"\(effect.fileName)\" was asked for without the test expecting it"
         }
     }
 }
@@ -82,16 +77,23 @@ final class ExpectedBeeps {
 }
 
 /// Effects (the Finder's sounds for deleting) a test expects, collected at the app's one place for sounds instead of
-/// the real one; put back when the test ends. An effect a test did not expect reaches the real one and fails it.
+/// the real one; put back when the test ends. With `expecting`, the test fails at its end unless exactly these were
+/// played, in this order. An effect a test did not expect with `ExpectedEffects` reaches the real one and fails it.
 @MainActor
 final class ExpectedEffects {
     private(set) var played: [Sound.Effect] = []
 
-    init(_ testCase: XCTestCase) {
+    init(_ testCase: XCTestCase, expecting: [Sound.Effect]? = nil) {
         SoundGuard.install()
         let saved = Sound.playEffect
         // Held by the seam until the teardown puts the saved sound back.
         Sound.playEffect = { self.played.append($0) }
-        testCase.addTeardownBlock { @MainActor in Sound.playEffect = saved }
+        testCase.addTeardownBlock { @MainActor [weak testCase] in
+            Sound.playEffect = saved
+            if let expecting, self.played != expecting {
+                testCase?.record(
+                    XCTIssue(type: .assertionFailure, compactDescription: "effects played \(self.played), expected \(expecting)"))
+            }
+        }
     }
 }

@@ -300,8 +300,8 @@ final class WindowManagerTests: XCTestCase {
     /// drains one per event, so it lets go. This test keeps all of the app's own holders honest: with the pool drained, a
     /// closed window, its controller and its list are all gone, also after rows, a selection and a Trash job.
     func testClosedWindowIsReleasedOnceThePoolIsDrained() throws {
-        // The trash of this test ends with the Finder's sound, counted here.
-        _ = ExpectedEffects(self)
+        // The Finder's sound at the end of each trash job, expected here: 1 job(s).
+        _ = ExpectedEffects(self, expecting: [.movedToTrash])
         let scratch = try Scratch()
         let folder = try scratch.folder("a")
         try scratch.file("a/x.txt", size: 3)

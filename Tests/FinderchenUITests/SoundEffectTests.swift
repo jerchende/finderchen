@@ -21,6 +21,22 @@ final class SoundEffectTests: XCTestCase {
         var message: String? { window.list.statusBar.messageText }
     }
 
+    /// Trashes the first item, and finds no Trash for the others.
+    private final class OnlyFirstTrashed: Trasher, @unchecked Sendable {
+        let inner: FakeTrasher
+        private let lock = NSLock()
+        private var count = 0
+        init(inner: FakeTrasher) { self.inner = inner }
+        func trash(_ url: URL) throws -> URL {
+            lock.lock()
+            count += 1
+            let first = count == 1
+            lock.unlock()
+            if first { return try inner.trash(url) }
+            throw FileFailure(url: url, reason: .noTrash)
+        }
+    }
+
     /// A volume without Trash.
     private struct NoTrash: Trasher {
         func trash(_ url: URL) throws -> URL { throw FileFailure(url: url, reason: .noTrash) }
@@ -29,7 +45,8 @@ final class SoundEffectTests: XCTestCase {
     /// A window on folder "a" with `files`, and `closed` folders the user may not change (mode 0555), which only the
     /// (fake) Finder can trash. Opened again when the test ends.
     private func setup(
-        files: [String] = [], closed: [String] = [], noTrash: Bool = false, finder: FakeFinder? = nil
+        files: [String] = [], closed: [String] = [], noTrash: Bool = false, finder: FakeFinder? = nil,
+        trasher: ((Scratch) throws -> any Trasher)? = nil
     ) throws -> Setup {
         let effects = ExpectedEffects(self)
         let scratch = try Scratch()
@@ -41,9 +58,10 @@ final class SoundEffectTests: XCTestCase {
             addTeardownBlock { chmod(item.path, 0o755) }
         }
         var services = try testServices(scratch, finder: finder ?? FakeFinder())
-        if noTrash {
+        if noTrash || trasher != nil {
             let replaced = Services.make(
-                supportDirectory: scratch.url.appendingPathComponent("support"), trasher: NoTrash(), finder: nil, pasteboard: scratch.pasteboard())
+                supportDirectory: scratch.url.appendingPathComponent("support"), trasher: try trasher?(scratch) ?? NoTrash(), finder: nil,
+                pasteboard: scratch.pasteboard())
             services.operations = replaced.operations
         }
         let manager = WindowManager(services: services, showsWindows: false)
@@ -246,30 +264,72 @@ final class SoundEffectTests: XCTestCase {
     func testWhatAJobSoundsLikeFollowsItsOutcome() {
         let one = [URL(fileURLWithPath: "/demo/a")]
         var outcome = OperationOutcome()
-        XCTAssertEqual(Sound.effects(afterTrashJob: outcome), [])
+        XCTAssertNil(Sound.effect(afterTrashJob: outcome))
         outcome.vanished = one
         outcome.skipped = one
         outcome.finder = FinderHandOver(reply: .done, trashed: one)
-        XCTAssertEqual(Sound.effects(afterTrashJob: outcome), [], "gone, skipped or the Finder's: silence")
+        XCTAssertNil(Sound.effect(afterTrashJob: outcome), "gone, skipped or the Finder's: silence")
         outcome.trashed = one + one
-        XCTAssertEqual(Sound.effects(afterTrashJob: outcome), [.movedToTrash])
+        XCTAssertEqual(Sound.effect(afterTrashJob: outcome), .movedToTrash)
         outcome.deletedForGood = one + one
-        XCTAssertEqual(Sound.effects(afterTrashJob: outcome), [.movedToTrash, .deleted], "one of each kind")
+        XCTAssertEqual(Sound.effect(afterTrashJob: outcome), .deleted, "the one that cannot be taken back wins")
     }
 
-    func testTheGuardNamesAnEffectNoTestExpected() {
-        XCTAssertEqual(SoundGuard.issues(beeps: 0, effects: 0), [])
-        XCTAssertEqual(SoundGuard.issues(beeps: 2, effects: 0), ["the alert sound was asked for 2 times"])
+    func testAJobThatTrashedAndDeletedForGoodPlaysOneSoundTheDeleteOne() throws {
+        // The first goes to the Trash, the second finds no Trash: a volume of its own would do the same.
+        let s = try setup(files: ["a.txt", "b.txt"], trasher: { OnlyFirstTrashed(inner: FakeTrasher(folder: try $0.folder("trash"))) })
+        trash(["a.txt", "b.txt"], s)
+        waitUntil { s.dialogs.open.count == 1 }
+        s.dialogs.open[0].press(.delete)
+        finish(s)
+        XCTAssertFalse(s.exists("a.txt") || s.exists("b.txt"))
+        XCTAssertEqual(s.effects.played, [.deleted], "one sound for the job")
+    }
+
+    func testAJobThatEndsAfterItsWindowWasClosedStillPlays() throws {
+        let s = try setup(files: ["a.txt", "b.txt"])
+        trash(["a.txt", "b.txt"], s)
+        // The same turn of the main thread: the job's end can only come after the close.
+        s.window.window?.close()
+        XCTAssertTrue(s.window.isClosed)
+        waitUntil { s.services.isSettled && !s.exists("a.txt") && !s.exists("b.txt") }
+        drainMainQueue()
+        XCTAssertEqual(s.effects.played, [.movedToTrash])
+    }
+
+    func testCancelAndQuitWithSomethingTrashedPlaysItsSoundOnce() throws {
+        let s = try setup(files: ["a.txt", "b.txt"])
+        lock(s.url("b.txt"))
+        s.manager.isShowingJobs = { _ in true }
+        var answers: [Bool] = []
+        s.manager.quitter.reply = { answers.append($0) }
+        s.manager.quitter.settleTime = 0.2
+        trash(["a.txt", "b.txt"], s)
+        waitUntil { s.dialogs.open.count == 1 }
+        XCTAssertEqual(s.manager.quitter.shouldTerminate(), .terminateLater)
+        waitUntil { s.dialogs.open.contains { !$0.onWindow } }
+        try XCTUnwrap(s.dialogs.open.first { !$0.onWindow }).press(.quit)
+        waitUntil { !answers.isEmpty }
+        waitUntil { s.services.isSettled }
+        drainMainQueue()
+        XCTAssertEqual(answers, [true])
+        XCTAssertEqual(s.effects.played, [.movedToTrash])
+    }
+
+    func testTheGuardNamesTheKindOfAnEffectNoTestExpected() {
+        XCTAssertEqual(SoundGuard.message(for: .beep), "the alert sound was asked for")
         XCTAssertEqual(
-            SoundGuard.issues(beeps: 0, effects: 1), ["a delete sound was asked for 1 times without the test expecting it"])
+            SoundGuard.message(for: .effect(.movedToTrash)), "the sound \"move to trash.aif\" was asked for without the test expecting it")
+        XCTAssertEqual(
+            SoundGuard.message(for: .effect(.deleted)), "the sound \"empty trash.aif\" was asked for without the test expecting it")
     }
 
     func testAnEffectAskedForInAnExpectationNeverReachesTheRealSound() {
-        let before = Sound.reachedEffectsUnderTests
+        let before = Sound.reachedEffectsUnderTests.count
         let expected = ExpectedEffects(self)
         Sound.effect(.deleted)
         Sound.effect(.movedToTrash)
         XCTAssertEqual(expected.played, [.deleted, .movedToTrash])
-        XCTAssertEqual(Sound.reachedEffectsUnderTests, before, "counted here, not at the real one")
+        XCTAssertEqual(Sound.reachedEffectsUnderTests.count, before, "counted here, not at the real one")
     }
 }

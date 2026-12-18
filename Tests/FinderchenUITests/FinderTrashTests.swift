@@ -59,8 +59,8 @@ final class FinderTrashTests: XCTestCase {
     }
 
     func testAMixedJobKeepsTheUndoOfWhatFinderchenTrashedItself() throws {
-        // The trash of this test ends with the Finder's sound, counted here.
-        _ = ExpectedEffects(self)
+        // The Finder's sound at the end of each trash job, expected here: 1 job(s).
+        _ = ExpectedEffects(self, expecting: [.movedToTrash])
         let s = try setup(open: ["mein.txt"], closed: ["Root.app"], reply: .done, moves: true)
 
         trash(["mein.txt", "Root.app"], s)

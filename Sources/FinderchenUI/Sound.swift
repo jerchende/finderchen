@@ -5,7 +5,7 @@ import FinderchenKit
 /// The one place where finderchen makes a sound: every beep of the app goes through `beep()`, also the one AppKit
 /// gives for a key that nothing takes (the windows hand it here); the two sounds of the Finder for deleting go
 /// through `effect(_:)`. Under XCTest the real sound is never played; reaching it counts in `reachedUnderTests` and
-/// `reachedEffectsUnderTests`, which the test bundle checks after every test.
+/// `reachedEffectsUnderTests` and is told to `onReachUnderTests`, which fails the running test.
 @MainActor
 enum Sound {
     /// The system's sounds for what a job did to files, as the Finder plays them.
@@ -28,8 +28,23 @@ enum Sound {
     static var playEffect: (Effect) -> Void = { playRealEffect($0) }
     /// How often the real sound was asked for under XCTest, where it stays silent.
     private(set) static var reachedUnderTests = 0
-    /// The same for the effects.
-    private(set) static var reachedEffectsUnderTests = 0
+    /// The same for the effects, each one by kind.
+    private(set) static var reachedEffectsUnderTests: [Effect] = []
+
+    /// What reached the real sound under XCTest.
+    enum Reach {
+        case beep
+        case effect(Effect)
+    }
+
+    /// Told at once, on the running test, when the real sound is asked for under XCTest: set by the test bundle's
+    /// guard. Without one the app stops, so that no sound can go unnoticed because a guard came too late.
+    static var onReachUnderTests: ((Reach) -> Void)?
+
+    private static func reachedUnderXCTest(_ reach: Reach) {
+        guard let onReachUnderTests else { fatalError("the real sound was asked for under XCTest and no guard is installed: \(reach)") }
+        onReachUnderTests(reach)
+    }
 
     static let isUnderTests = NSClassFromString("XCTestCase") != nil
 
@@ -37,19 +52,20 @@ enum Sound {
 
     static func effect(_ effect: Effect) { playEffect(effect) }
 
-    /// What the end of a job the user started to trash items sounds like, once per kind however many items: our own
-    /// Trash call put something there, and/or something was deleted for good after the question. What only the
+    /// What the end of a job the user started to trash items sounds like, one sound per job: "empty trash" when
+    /// something was deleted for good after the question (it marks what cannot be taken back, also when other items
+    /// were trashed in the same job), else "move to trash" when our own Trash call took something. What only the
     /// Finder trashed (it plays its own), a job that did nothing, a cancel before the first item: silence.
-    static func effects(afterTrashJob outcome: OperationOutcome) -> [Effect] {
-        var effects: [Effect] = []
-        if !outcome.trashed.isEmpty { effects.append(.movedToTrash) }
-        if !outcome.deletedForGood.isEmpty { effects.append(.deleted) }
-        return effects
+    static func effect(afterTrashJob outcome: OperationOutcome) -> Effect? {
+        if !outcome.deletedForGood.isEmpty { return .deleted }
+        if !outcome.trashed.isEmpty { return .movedToTrash }
+        return nil
     }
 
     private static func playReal() {
         guard !isUnderTests else {
             reachedUnderTests += 1
+            reachedUnderXCTest(.beep)
             return
         }
         NSSound.beep()
@@ -60,7 +76,8 @@ enum Sound {
 
     private static func playRealEffect(_ effect: Effect) {
         guard !isUnderTests else {
-            reachedEffectsUnderTests += 1
+            reachedEffectsUnderTests.append(effect)
+            reachedUnderXCTest(.effect(effect))
             return
         }
         let id: SystemSoundID?
