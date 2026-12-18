@@ -130,18 +130,22 @@ final class UndoTests: XCTestCase {
         XCTAssertEqual(f.text("src/A.txt"), "a")
     }
 
-    /// Refused only when both identities were read and differ: one that cannot be read now refuses nothing.
-    func testAnIdentityThatCannotBeReadNowRefusesNothing() throws {
+    /// Rule 2 (R47): a step bound to a folder goes back only when the folder there now is shown to be that one. One
+    /// whose identity cannot be read now is not, so the step is refused and nothing is touched.
+    func testAFolderWhoseIdentityCannotBeReadNowIsRefused() throws {
         let f = try TransferFixture()
         try f.write("a", "src/A.txt")
         try f.temp.folder("dst")
         let entry = try f.entry(.move, ["src/A.txt"], to: "dst")
         f.folderIdentity = { _ in nil }
+        let before = treeSnapshot(f.root)
 
         let (remaining, outcome) = f.undo(entry)
 
-        XCTAssertNil(remaining)
-        XCTAssertNil(outcome.failure)
+        XCTAssertEqual(remaining, entry, "the step stays")
+        XCTAssertEqual(outcome.failure?.reason, .originChanged)
+        XCTAssertEqual(outcome.failure?.url.path, f.url("src").path)
+        XCTAssertEqual(treeSnapshot(f.root), before, "nothing touched")
     }
 
     /// A folder that undo creates again is the folder of the steps that go into it.
@@ -157,6 +161,28 @@ final class UndoTests: XCTestCase {
         XCTAssertEqual(rmdir(f.url("dir").path), 0)
         // As recorded: the folder was removed after its item moved; undo runs backwards.
         let entry = UndoEntry(action: .move(1), steps: [step, .recreateFolder(f.url("dir"), path: f.url("dir").path)])
+
+        let (remaining, outcome) = f.undo(entry)
+
+        XCTAssertNil(remaining)
+        XCTAssertNil(outcome.failure)
+        XCTAssertTrue(f.exists("dir/A.txt"))
+    }
+
+    /// The same when the identity of the folder undo made cannot be read: it is still the folder this undo made, so
+    /// its steps go back into it by path.
+    func testMoveGoesBackIntoAFolderUndoCreatesAgainAlsoWhenItsIdentityCannotBeRead() throws {
+        let f = try TransferFixture()
+        try f.write("a", "dir/A.txt")
+        let original = f.url("dir/A.txt")
+        let now = f.url("A.txt")
+        let step = UndoStep.moveBack(
+            now: now, original: original, originalPath: original.path, stamp: try FileStamp.read(original),
+            folder: FolderIdentity(folderOf: original.path))
+        try FileMover.move(path: original.path, to: now.path)
+        XCTAssertEqual(rmdir(f.url("dir").path), 0)
+        let entry = UndoEntry(action: .move(1), steps: [step, .recreateFolder(f.url("dir"), path: f.url("dir").path)])
+        f.folderIdentity = { _ in nil }
 
         let (remaining, outcome) = f.undo(entry)
 

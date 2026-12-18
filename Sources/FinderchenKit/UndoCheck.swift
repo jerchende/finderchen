@@ -155,10 +155,10 @@ struct UndoCheck {
         planned[key] = (identity, isFolder)
     }
 
-    /// Ruling R42: nothing goes back into another folder at the old path. Refused only when both identities were
-    /// read and differ (R44): a step without one, or a folder whose identity cannot be read now, goes by path.
+    /// Ruling R47: a step bound to a folder goes back only when the folder there now is shown to be that folder.
+    /// Another identity, or one that cannot be read, refuses it. A step bound to none goes by path (R44).
     static func requireOrigin(_ folder: FolderIdentity?, now: FolderIdentity?, naming url: URL) throws {
-        guard let folder, let now, now != folder else { return }
+        guard let folder, now != folder else { return }
         throw FileFailure(url: url, reason: .originChanged)
     }
 

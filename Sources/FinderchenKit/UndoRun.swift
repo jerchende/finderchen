@@ -257,9 +257,11 @@ final class UndoRun {
     }
 
     /// A folder created again is the folder of the steps that go back into it, not the one that was removed:
-    /// the steps not undone yet are bound to it, also in an entry that stays after a failure.
+    /// the steps of this entry not undone yet are bound to it, also when the entry stays after a failure. Where its
+    /// identity cannot be read they are bound to none and go by path: this undo made the folder. Only this entry's
+    /// steps: an older entry from the removed folder is refused (R47).
     private func rebind(below path: String, before group: Int) {
-        guard let folder = environment.folderIdentity(path) else { return }
+        let folder = environment.folderIdentity(path)
         let key = Transfer.pathKey(path)
         for index in 0..<group {
             guard case .moveBack(let now, let original, let originalPath, let stamp, _) = steps[index],
