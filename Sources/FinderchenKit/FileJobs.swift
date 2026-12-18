@@ -10,10 +10,12 @@ enum FileJobs {
         _ item: URL, to name: String
     ) -> (result: Result<URL, FileFailure>, step: UndoStep?, moved: Bool) {
         let folder = item.deletingLastPathComponent()
-        let target = folder.appendingPathComponent(name, isDirectory: item.hasDirectoryPath)
-        guard FileChecks.info(item.path) != nil else {
+        guard let info = FileChecks.info(item.path) else {
             return (.failure(FileFailure(url: item, errno: errno)), nil, false)
         }
+        // By what the item is, not by how it came: a link never gets a slash, which would name what it points to.
+        let isFolder = FileChecks.isFolder(info)
+        let target = folder.appendingPathComponent(name, isDirectory: isFolder)
         guard let stored = FileChecks.storedName(item.path) else {
             return (.failure(FileFailure(url: item, errno: errno)), nil, false)
         }
@@ -26,7 +28,7 @@ enum FileJobs {
         } catch {
             return (.failure(FileFailure(url: item, reason: .other(0))), nil, false)
         }
-        let original = folder.appendingPathComponent(stored, isDirectory: item.hasDirectoryPath)
+        let original = folder.appendingPathComponent(stored, isDirectory: isFolder)
         guard let stamp = try? FileStamp.read(target) else { return (.success(target), nil, true) }
         let step = UndoStep.moveBack(
             now: target, original: original, originalPath: oldPath, stamp: stamp, folder: FolderIdentity(folderOf: oldPath))

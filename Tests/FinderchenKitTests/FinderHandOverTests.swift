@@ -29,7 +29,9 @@ final class FakeFinder: FinderTrasher, @unchecked Sendable {
             var info = stat()
             guard stat(folder, &info) == 0 else { continue }
             chmod(folder, 0o755)
-            rename(url.path, trash.appendingPathComponent(url.lastPathComponent).path)
+            // The path as the URL spells it, a trailing slash included, as a program that takes it literally: with a
+            // slash, `rename` moves what a link points to. So a check that a link's target stayed can fail here.
+            rename(url.path(percentEncoded: false), trash.appendingPathComponent(url.lastPathComponent).path)
             chmod(folder, info.st_mode & 0o7777)
         }
         return reply
@@ -261,9 +263,12 @@ final class FinderHandOverTests: XCTestCase {
         XCTAssertEqual(decider.failures.map(\.reason), [.noPermission, .noPermission], "the question the user knows")
         XCTAssertEqual(Set(decider.failures.map(\.url.lastPathComponent)), ["Link zum Ordner", "Link zur Datei"])
         XCTAssertEqual(outcome.skipped.count, 2)
+        // Real checks: the fake Finder moves what a slashed path names, and any link it got.
         XCTAssertEqual(f.files.text("elsewhere/Ziel/inner"), "inner", "the link's target is untouched")
         XCTAssertEqual(f.files.text("elsewhere/datei.txt"), "file")
-        XCTAssertNotNil(FileChecks.info(f.url("closed/Link zum Ordner")))
+        XCTAssertEqual(FileChecks.info(f.url("closed/Link zum Ordner")).map { $0.st_mode & S_IFMT }, S_IFLNK)
+        XCTAssertEqual(FileChecks.info(f.url("closed/Link zur Datei")).map { $0.st_mode & S_IFMT }, S_IFLNK)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: finderTrash.url.path), ["Root.app"])
     }
 
     /// The root of a volume or a mount point is never handed to the Finder: its delete would be an eject or worse.
@@ -284,8 +289,8 @@ final class FinderHandOverTests: XCTestCase {
     }
 
     func testAnItemThatTurnedIntoALinkBeforeTheRequestIsNotHandedOver() async throws {
-        let finder = FakeFinder(into: nil)
         let files = try TempFolder()
+        let finder = FakeFinder(into: try files.folder("finder"))
         let target = try files.folder("Ziel")
         let f = try CenterFixture(
             trasher: RefusingTrasher(inner: FakeTrasher(folder: try files.folder("ours"))) { url in
@@ -302,7 +307,9 @@ final class FinderHandOverTests: XCTestCase {
 
         XCTAssertEqual(finder.requests.items.map { $0.map(\.lastPathComponent) }, [["root-b"]])
         XCTAssertEqual(outcome.finder?.changed, [f.url("root-a")])
+        // Real checks: the fake Finder moves what it gets, so a handed link would be gone from its place.
         XCTAssertNotNil(FileChecks.info(target), "the link's target is untouched")
+        XCTAssertEqual(FileChecks.info(f.url("root-a")).map { $0.st_mode & S_IFMT }, S_IFLNK, "the link stays")
     }
 
     // MARK: - Nothing else goes to the Finder
