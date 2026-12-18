@@ -132,7 +132,7 @@ extension BrowserWindowController {
                 let keep = session?.leaving == true && !self.changingFolder && (left == nil || left == self.folderChanges)
                 self.keptMessage = keep ? text : nil
             } else {
-                elsewhere?(text)
+                elsewhere?(text, false)
             }
         }
     }
@@ -489,9 +489,13 @@ extension BrowserWindowController {
                 return
             }
             var end = JobEnd(kind, requested: requested, outcome: outcome)
-            if let note { end.status = [end.status, note].compactMap { $0 }.joined(separator: " ") }
+            if let note {
+                end.status = [end.status, note].compactMap { $0 }.joined(separator: " ")
+                // A note names what did not arrive or where it lies.
+                end.stays = true
+            }
             guard let self else {
-                if let status = end.status { elsewhere?(status) }
+                if let status = end.status { elsewhere?(status, end.stays) }
                 if let sheet = end.sheet { queue.show(sheet, window: { nil }) { _ in } }
                 ended(outcome, dialogs.givenUp)
                 return
@@ -509,7 +513,11 @@ extension BrowserWindowController {
     /// The message on this window's status bar (another window's once this one is closed), the sheet on this one.
     func showEnd(_ end: JobEnd) {
         if let status = end.status {
-            if isClosed { showElsewhere?(status) } else { list.statusBar.showMessage(status) }
+            if isClosed {
+                showElsewhere?(status, end.stays)
+            } else {
+                list.statusBar.showMessage(status, staysUntilSeen: end.stays)
+            }
         }
         if let sheet = end.sheet { services.dialogs.show(sheet, window: dialogWindow) { _ in } }
     }

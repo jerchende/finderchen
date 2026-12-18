@@ -329,9 +329,10 @@ extension BrowserWindowController {
         }
     }
 
-    /// A message of its own, on this window or, once it is closed, on another one.
+    /// A message of its own, on this window or, once it is closed, on another one. It names what did not arrive or
+    /// where something lies, so it waits to be seen.
     func showEnd(status: String) {
-        if isClosed { showElsewhere?(status) } else { list.statusBar.showMessage(status) }
+        if isClosed { showElsewhere?(status, true) } else { list.statusBar.showMessage(status, staysUntilSeen: true) }
     }
 }
 

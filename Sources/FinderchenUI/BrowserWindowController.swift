@@ -31,7 +31,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     var onClose: ((BrowserWindowController) -> Void)?
     var onBecomeKey: ((BrowserWindowController) -> Void)?
     /// Shows a text on a window that is still there; for what happens after this window is gone.
-    var showElsewhere: ((String) -> Void)?
+    /// Shows a text on another window once this one is closed; the flag says it waits to be seen.
+    var showElsewhere: ((String, Bool) -> Void)?
     /// The field in which a row is renamed, if one is open.
     var renameSession: RenameSession?
     /// Every rename that is not finished, also those whose field is gone.
@@ -146,7 +147,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         split.addSplitViewItem(sidebarItem)
         split.addSplitViewItem(main)
 
-        let window = NSWindow(
+        let window = BrowserWindow(
             contentRect: NSRect(origin: .zero, size: Self.defaultSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: true)
@@ -159,6 +160,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         window.tabbingMode = .disallowed
         super.init(window: window)
         window.delegate = self
+        window.onUserAction = { [weak self] in self?.list.statusBar.userActed() }
         sidebarWidth = Self.standardSidebarWidth
         splitObserver = NotificationCenter.default.addObserver(
             forName: NSSplitView.didResizeSubviewsNotification, object: split.splitView, queue: .main
@@ -230,6 +232,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// again when the window comes to the front.
     func windowDidBecomeKey(_ notification: Notification) {
         onBecomeKey?(self)
+        list.statusBar.windowBecameKey()
         // Something else may have been copied while the app was in the background.
         services.clipboard.refresh()
         let folder = model.folder

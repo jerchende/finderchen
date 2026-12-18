@@ -7,6 +7,8 @@ import Foundation
 struct JobEnd {
     var status: String?
     var sheet: DialogContent?
+    /// The end names something not done, so the message waits to be seen.
+    var stays = false
 
     init(_ kind: JobKind, requested: [URL], outcome: OperationOutcome) {
         var parts: [String] = []
@@ -18,6 +20,8 @@ struct JobEnd {
         if !outcome.skipped.isEmpty, kind != .transfer(.receive) { parts.append(Strings.skipped(outcome.skipped)) }
         if !outcome.keptOriginals.isEmpty { parts.append(Strings.keptOriginals(outcome.keptOriginals)) }
         status = parts.isEmpty ? nil : parts.joined(separator: " ")
+        stays = status != nil
+            && (outcome.isCancelled || !outcome.vanished.isEmpty || !outcome.skipped.isEmpty || !outcome.keptOriginals.isEmpty)
         if let failure = outcome.failure, !outcome.isCancelled {
             sheet = Self.sheet(for: failure, kind: kind, outcome: outcome)
         }

@@ -84,9 +84,24 @@ final class StatusBar: NSView {
 
     func clickClear() { chip.clear() }
 
-    /// Shows `text` instead of the counts until the timer ends or `clearMessage` is called.
-    func showMessage(_ text: String) {
+    /// Whether the window of this bar is key; tests decide it themselves.
+    lazy var isKey: () -> Bool = { [weak self] in self?.window?.isKeyWindow == true }
+    /// The message names something left behind: it waits for the user's next action in this window.
+    private var staysUntilSeen = false
+    /// The usual time has run out while (or since) the window was key.
+    private var seenLongEnough = false
+    /// The user acted in this window before the usual time had run out.
+    private var actedEarly = false
+
+    /// Shows `text` instead of the counts until the timer ends or `clearMessage` is called. With `staysUntilSeen`
+    /// (the end of a job named something not done) it stays until the user's next action in this window, and at
+    /// least `messageDuration` after the window was key, so that it is not missed while the user looks elsewhere.
+    func showMessage(_ text: String, staysUntilSeen: Bool = false) {
         messageTimer?.invalidate()
+        messageTimer = nil
+        self.staysUntilSeen = staysUntilSeen
+        seenLongEnough = false
+        actedEarly = false
         messageText = text
         messageLabel.stringValue = text
         messageLabel.toolTip = text
@@ -97,17 +112,40 @@ final class StatusBar: NSView {
         } else {
             NSAccessibility.post(element: messageLabel, notification: .announcementRequested, userInfo: Self.announcement(text))
         }
+        if !staysUntilSeen || isKey() { startTimer() }
+    }
+
+    /// The window became key: a message that waits to be seen starts its time now.
+    func windowBecameKey() {
+        guard staysUntilSeen, messageText != nil, messageTimer == nil, !seenLongEnough else { return }
+        startTimer()
+    }
+
+    /// A key press or click in this window: a message that stays has been seen and goes, once its time is over.
+    func userActed() {
+        guard staysUntilSeen, messageText != nil else { return }
+        if seenLongEnough { clearMessage() } else { actedEarly = true }
+    }
+
+    private func startTimer() {
         let timer = Timer(timeInterval: messageDuration, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.clearMessage() }
+            MainActor.assumeIsolated { self?.timeRanOut() }
         }
         // In the common modes: also while the app waits to quit, when the run loop runs in the modal panel mode.
         RunLoop.main.add(timer, forMode: .common)
         messageTimer = timer
     }
 
+    private func timeRanOut() {
+        messageTimer = nil
+        guard staysUntilSeen, !actedEarly else { return clearMessage() }
+        seenLongEnough = true
+    }
+
     func clearMessage() {
         messageTimer?.invalidate()
         messageTimer = nil
+        staysUntilSeen = false
         guard messageText != nil else { return }
         messageText = nil
         applyMessageVisibility()

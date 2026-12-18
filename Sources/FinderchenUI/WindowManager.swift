@@ -104,6 +104,8 @@ final class WindowManager {
 
     /// Texts that no window could show, for tests; the app shows them in an alert.
     private(set) var lostMessages: [String] = []
+    /// Shows a text that no window could show; `nil` is the alert of the app. Tests record with it.
+    var presentAlert: ((String) -> Void)?
 
     /// The window in front, else the one used last, else any open one.
     private var frontController: BrowserWindowController? {
@@ -114,7 +116,7 @@ final class WindowManager {
     // MARK: - Settings that cannot be saved
 
     /// What the stores reported and no window has shown yet.
-    private var notices: [String] = []
+    private var notices: [(text: String, stays: Bool)] = []
     /// A notice is on a status bar now; the next one follows when it ends.
     private weak var noticeBar: StatusBar?
     private var isShowingNotice: Bool { noticeBar != nil }
@@ -127,7 +129,7 @@ final class WindowManager {
     private func watch(_ store: JSONStore<some Codable>, text: @escaping @Sendable (Int32?) -> String) {
         store.onWriteFailure = { [weak self] code in
             MainActor.assumeIsolated {
-                self?.notices.append(text(code))
+                self?.notices.append((text(code), false))
                 self?.showNextNotice()
             }
         }
@@ -142,16 +144,21 @@ final class WindowManager {
             self?.noticeBar = nil
             self?.showNextNotice()
         }
-        bar.showMessage(notices.removeFirst())
+        let notice = notices.removeFirst()
+        bar.showMessage(notice.text, staysUntilSeen: notice.stays)
     }
 
     /// A text for a window that is gone: the status bar of the window in front, else of the one used last.
-    private func showOnAnyWindow(_ text: String) {
+    private func showOnAnyWindow(_ text: String, stays: Bool) {
         if let target = frontController {
-            target.list.statusBar.showMessage(text)
+            target.list.statusBar.showMessage(text, staysUntilSeen: stays)
             return
         }
         lostMessages.append(text)
+        // No alert while the app quits: its question or its end would wait behind a modal loop. The next window
+        // shows the text, if there is one.
+        guard quitter.phase == .idle else { return notices.append((text, stays)) }
+        if let presentAlert { return presentAlert(text) }
         guard showsWindows else { return }
         let alert = NSAlert()
         alert.messageText = text
@@ -247,7 +254,7 @@ final class WindowManager {
             self?.controllers.forEach { $0.applyViewSettings() }
         }
         controller.onClose = { [weak self] closed in self?.closed(closed) }
-        controller.showElsewhere = { [weak self] text in self?.showOnAnyWindow(text) }
+        controller.showElsewhere = { [weak self] text, stays in self?.showOnAnyWindow(text, stays: stays) }
         controller.list.statusBar.jobView.perform = { [weak self] command, key in self?.perform(command, on: key) }
         controller.onBecomeKey = { [weak self] front in
             self?.recent.removeAll { $0 === front }
