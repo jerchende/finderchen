@@ -167,4 +167,48 @@ final class StayingMessageTests: XCTestCase {
         waitUntil { !s.manager.lostMessages.isEmpty }
         XCTAssertEqual(alerts, s.manager.lostMessages)
     }
+    // MARK: - Handed on, and notices that stay
+
+    func testAWindowThatClosesHandsItsStayingMessageOn() throws {
+        let s = try setup(key: false)
+        let other = s.manager.newWindow(at: s.url("quelle"))
+        other.list.statusBar.isKey = { false }
+        s.bar.showMessage("„b.jpg“ liegt in „Empfangene Dateien“.", staysUntilSeen: true)
+        s.window.window?.close()
+        XCTAssertEqual(other.list.statusBar.messageText, "„b.jpg“ liegt in „Empfangene Dateien“.")
+        XCTAssertTrue(other.list.statusBar.holdsStayingMessage, "it stays there too")
+    }
+
+    func testAStayingMessageOfTheLastWindowWaitsForTheNextOne() throws {
+        let s = try setup(key: false)
+        var alerts: [String] = []
+        s.manager.presentAlert = { alerts.append($0) }
+        s.bar.showMessage("„b.jpg“ ist nicht angekommen.", staysUntilSeen: true)
+        s.window.window?.close()
+        XCTAssertEqual(alerts, [], "no alert for a window the user closed")
+        let next = s.manager.newWindow(at: s.url("quelle"))
+        XCTAssertEqual(next.list.statusBar.messageText, "„b.jpg“ ist nicht angekommen.")
+    }
+
+    func testAPlainMessageAndAClosingAtQuitAreNotHandedOn() throws {
+        let s = try setup(key: false)
+        let other = s.manager.newWindow(at: s.url("quelle"))
+        s.bar.showMessage("kurz")
+        s.window.window?.close()
+        XCTAssertNil(other.list.statusBar.messageText)
+        other.list.statusBar.showMessage("bleibt", staysUntilSeen: true)
+        s.manager.prepareForQuit()
+        other.window?.close()
+        XCTAssertEqual(s.manager.pendingNotices, 0, "quitting: nothing waits for a next window")
+    }
+
+    func testAStayingNoticeTakesLaterNoticesWithItInsteadOfHoldingThemBack() throws {
+        let s = try setup(key: false)
+        s.manager.addNotice("Erstens.", stays: true)
+        XCTAssertEqual(s.bar.messageText, "Erstens.")
+        s.manager.addNotice("Zweitens.", stays: false)
+        XCTAssertEqual(s.bar.messageText, "Erstens. Zweitens.", "shown together")
+        XCTAssertEqual(s.manager.pendingNotices, 0)
+        XCTAssertTrue(s.bar.holdsStayingMessage)
+    }
 }

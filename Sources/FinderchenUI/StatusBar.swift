@@ -88,6 +88,8 @@ final class StatusBar: NSView {
     lazy var isKey: () -> Bool = { [weak self] in self?.window?.isKeyWindow == true }
     /// The message names something left behind: it waits for the user's next action in this window.
     private var staysUntilSeen = false
+    /// A message is shown that waits for the user's next action in this window.
+    var holdsStayingMessage: Bool { staysUntilSeen && messageText != nil }
     /// The usual time has run out while (or since) the window was key.
     private var seenLongEnough = false
     /// The user acted in this window before the usual time had run out.

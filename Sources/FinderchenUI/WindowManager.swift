@@ -128,24 +128,52 @@ final class WindowManager {
     /// other, and a window that opens later shows what came while there was none.
     private func watch(_ store: JSONStore<some Codable>, text: @escaping @Sendable (Int32?) -> String) {
         store.onWriteFailure = { [weak self] code in
-            MainActor.assumeIsolated {
-                self?.notices.append((text(code), false))
-                self?.showNextNotice()
-            }
+            MainActor.assumeIsolated { self?.addNotice(text(code), stays: false) }
         }
     }
 
+    /// Queues a text for the status bar of the front window, or of the next window that opens.
+    func addNotice(_ text: String, stays: Bool) {
+        notices.append((text, stays))
+        showNextNotice()
+    }
+
+    /// The text of the notice on `noticeBar`.
+    private var shownNotice: String?
+
     private func showNextNotice() {
-        guard !isShowingNotice, !notices.isEmpty, let target = frontController else { return }
+        guard !notices.isEmpty else { return }
+        if let bar = noticeBar, bar.holdsStayingMessage, let shown = shownNotice, bar.messageText == shown {
+            // A notice that waits for the user would hold the others back until the user acts in that window: they
+            // join it instead, and the whole stays.
+            let text = ([shown] + notices.map(\.text)).joined(separator: " ")
+            notices.removeAll()
+            shownNotice = text
+            bar.showMessage(text, staysUntilSeen: true)
+            return
+        }
+        guard !isShowingNotice, let target = frontController else { return }
         let bar = target.list.statusBar
         noticeBar = bar
         bar.onMessageEnd = { [weak self, weak bar] in
             bar?.onMessageEnd = nil
             self?.noticeBar = nil
+            self?.shownNotice = nil
             self?.showNextNotice()
         }
         let notice = notices.removeFirst()
+        shownNotice = notice.text
         bar.showMessage(notice.text, staysUntilSeen: notice.stays)
+    }
+
+    /// The staying message of a window that closes: on the window in front, with a staying message there joined,
+    /// else it waits for the next window (no alert: the user closed the window). Not while quitting.
+    private func handOn(_ text: String) {
+        guard !isQuitting else { return }
+        guard let target = frontController else { return addNotice(text, stays: true) }
+        let bar = target.list.statusBar
+        let joined = bar.holdsStayingMessage ? [bar.messageText, text].compactMap { $0 }.joined(separator: " ") : text
+        bar.showMessage(joined, staysUntilSeen: true)
     }
 
     /// A text for a window that is gone: the status bar of the window in front, else of the one used last.
@@ -256,6 +284,7 @@ final class WindowManager {
         }
         controller.onClose = { [weak self] closed in self?.closed(closed) }
         controller.showElsewhere = { [weak self] text, stays in self?.showOnAnyWindow(text, stays: stays) }
+        controller.handOnMessage = { [weak self] text in self?.handOn(text) }
         controller.list.statusBar.jobView.perform = { [weak self] command, key in self?.perform(command, on: key) }
         controller.onBecomeKey = { [weak self] front in
             self?.recent.removeAll { $0 === front }
