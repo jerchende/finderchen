@@ -181,7 +181,9 @@ public final class OperationCenter {
                 .trash, action: .trash(items.count), folder: folder, places: items, phase: .preparing)
             record.notStarted = (JobReport(), { continuation.resume(returning: Self.cancelled) })
             let control = record.control
-            let run = TrashRun(items, environment: jobEnvironment(record), control: control, decider: jobDecider(record, decider))
+            let jobDecider = jobDecider(record, decider)
+            let run = TrashRun(
+                items, environment: jobEnvironment(record), control: control, decider: jobDecider, asking: jobDecider.asking)
             let lane = lane(forTrash: items)
             let id = record.id
             let hooks = hooks

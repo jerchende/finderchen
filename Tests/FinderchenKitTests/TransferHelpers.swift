@@ -98,6 +98,7 @@ final class TransferFixture {
     /// No test sleeps: a refused own step is tried again at once, unless a test counts or holds the tries.
     var retryWait: @Sendable (TimeInterval, OperationControl) throws -> Void = { _, control in try control.checkpoint() }
     var trasher: (any Trasher)?
+    var finder: (any FinderTrasher)?
     let control = OperationControl()
     private(set) var progress: [TransferProgress] = []
     var onProgress: (TransferProgress) -> Void = { _ in }
@@ -126,7 +127,7 @@ final class TransferFixture {
     var environment: OperationEnvironment {
         OperationEnvironment(
             trasher: trasher ?? FakeTrasher(folder: trash), partials: partials, isSameVolume: isSameVolume,
-            folderIdentity: folderIdentity, retryWait: retryWait)
+            folderIdentity: folderIdentity, retryWait: retryWait, finder: finder)
     }
 
     func transfer(_ kind: TransferRequest.Kind, _ sources: [String], to folder: String, decider: ScriptedDecider) -> Transfer {

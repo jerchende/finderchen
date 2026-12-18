@@ -52,8 +52,9 @@ enum FileJobs {
 /// Moves items into the Trash. `prepare` binds every item to the identity it has when the user asks; `run` looks
 /// at each again directly before it goes, because the wait for the lane or a question may take minutes. An item
 /// that is gone by then is no question: what the user wanted away is away. Items on a volume without Trash are
-/// asked about together at the end and deleted for good only while they are still what was shown. Blocks, so it
-/// runs off the main thread. `@unchecked Sendable`: `prepare` and `run` run one after the other, handed over
+/// asked about together at the end and deleted for good only while they are still what was shown. Items the Trash
+/// refuses for missing rights go to the Finder (when there is one) in one request at the end, without a question of
+/// our own: the system's prompts for the release are the question. Blocks, so it runs off the main thread. `@unchecked Sendable`: `prepare` and `run` run one after the other, handed over
 /// through the main thread.
 final class TrashRun: @unchecked Sendable {
     private struct Item {
@@ -68,14 +69,24 @@ final class TrashRun: @unchecked Sendable {
     private let environment: OperationEnvironment
     private let control: OperationControl
     private let decider: TransferDecider
+    /// Told before (`true`) and after (`false`) the request to the Finder, which waits for the user like a question.
+    private let asking: @Sendable (Bool) -> Void
     private var outcome = OperationOutcome()
     private var found: [Item] = []
+    /// Refused by the Trash for missing rights, waiting for the Finder.
+    private var refused: [Item] = []
 
-    init(_ items: [URL], environment: OperationEnvironment, control: OperationControl, decider: TransferDecider) {
+    private enum Placement { case trashed, noTrash, refused }
+
+    init(
+        _ items: [URL], environment: OperationEnvironment, control: OperationControl, decider: TransferDecider,
+        asking: @escaping @Sendable (Bool) -> Void = { _ in }
+    ) {
         self.items = items
         self.environment = environment
         self.control = control
         self.decider = decider
+        self.asking = asking
     }
 
     /// The first look: identities, doubles and nested items. Throws `Cancelled`; then `lookOutcome` says why.
@@ -93,13 +104,22 @@ final class TrashRun: @unchecked Sendable {
         do {
             var withoutTrash: [Item] = []
             for item in found {
-                if try !moveToTrash(item) { withoutTrash.append(item) }
+                switch try moveToTrash(item) {
+                case .trashed: break
+                case .noTrash: withoutTrash.append(item)
+                case .refused: refused.append(item)
+                }
             }
             if !withoutTrash.isEmpty { try deleteForGood(withoutTrash) }
+            if !refused.isEmpty { handToFinder() }
         } catch let failure as FileFailure {
             outcome.failure = failure
         } catch {
             outcome.isCancelled = true
+        }
+        // Ended before the request: what was refused stays where it is, and the message names it.
+        if !refused.isEmpty, outcome.finder == nil {
+            outcome.finder = FinderHandOver(stayed: refused.map(\.path.url))
         }
         return outcome
     }
@@ -126,15 +146,16 @@ final class TrashRun: @unchecked Sendable {
         }.map(\.element)
     }
 
-    /// `false` when the volume has no Trash.
-    private func moveToTrash(_ item: Item) throws -> Bool {
-        let result = try answering(item.path.url) { () -> Bool in
+    private func moveToTrash(_ item: Item) throws -> Placement {
+        let result = try answering(item.path.url) { () -> Placement in
             try requireSame(item)
             let place: URL
             do {
                 place = try environment.trasher.trash(item.path.url)
             } catch let failure as FileFailure where failure.reason == .noTrash {
-                return false
+                return .noTrash
+            } catch let failure as FileFailure where failure.reason == .noPermission && environment.finder != nil {
+                return .refused
             }
             outcome.trashed.append(item.path.url)
             if let stamp = try? FileStamp.read(place) {
@@ -143,9 +164,46 @@ final class TrashRun: @unchecked Sendable {
                         now: place, original: item.path.url, originalPath: item.storedPath, stamp: stamp,
                         folder: environment.identity(ofFolderOf: item.storedPath)))
             }
-            return true
+            return .trashed
         }
-        return result ?? true
+        return result ?? .trashed
+    }
+
+    /// One request for every refused item that is still the item the user chose, then a look at each: what left
+    /// its place counts as trashed, whatever the Finder answered. Nothing is asked while the app quits.
+    private func handToFinder() {
+        var report = FinderHandOver()
+        var handed: [Item] = []
+        for item in refused {
+            do {
+                try requireSame(item)
+                handed.append(item)
+            } catch let failure as FileFailure where failure.reason == .gone && failure.url == item.path.url {
+                outcome.vanished.append(item.path.url)
+            } catch {
+                report.changed.append(item.path.url)
+            }
+        }
+        refused = []
+        defer { outcome.finder = report }
+        guard !handed.isEmpty else { return }
+        let urls = handed.map(\.path.url)
+        guard let finder = environment.finder, environment.mayAskFinder(), control.waitWhilePaused() else {
+            report.stayed = urls
+            if control.isCancelled { outcome.isCancelled = true }
+            return
+        }
+        asking(true)
+        report.reply = finder.trash(urls)
+        asking(false)
+        for item in handed {
+            let info = FileChecks.info(item.path.path)
+            if info == nil && errno == ENOENT || info.map({ Identity($0) != item.identity }) == true {
+                report.trashed.append(item.path.url)
+            } else {
+                report.stayed.append(item.path.url)
+            }
+        }
     }
 
     /// One question for all; then each goes only while it is still the item shown, by identity and contents.

@@ -68,6 +68,27 @@ public protocol TransferDecider: Sendable {
     func confirmPermanentDeletion(of urls: [URL]) -> Bool
 }
 
+/// The items of a trash job that the Trash refused for missing rights and that were handed to the Finder, and what
+/// became of each: read from the item afterwards, not taken from the reply.
+public struct FinderHandOver: Equatable, Sendable {
+    /// The Finder's answer; `nil` when it was not asked (the job was cancelled, or the app quits).
+    public var reply: FinderReply?
+    /// Gone from their place after the request: in the Trash, without a step for ⌘Z (putting them back would need
+    /// the same rights).
+    public var trashed: [URL] = []
+    /// Still in their place.
+    public var stayed: [URL] = []
+    /// Not handed over: no longer the item the user chose, or locked since.
+    public var changed: [URL] = []
+
+    public init(reply: FinderReply? = nil, trashed: [URL] = [], stayed: [URL] = [], changed: [URL] = []) {
+        self.reply = reply
+        self.trashed = trashed
+        self.stayed = stayed
+        self.changed = changed
+    }
+}
+
 /// The parts of the system an operation works with; tests swap the Trash and the volume questions.
 public struct OperationEnvironment: Sendable {
     public var trasher: any Trasher
@@ -80,14 +101,22 @@ public struct OperationEnvironment: Sendable {
     public var folderIdentity: @Sendable (String) -> FolderIdentity?
     /// The wait before one of our own steps is tried again (R46); tests count and hold the tries here.
     public var retryWait: @Sendable (TimeInterval, OperationControl) throws -> Void
+    /// Asked to put into the Trash what a trash job could not for missing rights. `nil`: such a refusal is a question
+    /// like any other failure.
+    public var finder: (any FinderTrasher)?
+    /// Whether the Finder may be asked now: not once the app has decided to quit. Called off the main thread.
+    public var mayAskFinder: @Sendable () -> Bool
 
     public init(
         trasher: any Trasher, partials: PartialNames,
         isSameVolume: @escaping @Sendable (URL, URL) -> Bool = { sameDevice($0, $1) },
         canClone: @escaping @Sendable (URL, URL) -> Bool = { clonable($0, $1) },
         folderIdentity: @escaping @Sendable (String) -> FolderIdentity? = { FolderIdentity.read(folder: $0) },
-        retryWait: @escaping @Sendable (TimeInterval, OperationControl) throws -> Void = { try $1.waitToRetry(after: $0) }
+        retryWait: @escaping @Sendable (TimeInterval, OperationControl) throws -> Void = { try $1.waitToRetry(after: $0) },
+        finder: (any FinderTrasher)? = nil, mayAskFinder: @escaping @Sendable () -> Bool = { true }
     ) {
+        self.finder = finder
+        self.mayAskFinder = mayAskFinder
         self.trasher = trasher
         self.partials = partials
         self.isSameVolume = isSameVolume
@@ -177,6 +206,9 @@ public struct OperationOutcome: Sendable {
     public var trashed: [URL] = []
     /// Trash only: what was deleted for good on a volume without Trash, also before a cancel or a failure.
     public var deletedForGood: [URL] = []
+    /// Trash only: the items the Trash refused for missing rights, which went to the Finder; `nil` when there were
+    /// none.
+    public var finder: FinderHandOver?
     /// Originals of a move across volumes that stayed, completely or in part, because something in them
     /// changed, was skipped or could not be removed. The copy is complete in either case.
     public var keptOriginals: [URL] = []
