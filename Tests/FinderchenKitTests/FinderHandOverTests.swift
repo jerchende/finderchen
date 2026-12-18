@@ -63,6 +63,16 @@ final class FinderHandOverTests: XCTestCase {
         addTeardownBlock { chmod(f.url(folder).path, 0o755) }
     }
 
+    /// What a request names for `url`: its parent's real path, then its name.
+    private func real(_ url: URL) -> URL {
+        let parent = url.deletingLastPathComponent().path
+        let resolved = parent.withCString { realpath($0, nil) }.map { pointer in
+            defer { free(pointer) }
+            return String(cString: pointer)
+        }
+        return SystemFinder.requestURL(forChecked: (resolved ?? "?") + "/" + url.lastPathComponent)
+    }
+
     // MARK: - Refused items go to the Finder
 
     func testRefusedItemsOfAMixedJobGoToTheFinderInOneRequestAndTheOthersKeepTheirUndo() async throws {
@@ -77,7 +87,8 @@ final class FinderHandOverTests: XCTestCase {
 
         let outcome = await f.center.trash([f.url("a"), f.url("closed/b"), f.url("closed/c")], decider: decider)
 
-        XCTAssertEqual(finder.requests.items, [[f.url("closed/b"), f.url("closed/c")]], "one request for all refused items")
+        XCTAssertEqual(
+            finder.requests.items, [[real(f.url("closed/b")), real(f.url("closed/c"))]], "one request for all refused items")
         XCTAssertEqual(decider.failures, [], "no question of our own: the system's prompts are the question")
         XCTAssertEqual(outcome.trashed.map(\.lastPathComponent), ["a"])
         XCTAssertEqual(outcome.finder?.trashed.map(\.lastPathComponent), ["b", "c"])
@@ -193,7 +204,7 @@ final class FinderHandOverTests: XCTestCase {
 
         let outcome = await f.center.trash([f.url("root-swapped"), f.url("root-kept")], decider: decider)
 
-        XCTAssertEqual(finder.requests.items, [[f.url("root-kept")]], "only the item the user chose")
+        XCTAssertEqual(finder.requests.items, [[real(f.url("root-kept"))]], "only the item the user chose")
         XCTAssertEqual(outcome.finder?.changed, [f.url("root-swapped")])
         XCTAssertEqual(f.files.text("root-swapped"), "other")
         XCTAssertEqual(decider.failures, [])
@@ -258,7 +269,7 @@ final class FinderHandOverTests: XCTestCase {
 
         XCTAssertEqual(finder.requests.items.count, 1)
         let request = try XCTUnwrap(finder.requests.items.first)
-        XCTAssertEqual(request.map(\.path), [f.url("closed/Root.app").path], "only the real folder")
+        XCTAssertEqual(request.map(\.path), [real(f.url("closed/Root.app")).path], "only the real folder")
         XCTAssertEqual(request.map { $0.absoluteString.hasSuffix("/") }, [false], "no trailing slash")
         XCTAssertEqual(decider.failures.map(\.reason), [.noPermission, .noPermission], "the question the user knows")
         XCTAssertEqual(Set(decider.failures.map(\.url.lastPathComponent)), ["Link zum Ordner", "Link zur Datei"])
@@ -310,6 +321,33 @@ final class FinderHandOverTests: XCTestCase {
         // Real checks: the fake Finder moves what it gets, so a handed link would be gone from its place.
         XCTAssertNotNil(FileChecks.info(target), "the link's target is untouched")
         XCTAssertEqual(FileChecks.info(f.url("root-a")).map { $0.st_mode & S_IFMT }, S_IFLNK, "the link stays")
+    }
+
+    /// A folder reached through a link: the request names the item under its parent's real path, and a link
+    /// re-pointed while the Finder's prompt is open redirects neither the request nor the look afterwards.
+    func testALinkInThePathRepointedDuringThePromptRedirectsNeitherTheRequestNorTheReport() async throws {
+        let finderTrash = try TempFolder()
+        let finder = FakeFinder(into: finderTrash.url)
+        let f = try refusingCenter(finder)
+        try f.files.write("mine", "real/root-x")
+        try f.files.write("other", "other/root-x")
+        let via = f.url("via").path
+        let other = f.url("other").path
+        XCTAssertEqual(symlink(f.url("real").path, via), 0)
+        finder.onRequest = { _ in
+            // Someone re-points the link while the prompt is open.
+            unlink(via)
+            symlink(other, via)
+        }
+
+        let outcome = await f.center.trash([f.url("via/root-x")], decider: ScriptedDecider())
+
+        XCTAssertEqual(finder.requests.items, [[real(f.url("real/root-x"))]], "by the real path, not through the link")
+        XCTAssertFalse(finder.requests.items.flatMap { $0 }.contains { $0.path.contains("/via/") })
+        XCTAssertNil(FileChecks.info(f.url("real/root-x")), "the item the user chose went")
+        XCTAssertEqual(f.files.text("other/root-x"), "other", "the item behind the re-pointed link stays")
+        XCTAssertEqual(outcome.finder?.trashed, [f.url("via/root-x")])
+        XCTAssertEqual(outcome.finder?.stayed, [])
     }
 
     // MARK: - Nothing else goes to the Finder

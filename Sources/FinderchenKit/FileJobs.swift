@@ -63,6 +63,8 @@ final class TrashRun: @unchecked Sendable {
         let path: ItemPath
         /// The path with the name as stored, for undo.
         let storedPath: String
+        /// The name as stored.
+        let name: String
         let identity: Identity
         let parents: [Identity]
     }
@@ -137,7 +139,7 @@ final class TrashRun: @unchecked Sendable {
                 }
                 let folder = url.deletingLastPathComponent().path
                 return Item(
-                    path: path, storedPath: folder + "/" + name, identity: Identity(info),
+                    path: path, storedPath: folder + "/" + name, name: name, identity: Identity(info),
                     parents: FileChecks.chain(ofFolder: folder))
             }
             if let item { found.append(item) }
@@ -178,13 +180,16 @@ final class TrashRun: @unchecked Sendable {
     /// its place counts as trashed, whatever the Finder answered. Nothing is asked while the app quits.
     private func handToFinder() {
         var report = FinderHandOver()
-        var handed: [Item] = []
+        var handed: [(item: Item, path: String)] = []
         for item in refused {
             do {
-                // The same look decides identity and kind, right before the request.
-                let info = try requireSame(item)
-                guard Self.isHandable(info, path: item.path.path) else { throw FileFailure(url: item.path.url, reason: .changed) }
-                handed.append(item)
+                // Under its parent's real path: a link in the path re-pointed while the prompt is open can then
+                // redirect neither the request nor the look afterwards. Identity and kind by the same look, right
+                // before the request.
+                guard let path = Self.physicalPath(of: item) else { throw FileFailure(url: item.path.url, errno: errno) }
+                let info = try requireSame(item, at: path)
+                guard Self.isHandable(info, path: path) else { throw FileFailure(url: item.path.url, reason: .changed) }
+                handed.append((item, path))
             } catch let failure as FileFailure where failure.reason == .gone && failure.url == item.path.url {
                 outcome.vanished.append(item.path.url)
             } catch {
@@ -194,7 +199,7 @@ final class TrashRun: @unchecked Sendable {
         refused = []
         defer { outcome.finder = report }
         guard !handed.isEmpty else { return }
-        let urls = handed.map(\.path.url)
+        let urls = handed.map(\.item.path.url)
         guard let finder = environment.finder, environment.mayAskFinder(), control.waitWhilePaused() else {
             report.stayed = urls
             if control.isCancelled { outcome.isCancelled = true }
@@ -202,11 +207,11 @@ final class TrashRun: @unchecked Sendable {
         }
         asking(true)
         // Built from the checked path, never from the job's URL: a trailing slash there would name a link's target.
-        report.reply = finder.trash(handed.map { SystemFinder.requestURL(forChecked: $0.path.path) })
+        report.reply = finder.trash(handed.map { SystemFinder.requestURL(forChecked: $0.path) })
         asking(false)
         // Only the checked item gone from its place counts as trashed; something else there now is said as such.
-        for item in handed {
-            if let info = FileChecks.info(item.path.path) {
+        for (item, path) in handed {
+            if let info = FileChecks.info(path) {
                 if Identity(info) == item.identity {
                     report.stayed.append(item.path.url)
                 } else {
@@ -257,11 +262,21 @@ final class TrashRun: @unchecked Sendable {
     /// The item is still the one of the first look, and not locked: its lock is never taken away here. Returns what
     /// `lstat` said.
     @discardableResult
-    private func requireSame(_ item: Item) throws -> stat {
-        guard let info = FileChecks.info(item.path.path) else { throw FileFailure(url: item.path.url, errno: errno) }
+    private func requireSame(_ item: Item, at path: String? = nil) throws -> stat {
+        guard let info = FileChecks.info(path ?? item.path.path) else { throw FileFailure(url: item.path.url, errno: errno) }
         guard Identity(info) == item.identity else { throw FileFailure(url: item.path.url, reason: .changed) }
         if FileChecks.isLocked(info) { throw FileFailure(url: item.path.url, reason: .locked) }
         return info
+    }
+
+    /// The item's stored name under the real path of its folder (`realpath`: no link, `.` or `..` left); nil, with
+    /// `errno` set, when the folder cannot be resolved.
+    private static func physicalPath(of item: Item) -> String? {
+        let folder = (item.storedPath as NSString).deletingLastPathComponent
+        guard let resolved = realpath(folder, nil) else { return nil }
+        defer { free(resolved) }
+        let real = String(cString: resolved)
+        return (real == "/" ? "" : real) + "/" + item.name
     }
 
     /// Whether the Finder may be asked for an item, by its `lstat`: never a symbolic link (the Finder might act on
