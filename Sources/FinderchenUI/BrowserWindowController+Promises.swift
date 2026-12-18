@@ -103,8 +103,6 @@ private final class Reception: @unchecked Sendable {
     var announced: (names: [String], unnamed: Int)?
     /// Late calls that came before the end message was made: a name, or nil for an error.
     var early: [String?] = []
-    /// Names a late call has named on its own: the removal of our folder does not name them again.
-    var namedLate: Set<String> = []
 
     init(folder: ReceivingFolder, work: DispatchQueue) {
         self.folder = folder
@@ -121,8 +119,9 @@ extension BrowserWindowController {
     /// transfer, so that names that are taken are asked about, and ⌘Z puts them into the Trash. The `mkdir` of our
     /// folder is the one file access on the main thread (ruling R30); when it fails, the drop is refused and the
     /// sheet names the reason. After that the main thread waits for nothing; the reception ends when every promised
-    /// file has been called in, or when its entry in `OpenReceptions` is finished, and our folder goes in the end
-    /// whatever happens. Nothing is lost without a word. Returns whether the drop was taken.
+    /// file has been called in, or when its entry in `OpenReceptions` is finished. What arrived is placed, kept in a
+    /// visible folder of the target, or, given up by the user, put into the Trash: never deleted for good (R37).
+    /// Returns whether the drop was taken.
     func receive(_ promises: [PromisedFile], into target: URL) -> Bool {
         // Refused at once, like any other change: while the app quits, and onto a volume that is being ejected as far
         // as that is known without file access.
@@ -179,9 +178,29 @@ extension BrowserWindowController {
         if left == 0 { complete(reception) }
     }
 
-    /// A call after the end: said so, unless a message named that file already (a name, or nil for an error, which
-    /// stands for one of the files counted or named as not arrived).
+    /// A call after the end. A file that lies in our folder before it is finished is kept with the rest and named
+    /// then; one that lies in it after (our folder stayed hidden) is named with its place. Otherwise it did not
+    /// arrive, which is said unless a message named that file already.
     private func late(_ name: String?, in reception: Reception) {
+        guard let name else { return lateNotArrived(nil, in: reception) }
+        let folder = reception.folder
+        reception.work.async {
+            let place = folder.lateArrival(name)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    switch place {
+                    case .waiting: break
+                    case .hidden: self.showEnd(status: Strings.receivedHidden([name], in: folder.target.lastPathComponent))
+                    case .absent: self.lateNotArrived(name, in: reception)
+                    }
+                }
+            }
+        }
+    }
+
+    /// A late call for a file that is not there (a name, or nil for an error, which stands for one of the files
+    /// counted or named as not arrived): said, unless a message named it already.
+    private func lateNotArrived(_ name: String?, in reception: Reception) {
         guard var announced = reception.announced else {
             reception.early.append(name)
             return
@@ -193,7 +212,6 @@ extension BrowserWindowController {
         } else if name == nil, !announced.names.isEmpty {
             announced.names.removeFirst()
         } else {
-            if let name { reception.namedLate.insert(name) }
             showEnd(status: Strings.notDelivered([name ?? ""]))
             return
         }
@@ -217,15 +235,18 @@ extension BrowserWindowController {
         }
     }
 
-    /// What lies in our folder goes into the target; everything else is named: what was reported but is not in our
-    /// folder, what did not come of what was declared (by name when the names tell, else by number), and what lies
-    /// in our folder without having been reported.
+    /// What lies in our folder goes into the target; what did not arrive is named: what was reported but is not in
+    /// our folder, and what did not come of what was declared (by name when the names tell, else by number). What lies
+    /// in our folder without having been reported has arrived: it is kept with whatever else stays.
     private func received(_ used: [URL], present: [String], of reception: Reception) {
         let folder = reception.folder
         let usedNames = Set(used.map(\.lastPathComponent))
+        // What lies in our folder has arrived, whatever was reported for it: it is kept, never called lost.
+        let arrived = Set(present)
         var lost: [String] = []
         var unnamed = 0
-        for url in reception.delivered where !usedNames.contains(url.lastPathComponent) && !lost.contains(url.lastPathComponent) {
+        for url in reception.delivered where !usedNames.contains(url.lastPathComponent) && !lost.contains(url.lastPathComponent)
+            && !arrived.contains(url.lastPathComponent) {
             lost.append(url.lastPathComponent)
         }
         for promise in reception.promises {
@@ -234,59 +255,61 @@ extension BrowserWindowController {
             var remaining = promise.names
             for name in came { if let index = remaining.firstIndex(of: name) { remaining.remove(at: index) } }
             if !promise.names.isEmpty, remaining.count == missing {
-                lost += remaining.filter { !lost.contains($0) }
+                lost += remaining.filter { !lost.contains($0) && !arrived.contains($0) }
             } else {
                 unnamed += missing
             }
         }
         let reportedNames = Set(reception.promises.flatMap(\.reported))
+        // Declared, never reported as delivered, and yet in our folder: the other app failed while writing it.
+        let damaged = Set(reception.promises.flatMap(\.names)).subtracting(reportedNames).intersection(arrived)
         let strays = present.filter { !reportedNames.contains($0) && !lost.contains($0) }
         // What lies there unreported most likely is what came without a name.
         unnamed = max(unnamed - strays.count, 0)
-        let shown = (lost + strays.map(FileNames.shown)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        let shown = lost.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         let note = shown.isEmpty && unnamed == 0 ? nil : Strings.notDelivered(shown, unnamed: unnamed)
         reception.announced = (shown, unnamed)
-        for name in reception.early { late(name, in: reception) }
+        for name in reception.early { lateNotArrived(name, in: reception) }
         reception.early = []
-        let named = reportedNames.union(lost).union(strays).union(usedNames)
         let receptions = services.receptions
+        let trasher = services.operations.trasher
         // However the hand-off ended (placed, refused, an eject mark, a failure, a question answered while
-        // quitting): what has arrived and was not given up by the user stays, in a visible folder of the target.
-        // `end` is the message of the end (with `note`); what is said here is added to it.
+        // quitting): what has arrived and was not placed stays, in a visible folder of the target; what the user gave
+        // up goes to the Trash. `end` is the message of the end (with `note`); what is said here is added to it.
         let finish = { [self] (given: OperationDialogs.GivenUp, outcome: OperationOutcome?, end: String?) in
             let placed = Set(outcome?.placedSources.map(\.path) ?? [])
-            let letGo = given.all ? Set(used.map(\.path)) : given.paths(of: outcome?.skippedByConflict ?? [])
-            // What was placed has left our folder; only the rest is to be kept, or named when our folder is gone.
-            let candidates = used.filter { !placed.contains($0.path) }
+            let letGo = given.paths(of: outcome?.skippedByConflict ?? [])
+            let waiting = used.filter { !placed.contains($0.path) }.map(\.lastPathComponent)
             reception.work.async {
-                let kept = folder.keep(candidates.map(\.lastPathComponent), letGo: { name in
-                    letGo.contains(folder.url.appendingPathComponent(name).path)
-                }, as: Strings.receivedFolder)
-                // Does nothing once kept, or once our folder could not be given a name (it stays then).
-                let left = folder.remove()
+                let ending = folder.finish(giveUp: { name in
+                    given.all || letGo.contains(folder.url.appendingPathComponent(name).path)
+                }, as: Strings.receivedFolder, trasher: trasher)
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         if let entry = reception.entry { receptions.ended(entry) }
                         reception.entry = nil
                         var parts: [String] = []
-                        var gone = left
-                        switch kept {
-                        case let .kept(place, names, removed):
-                            parts.append(Strings.keptReceived(names, in: place.lastPathComponent))
-                            gone += removed
-                        case let .failed(names, removed):
-                            if !names.isEmpty { parts.append(Strings.notDelivered(names.map(FileNames.shown))) }
-                            gone += removed
-                        case .nothingLeft:
-                            break
-                        }
                         // Let go by the user's "Überspringen": said, never as if it stayed where it was.
-                        let skipped = candidates.filter { !given.all && letGo.contains($0.path) }
-                        if !skipped.isEmpty { parts.append(Strings.skippedReceived(skipped.map(\.lastPathComponent))) }
-                        // Written after the end without a word: named before it went.
-                        let unseen = gone.filter { !named.contains($0) && !reception.namedLate.contains($0) }
-                            .map(FileNames.shown)
-                        if !unseen.isEmpty { parts.append(Strings.notDelivered(unseen.sorted())) }
+                        let skipped = given.all ? [] : waiting.filter { letGo.contains(folder.url.appendingPathComponent($0).path) }
+                        if !skipped.isEmpty { parts.append(Strings.skippedReceived(skipped)) }
+                        switch ending {
+                        case let .empty(trashed):
+                            if !trashed.isEmpty { parts.append(Strings.receivedInTrash(trashed)) }
+                        case let .kept(place, names, trashed, notTrashed):
+                            if !trashed.isEmpty { parts.append(Strings.receivedInTrash(trashed)) }
+                            let rest = names.filter { !notTrashed.contains($0) && !damaged.contains($0) }
+                            if !rest.isEmpty { parts.append(Strings.keptReceived(rest, in: place.lastPathComponent)) }
+                            let broken = names.filter { !notTrashed.contains($0) && damaged.contains($0) }
+                            if !broken.isEmpty { parts.append(Strings.keptDamaged(broken, in: place.lastPathComponent)) }
+                            if !notTrashed.isEmpty {
+                                parts.append(Strings.notTrashedReceived(notTrashed, in: place.lastPathComponent))
+                            }
+                        case let .hidden(names, trashed, _):
+                            if !trashed.isEmpty { parts.append(Strings.receivedInTrash(trashed)) }
+                            parts.append(Strings.receivedHidden(names, in: folder.target.lastPathComponent))
+                        case .moved:
+                            if !waiting.isEmpty { parts.append(Strings.receivedMoved(waiting)) }
+                        }
                         // The message of the end stays; this is added to it.
                         if !parts.isEmpty { self.showEnd(status: ([end].compactMap { $0 } + parts).joined(separator: " ")) }
                     }

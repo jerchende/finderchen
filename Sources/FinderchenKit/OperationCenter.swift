@@ -91,6 +91,9 @@ public final class OperationCenter {
     let queue = DispatchQueue(label: "net.erchen.finderchen.queue", qos: .userInitiated)
     /// Folders whose leftovers were cleaned since the start.
     var cleanedFolders: Set<String> = []
+    /// The visible name a receiving folder of an ended run gets when it is found; set by the app (its text is the
+    /// app's). Without it such folders are left alone, never deleted.
+    public var receivedFolderName: String?
     /// Volumes that are being ejected; every job checks them before its first change.
     let ejectMarks = EjectMarks()
 

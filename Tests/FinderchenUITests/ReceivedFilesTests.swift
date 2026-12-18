@@ -4,9 +4,9 @@ import XCTest
 @testable import FinderchenKit
 @testable import FinderchenUI
 
-/// A file that has arrived is never deleted unless the user said so: however the hand-off ends, it is placed, lies in
-/// "Empfangene Dateien" in the target, or was given up by the user (✕, "Abbrechen", "Überspringen" for a taken
-/// name). Each test looks at the disk at the end.
+/// A file that has arrived is never deleted for good by finderchen: however the hand-off ends, it is placed, lies in
+/// "Empfangene Dateien" in the target, or, given up by the user (✕, "Abbrechen", "Überspringen" for a taken name),
+/// lies in the Trash. Each test looks at the disk at the end.
 @MainActor
 final class ReceivedFilesTests: XCTestCase {
     @MainActor private struct Setup {
@@ -26,6 +26,7 @@ final class ReceivedFilesTests: XCTestCase {
         var message: String? { window.list.statusBar.messageText }
         /// The question before quitting: the one free panel.
         var question: RecordingPresenter.Shown? { dialogs.open.first { !$0.onWindow } }
+        var trashed: [String] { names("trash") }
         /// Our folder in "ziel", while it is there.
         var ours: URL? { names("ziel").first(where: PartialNames.matches).map { url("ziel/\($0)") } }
     }
@@ -41,10 +42,20 @@ final class ReceivedFilesTests: XCTestCase {
         super.tearDown()
     }
 
-    private func setup() throws -> Setup {
+    /// A volume without Trash.
+    private struct NoTrash: Trasher {
+        func trash(_ url: URL) throws -> URL { throw FileFailure(url: url, reason: .noTrash) }
+    }
+
+    private func setup(noTrash: Bool = false) throws -> Setup {
         let scratch = try Scratch()
         try scratch.file("ziel/x.txt", size: 1)
-        let services = try testServices(scratch)
+        var services = try testServices(scratch)
+        if noTrash {
+            services.operations = Services.make(
+                supportDirectory: scratch.url.appendingPathComponent("support"), trasher: NoTrash(),
+                pasteboard: scratch.pasteboard()).operations
+        }
         let manager = WindowManager(services: services, showsWindows: false)
         manager.isShowingJobs = { _ in true }
         let target = scratch.url.appendingPathComponent("ziel")
@@ -113,7 +124,7 @@ final class ReceivedFilesTests: XCTestCase {
     }
 
     /// The target folder goes away before the hand-off: the files cannot be placed nor given a name in the target;
-    /// they are named, and our folder stays where it went.
+    /// our folder stays where it went, and the message says so, never that they did not arrive.
     func testATargetMovedAwayKeepsOurFolderAndNamesTheFiles() throws {
         let s = try setup()
         let gate = Gate()
@@ -129,11 +140,12 @@ final class ReceivedFilesTests: XCTestCase {
         waitUntil { s.services.receptions.count == 0 && s.services.isSettled }
         let ours = try XCTUnwrap(s.names("weg").first(where: PartialNames.matches))
         XCTAssertEqual(s.names("weg/\(ours)"), ["shot.png"])
-        waitUntil { s.message?.contains("„shot.png“ ist nicht angekommen.") == true }
+        waitUntil { s.message?.contains("„shot.png“ ist angekommen, aber der versteckte Ordner") == true }
+        XCTAssertFalse(s.message?.contains("nicht angekommen") == true, "\(String(describing: s.message))")
     }
 
-    /// The target loses its write permission before the hand-off: nothing can go there, so the file is named and
-    /// our folder stays.
+    /// The target loses its write permission before the hand-off: nothing can go there, so our folder stays, and
+    /// the message says where the file lies.
     func testATargetWithoutWritePermissionKeepsOurFolderAndNamesTheFile() throws {
         let s = try setup()
         let gate = Gate()
@@ -149,7 +161,8 @@ final class ReceivedFilesTests: XCTestCase {
         let ours = try XCTUnwrap(s.ours)
         XCTAssertEqual(s.names("ziel/\(ours.lastPathComponent)"), ["shot.png"])
         XCTAssertFalse(s.names("ziel").contains("Empfangene Dateien"))
-        waitUntil { s.message?.contains("„shot.png“ ist nicht angekommen.") == true }
+        waitUntil { s.message?.contains("„shot.png“ liegt noch in einem versteckten Ordner in „ziel“.") == true }
+        XCTAssertFalse(s.message?.contains("nicht angekommen") == true, "\(String(describing: s.message))")
     }
 
     /// A failure question answered by the app while it quits gives up nothing: the file is kept.
@@ -168,7 +181,7 @@ final class ReceivedFilesTests: XCTestCase {
 
     // MARK: - Given up by the user
 
-    func testTheUsersCrossLetsTheFilesGo() throws {
+    func testTheUsersCrossPutsTheFilesIntoTheTrash() throws {
         let s = try setup()
         let hold = DispatchSemaphore(value: 0)
         defer { hold.signal() }
@@ -180,9 +193,53 @@ final class ReceivedFilesTests: XCTestCase {
         hold.signal()
         done(s)
         XCTAssertEqual(s.names("ziel"), ["x.txt"])
+        XCTAssertEqual(s.trashed, ["shot.png"], "never deleted for good")
+        waitUntil { s.message?.contains("„shot.png“ liegt im Papierkorb.") == true }
     }
 
-    func testTheUsersSkipForATakenNameLetsThatFileGo() throws {
+    /// ✕ while the files still come and ✕ during the hand-off: in neither case is anything deleted for good.
+    func testTheCrossDeletesNothingInEitherPhase() throws {
+        let s = try setup()
+        let gate = Gate()
+        defer { gate.open() }
+        XCTAssertTrue(s.window.receive([FakePromise([.file("a.png")]), FakePromise([.file("b.png")], gate: gate)], into: s.url("ziel")))
+        waitUntil { s.services.receptions.entries.first?.expected == 1 }
+        // "Empfange …": what has arrived is placed.
+        try XCTUnwrap(s.services.receptions.entries.first).finish()
+        done(s)
+        XCTAssertEqual(s.names("ziel"), ["a.png", "x.txt"])
+
+        let hold = DispatchSemaphore(value: 0)
+        defer { hold.signal() }
+        s.center.hooks.beforeRun = { _ in hold.wait() }
+        XCTAssertTrue(s.window.receive([FakePromise([.file("c.png")])], into: s.url("ziel")))
+        waitUntil { !s.center.jobs.isEmpty }
+        s.manager.perform(.cancel, on: .job(try XCTUnwrap(s.center.jobs.first?.id)))
+        hold.signal()
+        done(s)
+        XCTAssertEqual(s.names("ziel"), ["a.png", "x.txt"])
+        XCTAssertEqual(s.trashed, ["c.png"])
+    }
+
+    /// Without a Trash, what the user gave up stays visible in the target, and the message says so.
+    func testWithoutATrashWhatTheUserGaveUpStaysVisible() throws {
+        let s = try setup(noTrash: true)
+        let hold = DispatchSemaphore(value: 0)
+        defer { hold.signal() }
+        s.center.hooks.beforeRun = { _ in hold.wait() }
+        XCTAssertTrue(s.window.receive([FakePromise([.file("shot.png")])], into: s.url("ziel")))
+        waitUntil { !s.center.jobs.isEmpty }
+        s.manager.perform(.cancel, on: .job(try XCTUnwrap(s.center.jobs.first?.id)))
+        hold.signal()
+        done(s)
+        XCTAssertEqual(s.names("ziel"), ["Empfangene Dateien", "x.txt"])
+        XCTAssertEqual(s.names("ziel/Empfangene Dateien"), ["shot.png"])
+        waitUntil {
+            s.message?.contains("„shot.png“ ließ sich nicht in den Papierkorb legen und liegt in „Empfangene Dateien“.") == true
+        }
+    }
+
+    func testTheUsersSkipForATakenNamePutsThatFileIntoTheTrash() throws {
         let s = try setup()
         XCTAssertTrue(s.window.receive([FakePromise([.file("x.txt"), .file("shot.png")])], into: s.url("ziel")))
         waitUntil { s.dialogs.open.count == 1 }
@@ -190,6 +247,7 @@ final class ReceivedFilesTests: XCTestCase {
         done(s)
         XCTAssertEqual(s.names("ziel"), ["shot.png", "x.txt"])
         XCTAssertEqual(try String(contentsOf: s.url("ziel/x.txt"), encoding: .utf8).count, 1, "the old one stays")
+        XCTAssertEqual(s.trashed, ["x.txt"], "the skipped one is in the Trash")
     }
 
     /// Answers the open question about `name` (a taken name or a failure) the way the user would.
@@ -214,6 +272,7 @@ final class ReceivedFilesTests: XCTestCase {
         done(s)
         XCTAssertEqual(s.names("ziel"), ["Empfangene Dateien", "a.txt", "b.txt", "x.txt"])
         XCTAssertEqual(s.names("ziel/Empfangene Dateien"), ["x.txt"])
+        XCTAssertEqual(s.trashed, ["a.txt", "b.txt"])
         XCTAssertEqual(try String(contentsOf: s.url("ziel/a.txt"), encoding: .utf8), "alt")
         XCTAssertEqual(try String(contentsOf: s.url("ziel/b.txt"), encoding: .utf8), "alt")
         waitUntil { s.message?.contains("„x.txt“ liegt in „Empfangene Dateien“.") == true }
@@ -240,8 +299,8 @@ final class ReceivedFilesTests: XCTestCase {
         XCTAssertEqual(s.names("ziel/d"), ["alt.txt"])
     }
 
-    /// What lands in our folder unreported during the hand-off goes when the rest is kept, and is named.
-    func testAnUnreportedFileRemovedWhileKeepingIsNamed() throws {
+    /// What lands in our folder unreported during the hand-off has arrived too: it is kept with the rest.
+    func testAnUnreportedFileIsKeptWithTheRest() throws {
         let s = try setup()
         let target = s.url("ziel")
         // Before the hand-off looks: the eject mark ends it before it runs.
@@ -257,8 +316,9 @@ final class ReceivedFilesTests: XCTestCase {
         gate.open()
         done(s)
         s.center.unmarkEjecting(target)
-        XCTAssertEqual(s.names("ziel/Empfangene Dateien"), ["shot.png"])
-        waitUntil { s.message?.contains("„geist.txt“ ist nicht angekommen.") == true }
+        XCTAssertEqual(s.names("ziel/Empfangene Dateien"), ["geist.txt", "shot.png"])
+        waitUntil { s.message?.contains("2 Dateien liegen in „Empfangene Dateien“.") == true }
+        XCTAssertFalse(s.message?.contains("nicht angekommen") == true, "\(String(describing: s.message))")
     }
 
     /// The message of the end stays, and the sentence about "Empfangene Dateien" is added to it.
@@ -284,16 +344,53 @@ final class ReceivedFilesTests: XCTestCase {
         waitUntil { s.services.receptions.count == 0 && s.services.isSettled }
         XCTAssertEqual(s.names("ziel"), ["a.jpg", "x.txt"])
         XCTAssertEqual(s.names("weg"), ["b.jpg"])
-        waitUntil { s.message?.contains("„b.jpg“ ist nicht angekommen.") == true }
-        XCTAssertFalse(s.message?.contains("„a.jpg“ ist nicht") == true, "\(String(describing: s.message))")
-        XCTAssertFalse(s.message?.contains("Nicht angekommen") == true, "\(String(describing: s.message))")
+        waitUntil { s.message?.contains("„b.jpg“ ist angekommen, aber der versteckte Ordner") == true }
+        XCTAssertFalse(s.message?.contains("a.jpg“ ist angekommen") == true, "\(String(describing: s.message))")
+        XCTAssertFalse(s.message?.contains("nicht angekommen") == true, "\(String(describing: s.message))")
+    }
+
+    // MARK: - Leftovers of a reception
+
+    /// The pid of a process that has ended.
+    private func deadProcess() throws -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try process.run()
+        process.waitUntilExit()
+        return process.processIdentifier
+    }
+
+    /// A reception of a run that crashed: its folder is found when the target opens and shows up as "Empfangene
+    /// Dateien"; an empty one goes. The partial copies of that run go as before.
+    func testTheLeftoverOfAReceptionShowsUpAndAnEmptyOneGoes() throws {
+        let scratch = try Scratch()
+        let target = try scratch.folder("ziel")
+        let support = try scratch.folder("support")
+        let crashed = PartialNames(installation: PartialNames.installation(in: support), processID: try deadProcess())
+        let full = try ReceivingFolder.create(in: target, partials: crashed).get()
+        try Data("neu".utf8).write(to: full.url.appendingPathComponent("shot.png"))
+        _ = try ReceivingFolder.create(in: target, partials: crashed).get()
+        let copy = crashed.make()
+        try Data("halb".utf8).write(to: target.appendingPathComponent(copy))
+        try scratch.folder("ziel/Empfangene Dateien")
+
+        let services = try testServices(scratch)
+        let manager = WindowManager(services: services, showsWindows: false)
+        let window = manager.newWindow(at: target)
+        window.waitForRows(of: target)
+        let names = { ((try? FileManager.default.contentsOfDirectory(atPath: target.path)) ?? []).sorted() }
+        waitUntil { names() == ["Empfangene Dateien", "Empfangene Dateien 2"] }
+        XCTAssertEqual(
+            (try? FileManager.default.contentsOfDirectory(atPath: target.appendingPathComponent("Empfangene Dateien 2").path)),
+            ["shot.png"])
     }
 
     // MARK: - Every end
 
-    private enum Fate: String { case placed, kept, gone }
+    private enum Fate: String { case placed, kept, trashed, gone }
 
-    /// One file that has arrived, through every end: placed, in "Empfangene Dateien", or let go by the user.
+    /// One file that has arrived, through every end: placed, in "Empfangene Dateien", or in the Trash when the user
+    /// gave it up. Never gone.
     func testEveryEndPlacesKeepsOrLetsGoByTheUser() throws {
         typealias Case = (name: String, file: String, run: (Setup) throws -> Void, fate: Fate)
         let question = { (choice: DialogChoice) in { (s: Setup) in
@@ -303,10 +400,11 @@ final class ReceivedFilesTests: XCTestCase {
         let cases: [Case] = [
             ("placed", "shot.png", { _ in }, .placed),
             ("taken, keep both", "x.txt", question(.keepBoth), .placed),
-            ("taken, skip by the user", "x.txt", question(.skip), .gone),
-            ("taken, cancel by the user", "x.txt", question(.cancel), .gone),
+            ("taken, skip by the user", "x.txt", question(.skip), .trashed),
+            ("taken, cancel by the user", "x.txt", question(.cancel), .trashed),
             ("failure, skip by the user", "locked.png", question(.skip), .kept),
-            ("failure, cancel by the user", "locked.png", question(.cancel), .gone),
+            // Given up, but the Trash refuses a locked file: it stays visible, never deleted.
+            ("failure, cancel by the user", "locked.png", question(.cancel), .kept),
             ("taken, answered while quitting", "x.txt", { s in
                 waitUntil { s.dialogs.open.count == 1 }
                 XCTAssertEqual(s.manager.quitter.shouldTerminate(), .terminateLater)
@@ -333,6 +431,8 @@ final class ReceivedFilesTests: XCTestCase {
                 fate = .kept
             } else if item.file == "x.txt" ? s.names("ziel").contains("x 2.txt") : s.names("ziel").contains(item.file) {
                 fate = .placed
+            } else if s.trashed == [item.file] {
+                fate = .trashed
             } else {
                 fate = .gone
             }

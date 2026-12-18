@@ -2,9 +2,10 @@ import Darwin
 import Foundation
 
 /// The folder of ours that promised files of another app are delivered into, directly inside the target, under a
-/// partial name that is in use until `remove`: the list does not show it and the cleaning of leftovers leaves it
-/// alone; after a crash the cleaning finds it at the next start. Only `create` runs on the main thread, because
-/// AppKit takes the promise only inside the drop; everything else belongs on a background queue.
+/// partial name of a reception that is in use until `finish`: the list does not show it and the cleaning of leftovers
+/// leaves it alone; after a crash the cleaning of the next start makes it visible. Only `create` runs on the main
+/// thread, because AppKit takes the promise only inside the drop; everything else belongs on a background queue.
+/// What has arrived in it is never deleted for good by finderchen: a promised file may exist nowhere else.
 public final class ReceivingFolder: @unchecked Sendable {
     /// Our folder.
     public let url: URL
@@ -14,7 +15,7 @@ public final class ReceivingFolder: @unchecked Sendable {
     private let partials: PartialNames
     private let lock = NSLock()
     private var identity: Identity?
-    private var removed = false
+    private var finished = false
 
     private init(url: URL, target: URL, name: String, partials: PartialNames) {
         self.url = url
@@ -25,7 +26,7 @@ public final class ReceivingFolder: @unchecked Sendable {
 
     /// One `mkdir` with mode 0700, nothing else: it fails when the name exists, and no folder above is made.
     public static func create(in target: URL, partials: PartialNames) -> Result<ReceivingFolder, FileFailure> {
-        let name = partials.make()
+        let name = partials.make(receiving: true)
         let path = target.path + "/" + name
         guard mkdir(path, 0o700) == 0 else {
             let code = errno
@@ -37,7 +38,7 @@ public final class ReceivingFolder: @unchecked Sendable {
                 url: URL(fileURLWithPath: path, isDirectory: true), target: target, name: name, partials: partials))
     }
 
-    /// Notes what our folder is, so that only it is ever removed. Off the main thread, right after `create`.
+    /// Notes what our folder is, so that only it is ever renamed or removed. Off the main thread, right after `create`.
     public func bind() {
         let found = Identity(path: url.path)
         lock.lock()
@@ -74,100 +75,128 @@ public final class ReceivingFolder: @unchecked Sendable {
     /// The names in our folder now, or nil when it cannot be read. Off the main thread.
     public func names() -> [String]? { OwnTree.names(in: url.path) }
 
-    /// What `keep` did.
-    public enum Keeping: Equatable, Sendable {
-        /// Nothing that is to be kept lies in our folder: it can go.
-        case nothingLeft
-        /// Our folder lies visibly in the target now, as `folder`, holding `names`. `removed` is what lay in it
-        /// besides and went, so that it can be named.
-        case kept(folder: URL, names: [String], removed: [String])
-        /// It could not be given a name; it stays where it is, untouched by `remove`, for the clean-up at the next
-        /// start. `names` are the files that were to be kept; when our folder could not be found, all of
-        /// `candidates` that are not let go. `removed` as above.
-        case failed(names: [String], removed: [String])
+    /// What `finish` did with what was left in our folder. `trashed` are the names given up that went to the Trash;
+    /// `notTrashed` those given up that stayed, because there is no Trash or it refused them.
+    public enum Ending: Equatable, Sendable {
+        /// Nothing was left; our folder is gone.
+        case empty(trashed: [String])
+        /// What is left lies visibly in the target now, as `folder`, holding `names` (`notTrashed` among them).
+        case kept(folder: URL, names: [String], trashed: [String], notTrashed: [String])
+        /// Our folder could not be given a name: `names` lie in it, hidden, in the target. The cleaning of the next
+        /// start tries again to make it visible.
+        case hidden(names: [String], trashed: [String], notTrashed: [String])
+        /// Our folder is not where it was (moved away from outside); what was in it went along.
+        case moved
+    }
+
+    /// Where a file that another app reports after the end of the reception lies.
+    public enum LateArrival: Sendable {
+        /// In our folder, before `finish`: it is kept with the rest.
+        case waiting
+        /// In our folder after `finish` left it hidden.
+        case hidden
+        /// Not in our folder: it did not arrive.
+        case absent
+    }
+
+    /// Off the main thread, on the queue that runs `finish`.
+    public func lateArrival(_ name: String) -> LateArrival {
+        lock.lock()
+        let done = finished
+        let identity = identity
+        lock.unlock()
+        guard let identity, Identity(path: url.path) == identity, OwnTree.names(in: url.path)?.contains(name) == true else {
+            return .absent
+        }
+        return done ? .hidden : .waiting
     }
 
     /// Runs right before each try of a name; tests take the name in that moment.
     var beforeRename: ((String) -> Void)?
 
-    /// Keeps those of `candidates` that lie in our folder and that `letGo` does not pick: what else lies in our
-    /// folder is removed (links as links, never followed), and our folder is renamed in the target to the first free
-    /// one of `name`, "`name` 2", … with an exclusive rename, never over anything, and only while it is still the
-    /// folder that was made. Files that have arrived are never lost this way: this runs whatever ended the hand-off,
-    /// also while the volume is being ejected (a single rename, better than a lost file). Off the main thread.
-    /// After it has kept them or failed, `remove` does nothing.
-    public func keep(_ candidates: [String], letGo: (String) -> Bool = { _ in false }, as name: String) -> Keeping {
+    /// Ends the reception: what lies in our folder and `giveUp` picks goes to the Trash through `trasher`, and stays
+    /// when that fails; everything else stays. Our folder then goes when it is empty, or is renamed in the target to
+    /// the first free one of `name`, "`name` 2", … with an exclusive rename, never over anything, and only while it is
+    /// still the folder that was made. Nothing in it is ever deleted. Runs whatever ended the hand-off, also while the
+    /// volume is being ejected (a single rename, better than a hidden file). Off the main thread; once, later calls
+    /// find nothing left.
+    public func finish(giveUp: (String) -> Bool, as name: String, trasher: any Trasher) -> Ending {
         lock.lock()
         defer { lock.unlock() }
-        guard !removed else { return .nothingLeft }
-        let wanted = Set(candidates.filter { !letGo($0) })
+        guard !finished else { return .empty(trashed: []) }
+        finished = true
         guard let identity, Identity(path: url.path) == identity, let present = OwnTree.names(in: url.path) else {
-            return fail(wanted.sorted(), removed: [])
+            return .moved
         }
-        let kept = present.filter(wanted.contains).sorted()
-        guard !kept.isEmpty else { return .nothingLeft }
-        var removedNames: [String] = []
-        for other in present where !wanted.contains(other) {
-            let path = url.path + "/" + other
-            if let found = Identity(path: path) {
-                OwnTree.remove(path, created: found, isOwn: true)
-                removedNames.append(other)
+        var trashed: [String] = []
+        var notTrashed: [String] = []
+        for item in present.sorted() where giveUp(item) {
+            let path = url.appendingPathComponent(item)
+            if (try? trasher.trash(path)) != nil || FileChecks.info(path) == nil {
+                trashed.append(item)
+            } else {
+                notTrashed.append(item)
             }
         }
+        guard Identity(path: url.path) == identity, let left = OwnTree.names(in: url.path)?.sorted() else { return .moved }
+        // Only an empty folder goes: rmdir never takes what lies in it.
+        if left.isEmpty, rmdir(url.path) == 0 {
+            partials.release(self.name)
+            return .empty(trashed: trashed)
+        }
+        let kept = OwnTree.names(in: url.path)?.sorted() ?? left
+        let stayed = notTrashed.filter(kept.contains)
         for number in 1...1000 {
             let candidate = number == 1 ? name : "\(name) \(number)"
             let destination = target.path + "/" + candidate
             beforeRename?(candidate)
-            guard Identity(path: url.path) == identity else { return fail(kept, removed: removedNames) }
+            guard Identity(path: url.path) == identity else { return .moved }
             do {
                 try FileMover.move(path: url.path, to: destination)
             } catch let failure as FileFailure where failure.reason == .taken {
                 continue
             } catch {
-                return fail(kept, removed: removedNames)
+                return .hidden(names: kept, trashed: trashed, notTrashed: stayed)
             }
             // Something put in its place in the very moment went there: back to where it was.
             guard Identity(path: destination) == identity else {
                 try? FileMover.move(path: destination, to: url.path)
-                return fail(kept, removed: removedNames)
+                return .hidden(names: kept, trashed: trashed, notTrashed: stayed)
             }
-            removed = true
             partials.release(self.name)
-            return .kept(folder: URL(fileURLWithPath: destination, isDirectory: true), names: kept, removed: removedNames)
+            return .kept(
+                folder: URL(fileURLWithPath: destination, isDirectory: true), names: kept, trashed: trashed,
+                notTrashed: stayed)
         }
-        return fail(kept, removed: removedNames)
+        return .hidden(names: kept, trashed: trashed, notTrashed: stayed)
     }
+}
 
-    /// Our folder stays as it is; the partial name stays in use, so that only the next start cleans it. Under `lock`.
-    private func fail(_ names: [String], removed removedNames: [String]) -> Keeping {
-        removed = true
-        return .failed(names: names, removed: removedNames)
-    }
-
-    /// Removes our folder with everything still in it, without following links, while it is still the folder that
-    /// was made; nothing outside it is touched. Returns the names that were in it, so that they can be named. Off
-    /// the main thread; once, later calls return nothing.
-    @discardableResult
-    public func remove() -> [String] {
-        lock.lock()
-        guard !removed else {
-            lock.unlock()
-            return []
+/// What the cleaning of leftovers does with a receiving folder of a run that ended: made visible, never deleted.
+enum ReceivedLeftover {
+    /// An empty one goes; one with something in it gets the first free one of `name`, "`name` 2", … in `folder`,
+    /// with an exclusive rename, while it is still the item `identity` names. Off the main thread.
+    static func reveal(_ path: String, identity: Identity, in folder: URL, as name: String) {
+        guard Identity(path: path) == identity, let inside = OwnTree.names(in: path) else { return }
+        if inside.isEmpty, rmdir(path) == 0 { return }
+        for number in 1...1000 {
+            let candidate = number == 1 ? name : "\(name) \(number)"
+            guard Identity(path: path) == identity else { return }
+            do {
+                try FileMover.move(path: path, to: folder.path + "/" + candidate)
+                return
+            } catch let failure as FileFailure where failure.reason == .taken {
+                continue
+            } catch {
+                return
+            }
         }
-        removed = true
-        let identity = identity
-        lock.unlock()
-        var left: [String] = []
-        if let identity {
-            left = names() ?? []
-            OwnTree.remove(url.path, created: identity, isOwn: true)
-        }
-        partials.release(name)
-        return left
     }
 }
 
 extension OperationCenter {
     /// The partial names of this installation, for folders of ours outside a job.
     public var partials: PartialNames { environment.partials }
+    /// The Trash of the jobs, for what the user gives up of a reception.
+    public var trasher: any Trasher { environment.trasher }
 }

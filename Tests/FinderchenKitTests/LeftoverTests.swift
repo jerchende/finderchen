@@ -43,6 +43,31 @@ final class LeftoverTests: XCTestCase {
         XCTAssertTrue(f.files.exists("\(dead)-not-quite"))
     }
 
+    func testTheReceivingFolderOfADeadProcessShowsUpAndAnEmptyOneGoes() async throws {
+        let f = try CenterFixture()
+        f.center.receivedFolderName = "Empfangene Dateien"
+        let crashed = PartialNames(installation: "0badc0de", processID: try deadProcess())
+        let full = try ReceivingFolder.create(in: f.files.root, partials: crashed).get()
+        try Data("neu".utf8).write(to: full.url.appendingPathComponent("shot.png"))
+        let empty = try ReceivingFolder.create(in: f.files.root, partials: crashed).get()
+        let living = try ReceivingFolder.create(in: f.files.root, partials: f.files.partials).get()
+        try Data("kommt".utf8).write(to: living.url.appendingPathComponent("a.jpg"))
+        await clean(f, f.files.root)
+        XCTAssertEqual(f.files.text("Empfangene Dateien/shot.png"), "neu")
+        XCTAssertFalse(f.files.exists(empty.url.lastPathComponent))
+        XCTAssertFalse(f.files.exists(full.url.lastPathComponent))
+        XCTAssertEqual(f.files.text("\(living.url.lastPathComponent)/a.jpg"), "kommt", "a reception of this run stays")
+    }
+
+    func testWithoutAVisibleNameAReceivingFolderIsLeftAlone() async throws {
+        let f = try CenterFixture()
+        let crashed = PartialNames(installation: "0badc0de", processID: try deadProcess())
+        let full = try ReceivingFolder.create(in: f.files.root, partials: crashed).get()
+        try Data("neu".utf8).write(to: full.url.appendingPathComponent("shot.png"))
+        await clean(f, f.files.root)
+        XCTAssertEqual(f.files.text("\(full.url.lastPathComponent)/shot.png"), "neu")
+    }
+
     func testOthersStay() async throws {
         let f = try CenterFixture()
         let secondInstance = partialName(pid: getppid())

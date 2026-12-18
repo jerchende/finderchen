@@ -207,18 +207,25 @@ final class PromiseTests: XCTestCase {
         XCTAssertTrue(drop(s.drag([FakePromise([.file("a.jpg")]), FakePromise([.failure("b.jpg")])], on: s.b), on: s.b))
         waitUntil { s.exists("b/a.jpg") }
         done(s)
-        XCTAssertEqual(s.names("b"), ["a.jpg", "y.txt"], "the part of b.jpg went with our folder")
-        XCTAssertEqual(s.b.list.statusBar.messageText, "„a.jpg“ abgelegt. „b.jpg“ ist nicht angekommen.")
+        // What the failing app wrote of b.jpg is never deleted: it is kept, and said to be damaged.
+        XCTAssertEqual(s.names("b"), ["Empfangene Dateien", "a.jpg", "y.txt"])
+        XCTAssertEqual(s.names("b/Empfangene Dateien"), ["b.jpg"])
+        waitUntil {
+            s.b.list.statusBar.messageText
+                == "„a.jpg“ abgelegt. „b.jpg“ kam mit einem Fehler an; was davon da ist, liegt in „Empfangene Dateien“."
+        }
         XCTAssertEqual(s.center.undoAction, .copy(1))
     }
 
-    func testWhenAllFailNothingArrivesAndTheyAreNamed() throws {
+    func testWhenAllFailWhatTheyWroteIsKeptAndNamed() throws {
         let s = try setup()
         XCTAssertTrue(drop(s.drag([FakePromise([.failure("a.jpg"), .failure("b.jpg")])], on: s.b), on: s.b))
         waitUntil { s.b.list.statusBar.messageText != nil }
         done(s)
-        XCTAssertEqual(s.b.list.statusBar.messageText, "Nicht angekommen: „a.jpg“ und „b.jpg“.")
-        XCTAssertEqual(s.names("b"), ["y.txt"])
+        waitUntil {
+            s.b.list.statusBar.messageText == "2 Dateien kamen mit einem Fehler an; was davon da ist, liegt in „Empfangene Dateien“."
+        }
+        XCTAssertEqual(s.names("b"), ["Empfangene Dateien", "y.txt"])
         XCTAssertNil(s.center.undoAction)
         XCTAssertTrue(s.dialogs.shown.isEmpty)
     }
@@ -235,8 +242,12 @@ final class PromiseTests: XCTestCase {
         done(s)
         XCTAssertEqual(s.names("elsewhere"), ["secret.txt", "zu-uns"], "nothing outside was moved or removed")
         XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: secret.path)[.size] as? Int, 5)
-        XCTAssertEqual(s.names("b"), ["y.txt"], "c.jpg came only through a link and went with our folder")
-        XCTAssertEqual(s.b.list.statusBar.messageText, "Nicht angekommen: „c.jpg“, „secret.txt“ und „y.txt“.")
+        // c.jpg came only through a link: it is not placed, but it lies in our folder, so it has arrived and is kept.
+        XCTAssertEqual(s.names("b"), ["Empfangene Dateien", "y.txt"])
+        XCTAssertEqual(s.names("b/Empfangene Dateien"), ["c.jpg"])
+        waitUntil {
+            s.b.list.statusBar.messageText == "Nicht angekommen: „secret.txt“ und „y.txt“. „c.jpg“ liegt in „Empfangene Dateien“."
+        }
         XCTAssertNil(s.center.undoAction)
     }
 
@@ -338,7 +349,10 @@ final class PromiseTests: XCTestCase {
         XCTAssertTrue(drop(s.drag([promise], on: s.b), on: s.b))
         waitUntil { s.b.list.statusBar.messageText != nil }
         done(s)
-        XCTAssertEqual(s.b.list.statusBar.messageText, "„b.jpg“ ist nicht angekommen.")
+        // The other app reported a failure but wrote the file: it lies in our folder and is kept, never called lost.
+        waitUntil {
+            s.b.list.statusBar.messageText == "„b.jpg“ kam mit einem Fehler an; was davon da ist, liegt in „Empfangene Dateien“."
+        }
         XCTAssertEqual(s.names("elsewhere"), ["secret.txt"])
     }
 
@@ -382,7 +396,8 @@ final class PromiseTests: XCTestCase {
         XCTAssertEqual(s.b.list.statusBar.messageText, end)
     }
 
-    func testALateFileIsNamedOnceAlsoWhenOurFolderGoesAfterIt() throws {
+    /// A file that comes after the end while our folder is still there has arrived: it is kept and named once.
+    func testALateFileWhileOurFolderIsThereIsKept() throws {
         let s = try setup()
         var shown: [String] = []
         s.b.list.statusBar.announce = { shown.append($0) }
@@ -392,22 +407,26 @@ final class PromiseTests: XCTestCase {
         XCTAssertTrue(drop(s.drag([promise], on: s.b), on: s.b))
         // y.txt is taken: the transfer asks, and our folder stays until it is answered.
         waitUntil { s.dialogs.open.count == 1 }
+        let reached = expectation(description: "the late call is through")
+        promise.afterDeliveries = { DispatchQueue.main.async { reached.fulfill() } }
         late.open()
-        waitUntil { shown.contains("„c.jpg“ ist nicht angekommen.") }
+        wait(for: [reached], timeout: 30)
+        drainMainQueue()
         s.dialogs.open[0].press(.keepBoth)
         done(s)
-        XCTAssertEqual(shown.filter { $0.contains("c.jpg") }, ["„c.jpg“ ist nicht angekommen."])
-        XCTAssertEqual(s.b.list.statusBar.messageText, "„y 2.txt“ abgelegt.")
-        XCTAssertEqual(s.names("b"), ["y 2.txt", "y.txt"])
+        waitUntil { s.b.list.statusBar.messageText == "„y 2.txt“ abgelegt. „c.jpg“ liegt in „Empfangene Dateien“." }
+        XCTAssertEqual(shown.filter { $0.contains("c.jpg") }, ["„y 2.txt“ abgelegt. „c.jpg“ liegt in „Empfangene Dateien“."])
+        XCTAssertEqual(s.names("b"), ["Empfangene Dateien", "y 2.txt", "y.txt"])
     }
 
-    func testWhatLiesInOurFolderWithoutBeingReportedIsNamed() throws {
+    func testWhatLiesInOurFolderWithoutBeingReportedIsKeptAndNamed() throws {
         let s = try setup()
         XCTAssertTrue(drop(s.drag([FakePromise([.unreported("geist.txt"), .file("a.jpg")])], on: s.b), on: s.b))
         waitUntil { s.exists("b/a.jpg") }
         done(s)
-        XCTAssertEqual(s.names("b"), ["a.jpg", "y.txt"])
-        XCTAssertEqual(s.b.list.statusBar.messageText, "„a.jpg“ abgelegt. „geist.txt“ ist nicht angekommen.")
+        XCTAssertEqual(s.names("b"), ["Empfangene Dateien", "a.jpg", "y.txt"])
+        XCTAssertEqual(s.names("b/Empfangene Dateien"), ["geist.txt"])
+        waitUntil { s.b.list.statusBar.messageText == "„a.jpg“ abgelegt. „geist.txt“ liegt in „Empfangene Dateien“." }
     }
 
     func testAReceptionThatWaitsForFilesThatNeverComeCanBeFinished() throws {

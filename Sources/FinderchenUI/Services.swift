@@ -81,13 +81,15 @@ struct Services {
     ) -> Services {
         func file(_ name: String) -> URL { supportDirectory.appendingPathComponent(name) }
         let partials = PartialNames(installation: PartialNames.installation(in: supportDirectory))
+        let operations = OperationCenter(environment: OperationEnvironment(trasher: trasher, partials: partials))
+        operations.receivedFolderName = Strings.receivedFolder
         return Services(
             sorts: JSONStore(file: file("sorts.json"), default: FolderSorts()),
             favorites: JSONStore(file: file("favorites.json"), default: .initial),
             windows: JSONStore(file: file("windows.json"), default: []),
             view: JSONStore(file: file("view.json"), default: ViewSettings()),
             icons: IconProvider(),
-            operations: OperationCenter(environment: OperationEnvironment(trasher: trasher, partials: partials)),
+            operations: operations,
             dialogs: DialogQueue.shared, clipboard: FileClipboard(pasteboard: pasteboard))
     }
 

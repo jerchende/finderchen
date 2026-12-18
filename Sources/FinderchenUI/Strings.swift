@@ -463,7 +463,7 @@ extension Strings {
         return parts.joined(separator: " ")
     }
 
-    /// Received files the user skipped because their name is taken; they went with our folder.
+    /// Received files the user skipped because their name is taken; where they went is said after it.
     static func skippedReceived(_ names: [String]) -> String {
         if names.count == 1 { return "\(given(FileNames.shown(names[0]))) wurde übersprungen." }
         let shown = names.prefix(3).map { given(FileNames.shown($0)) }
@@ -480,6 +480,43 @@ extension Strings {
         names.count == 1
             ? "\(given(FileNames.shown(names[0]))) liegt in \(given(folder))."
             : "\(names.count) Dateien liegen in \(given(folder))."
+    }
+
+    /// Files another app reported as failed but wrote at least in part: what there is of them is kept in `folder`.
+    static func keptDamaged(_ names: [String], in folder: String) -> String {
+        names.count == 1
+            ? "\(given(FileNames.shown(names[0]))) kam mit einem Fehler an; was davon da ist, liegt in \(given(folder))."
+            : "\(names.count) Dateien kamen mit einem Fehler an; was davon da ist, liegt in \(given(folder))."
+    }
+
+    /// Received files the user gave up, now in the Trash.
+    static func receivedInTrash(_ names: [String]) -> String {
+        names.count == 1
+            ? "\(given(FileNames.shown(names[0]))) liegt im Papierkorb."
+            : "\(names.count) Dateien liegen im Papierkorb."
+    }
+
+    /// Received files the user gave up that could not go to the Trash (none there, or it refused): they stay in
+    /// `folder` with the rest.
+    static func notTrashedReceived(_ names: [String], in folder: String) -> String {
+        names.count == 1
+            ? "\(given(FileNames.shown(names[0]))) ließ sich nicht in den Papierkorb legen und liegt in \(given(folder))."
+            : "\(names.count) Dateien ließen sich nicht in den Papierkorb legen und liegen in \(given(folder))."
+    }
+
+    /// Received files whose folder of ours could not be given a visible name in `target`: they lie in it, hidden.
+    static func receivedHidden(_ names: [String], in target: String) -> String {
+        let what = names.count == 1
+            ? "\(given(FileNames.shown(names[0]))) liegt noch in einem versteckten Ordner in \(quoted(target))."
+            : "\(names.count) Dateien liegen noch in einem versteckten Ordner in \(quoted(target))."
+        return what + " Wenn finderchen \(quoted(target)) nach dem nächsten Start öffnet, versucht es wieder, ihn als \(given(receivedFolder)) sichtbar zu machen."
+    }
+
+    /// Received files whose folder of ours was moved away from outside before they could be placed or kept.
+    static func receivedMoved(_ names: [String]) -> String {
+        names.count == 1
+            ? "\(given(FileNames.shown(names[0]))) ist angekommen, aber der versteckte Ordner, in dem es lag, wurde von außerhalb verschoben."
+            : "\(names.count) Dateien sind angekommen, aber der versteckte Ordner, in dem sie lagen, wurde von außerhalb verschoben."
     }
 
     /// A name another app gave, quoted as it is.

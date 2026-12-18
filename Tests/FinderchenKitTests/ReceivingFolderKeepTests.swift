@@ -27,30 +27,65 @@ final class ReceivingFolderKeepTests: XCTestCase {
         try Data("neu".utf8).write(to: folder.url.appendingPathComponent(file))
     }
 
-    func testAFolderThatCannotBeRenamedStaysWithEverythingInIt() throws {
+    private var trash: URL { temps[0].url.appendingPathComponent("Trash") }
+
+    private func finish(_ folder: ReceivingFolder, giveUp: (String) -> Bool = { _ in false }, noTrash: Bool = false)
+        -> ReceivingFolder.Ending
+    {
+        try? FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+        return folder.finish(giveUp: giveUp, as: keptName, trasher: noTrash ? FakeTrasher.unavailable : FakeTrasher(folder: trash))
+    }
+
+    func testAFolderThatCannotBeRenamedStaysHiddenWithEverythingInIt() throws {
         let (_, folder) = try make()
         try write("shot.png", in: folder)
         chmod(folder.target.path, 0o555)
         defer { chmod(folder.target.path, 0o755) }
-        XCTAssertEqual(folder.keep(["shot.png"], as: keptName), .failed(names: ["shot.png"], removed: []))
-        XCTAssertEqual(folder.remove(), [])
+        XCTAssertEqual(finish(folder), .hidden(names: ["shot.png"], trashed: [], notTrashed: []))
+        XCTAssertEqual(names(folder.url), ["shot.png"])
+        XCTAssertEqual(finish(folder), .empty(trashed: []), "called twice: nothing more happens")
         XCTAssertEqual(names(folder.url), ["shot.png"])
     }
 
-    func testTheWantedFilesGetAFreeVisibleFolderAndTheRestGoes() throws {
+    func testEverythingLeftGetsAFreeVisibleFolder() throws {
         let (_, folder) = try make()
         try write("shot.png", in: folder)
         try write("b.jpg", in: folder)
         try write("fremd.txt", in: folder)
-        let result = folder.keep(["shot.png", "b.jpg"], as: keptName)
         let kept = folder.target.appendingPathComponent(keptName, isDirectory: true)
-        XCTAssertEqual(result, .kept(folder: kept, names: ["b.jpg", "shot.png"], removed: ["fremd.txt"]))
+        XCTAssertEqual(finish(folder), .kept(folder: kept, names: ["b.jpg", "fremd.txt", "shot.png"], trashed: [], notTrashed: []))
         XCTAssertEqual(names(folder.target), [keptName])
-        XCTAssertEqual(names(kept), ["b.jpg", "shot.png"])
-        XCTAssertEqual(folder.remove(), [], "remove does nothing once kept")
-        XCTAssertEqual(names(kept), ["b.jpg", "shot.png"])
-        XCTAssertEqual(folder.keep(["shot.png"], as: keptName), .nothingLeft, "called twice")
-        XCTAssertEqual(names(folder.target), [keptName])
+        XCTAssertEqual(names(kept), ["b.jpg", "fremd.txt", "shot.png"])
+    }
+
+    func testWhatIsGivenUpGoesToTheTrashAndTheRestIsKept() throws {
+        let (_, folder) = try make()
+        try write("shot.png", in: folder)
+        try write("b.jpg", in: folder)
+        let kept = folder.target.appendingPathComponent(keptName, isDirectory: true)
+        XCTAssertEqual(
+            finish(folder, giveUp: { $0 == "b.jpg" }),
+            .kept(folder: kept, names: ["shot.png"], trashed: ["b.jpg"], notTrashed: []))
+        XCTAssertEqual(names(trash), ["b.jpg"])
+        XCTAssertEqual(names(kept), ["shot.png"])
+    }
+
+    func testAllGivenUpLeavesNothingButTheTrash() throws {
+        let (_, folder) = try make()
+        try write("shot.png", in: folder)
+        XCTAssertEqual(finish(folder, giveUp: { _ in true }), .empty(trashed: ["shot.png"]))
+        XCTAssertEqual(names(folder.target), [])
+        XCTAssertEqual(names(trash), ["shot.png"])
+    }
+
+    func testWithoutATrashWhatWasGivenUpStaysVisible() throws {
+        let (_, folder) = try make()
+        try write("shot.png", in: folder)
+        let kept = folder.target.appendingPathComponent(keptName, isDirectory: true)
+        XCTAssertEqual(
+            finish(folder, giveUp: { _ in true }, noTrash: true),
+            .kept(folder: kept, names: ["shot.png"], trashed: [], notTrashed: ["shot.png"]))
+        XCTAssertEqual(names(kept), ["shot.png"])
     }
 
     func testTakenNamesAreSkippedAndNothingIsOverwritten() throws {
@@ -59,8 +94,9 @@ final class ReceivingFolderKeepTests: XCTestCase {
             at: folder.target.appendingPathComponent(keptName), withIntermediateDirectories: false)
         try Data("alt".utf8).write(to: folder.target.appendingPathComponent("\(keptName) 2"))
         try write("shot.png", in: folder)
-        let result = folder.keep(["shot.png", "link"], as: keptName)
-        XCTAssertEqual(result, .kept(folder: folder.target.appendingPathComponent("\(keptName) 3", isDirectory: true), names: ["shot.png"], removed: []))
+        XCTAssertEqual(
+            finish(folder),
+            .kept(folder: folder.target.appendingPathComponent("\(keptName) 3", isDirectory: true), names: ["shot.png"], trashed: [], notTrashed: []))
         XCTAssertEqual(names(folder.target.appendingPathComponent(keptName)), [])
         XCTAssertEqual(try String(contentsOf: folder.target.appendingPathComponent("\(keptName) 2"), encoding: .utf8), "alt")
     }
@@ -74,56 +110,53 @@ final class ReceivingFolderKeepTests: XCTestCase {
                 try? Data("schnell".utf8).write(to: target.appendingPathComponent(candidate))
             }
         }
-        let result = folder.keep(["shot.png", "link"], as: keptName)
-        XCTAssertEqual(result, .kept(folder: target.appendingPathComponent("\(keptName) 2", isDirectory: true), names: ["shot.png"], removed: []))
+        XCTAssertEqual(
+            finish(folder),
+            .kept(folder: target.appendingPathComponent("\(keptName) 2", isDirectory: true), names: ["shot.png"], trashed: [], notTrashed: []))
         XCTAssertEqual(try String(contentsOf: target.appendingPathComponent(keptName), encoding: .utf8), "schnell")
     }
 
-    func testOurFolderReplacedBySomethingElseIsNeverRenamed() throws {
+    func testOurFolderReplacedBySomethingElseIsNeverTouched() throws {
         let (temp, folder) = try make()
         try write("shot.png", in: folder)
         let away = temp.url.appendingPathComponent("weg")
         try FileManager.default.moveItem(at: folder.url, to: away)
         try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: false)
         try Data("fremd".utf8).write(to: folder.url.appendingPathComponent("shot.png"))
-        XCTAssertEqual(folder.keep(["shot.png"], as: keptName), .failed(names: ["shot.png"], removed: []))
-        XCTAssertEqual(folder.remove(), [], "nothing is removed after a failure")
+        XCTAssertEqual(finish(folder, giveUp: { _ in true }), .moved)
         XCTAssertFalse(names(folder.target).contains(keptName))
         XCTAssertEqual(names(folder.url), ["shot.png"], "the other folder is untouched")
         XCTAssertEqual(names(away), ["shot.png"])
+        XCTAssertEqual(names(trash), [])
     }
 
-    func testAnEmptyFolderOrOneWithNothingWantedKeepsNothing() throws {
+    func testAnEmptyFolderGoes() throws {
         let (_, folder) = try make()
-        XCTAssertEqual(folder.keep(["shot.png"], as: keptName), .nothingLeft)
-        try write("fremd.txt", in: folder)
-        try write("shot.png", in: folder)
-        XCTAssertEqual(folder.keep(["shot.png"], letGo: { $0 == "shot.png" }, as: keptName), .nothingLeft)
-        XCTAssertEqual(names(folder.url), ["fremd.txt", "shot.png"], "left to remove, which names it")
-        XCTAssertEqual(folder.remove().sorted(), ["fremd.txt", "shot.png"])
+        XCTAssertEqual(finish(folder), .empty(trashed: []))
         XCTAssertEqual(names(folder.target), [])
     }
 
-    func testALinkInsideIsRemovedAsALinkAndNeverFollowed() throws {
+    func testALinkInsideIsKeptAsALinkAndNeverFollowed() throws {
         let (temp, folder) = try make()
         let outside = try temp.folder("draussen")
         try Data("bleibt".utf8).write(to: outside.appendingPathComponent("wichtig.txt"))
         try FileManager.default.createSymbolicLink(at: folder.url.appendingPathComponent("link"), withDestinationURL: outside)
         try write("shot.png", in: folder)
-        let result = folder.keep(["shot.png"], as: keptName)
-        XCTAssertEqual(result, .kept(folder: folder.target.appendingPathComponent(keptName, isDirectory: true), names: ["shot.png"], removed: ["link"]))
-        XCTAssertEqual(names(folder.target.appendingPathComponent(keptName)), ["shot.png"])
-        XCTAssertEqual(names(outside), ["wichtig.txt"])
-    }
-
-    func testAKeptLinkStaysALink() throws {
-        let (temp, folder) = try make()
-        let outside = try temp.folder("draussen")
-        try FileManager.default.createSymbolicLink(at: folder.url.appendingPathComponent("link"), withDestinationURL: outside)
-        let result = folder.keep(["shot.png", "link"], as: keptName)
-        XCTAssertEqual(result, .kept(folder: folder.target.appendingPathComponent(keptName, isDirectory: true), names: ["link"], removed: []))
+        XCTAssertEqual(
+            finish(folder),
+            .kept(folder: folder.target.appendingPathComponent(keptName, isDirectory: true), names: ["link", "shot.png"], trashed: [], notTrashed: []))
         var info = stat()
         XCTAssertEqual(lstat(folder.target.appendingPathComponent("\(keptName)/link").path, &info), 0)
         XCTAssertEqual(info.st_mode & S_IFMT, S_IFLNK)
+        XCTAssertEqual(names(outside), ["wichtig.txt"])
+    }
+
+    func testAReceivingFolderHasANameOfItsOwnThatTheListHides() throws {
+        let (_, folder) = try make()
+        let name = folder.url.lastPathComponent
+        XCTAssertTrue(name.hasSuffix(".receiving"))
+        XCTAssertTrue(PartialNames.matches(name))
+        XCTAssertTrue(PartialNames.isReceiving(name))
+        XCTAssertFalse(PartialNames.isReceiving(PartialNames(installation: "0badc0de").make()))
     }
 }
