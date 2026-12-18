@@ -43,6 +43,35 @@ final class SystemFinderTests: XCTestCase {
         }
     }
 
+    /// The request names exactly the checked path: no trailing slash (which would follow a link to a folder), nothing
+    /// resolved, whatever kind the item has.
+    func testTheRequestURLOfACheckedPathIsThatPathAndNothingElse() throws {
+        let temp = try TempFolder()
+        try temp.file("Datei.txt")
+        try temp.folder("Ordner")
+        try temp.folder("Paket.app/Contents")
+        try temp.folder("Ziel")
+        try temp.file("Ziel/inner")
+        XCTAssertEqual(symlink(temp.url.appendingPathComponent("Datei.txt").path, temp.url.appendingPathComponent("Link zur Datei").path), 0)
+        XCTAssertEqual(symlink(temp.url.appendingPathComponent("Ziel").path, temp.url.appendingPathComponent("Link zum Ordner").path), 0)
+        try temp.file("Schräg\u{2215}strich\u{FF0F}")
+        try temp.file("Ärger e\u{301}cole")
+        let names = ["Datei.txt", "Ordner", "Paket.app", "Link zur Datei", "Link zum Ordner", "Schräg\u{2215}strich\u{FF0F}", "Ärger e\u{301}cole"]
+        let paths = names.map { temp.url.path + "/" + $0 }
+        let event = SystemFinder.event(for: paths.map(SystemFinder.requestURL(forChecked:)))
+        let list = try XCTUnwrap(event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject)))
+        XCTAssertEqual(list.numberOfItems, paths.count)
+        for (index, path) in paths.enumerated() {
+            let item = try XCTUnwrap(list.atIndex(index + 1))
+            XCTAssertEqual(item.descriptorType, code("furl"))
+            let text = try XCTUnwrap(String(data: item.data, encoding: .utf8))
+            XCTAssertFalse(text.hasSuffix("/"), "no trailing slash for \(names[index])")
+            let url = try XCTUnwrap(item.fileURLValue)
+            XCTAssertEqual(Array(url.path.utf8), Array(path.utf8), "the checked path itself, not resolved")
+            XCTAssertFalse(url.hasDirectoryPath)
+        }
+    }
+
     func testRepliesAreToldApartByTheirCode() {
         func thrown(_ code: Int) -> FinderReply { SystemFinder.reply(from: NSError(domain: NSOSStatusErrorDomain, code: code)) }
         XCTAssertEqual(thrown(-128), .cancelled)

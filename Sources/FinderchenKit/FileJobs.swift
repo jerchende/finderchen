@@ -54,8 +54,8 @@ enum FileJobs {
 /// that is gone by then is no question: what the user wanted away is away. Items on a volume without Trash are
 /// asked about together at the end and deleted for good only while they are still what was shown. Items the Trash
 /// refuses for missing rights go to the Finder (when there is one) in one request at the end, without a question of
-/// our own: the system's prompts for the release are the question. Blocks, so it runs off the main thread. `@unchecked Sendable`: `prepare` and `run` run one after the other, handed over
-/// through the main thread.
+/// our own: the system's prompts for the release are the question. Blocks, so it runs off the main thread.
+/// `@unchecked Sendable`: `prepare` and `run` run one after the other, handed over through the main thread.
 final class TrashRun: @unchecked Sendable {
     private struct Item {
         let path: ItemPath
@@ -155,6 +155,9 @@ final class TrashRun: @unchecked Sendable {
             } catch let failure as FileFailure where failure.reason == .noTrash {
                 return .noTrash
             } catch let failure as FileFailure where failure.reason == .noPermission && environment.finder != nil {
+                // A link or a volume stays a question as before: the Finder never gets them.
+                guard let info = FileChecks.info(item.path.path) else { throw FileFailure(url: item.path.url, errno: errno) }
+                guard Self.isHandable(info, path: item.path.path) else { throw failure }
                 return .refused
             }
             outcome.trashed.append(item.path.url)
@@ -176,7 +179,9 @@ final class TrashRun: @unchecked Sendable {
         var handed: [Item] = []
         for item in refused {
             do {
-                try requireSame(item)
+                // The same look decides identity and kind, right before the request.
+                let info = try requireSame(item)
+                guard Self.isHandable(info, path: item.path.path) else { throw FileFailure(url: item.path.url, reason: .changed) }
                 handed.append(item)
             } catch let failure as FileFailure where failure.reason == .gone && failure.url == item.path.url {
                 outcome.vanished.append(item.path.url)
@@ -194,7 +199,8 @@ final class TrashRun: @unchecked Sendable {
             return
         }
         asking(true)
-        report.reply = finder.trash(urls)
+        // Built from the checked path, never from the job's URL: a trailing slash there would name a link's target.
+        report.reply = finder.trash(handed.map { SystemFinder.requestURL(forChecked: $0.path.path) })
         asking(false)
         for item in handed {
             let info = FileChecks.info(item.path.path)
@@ -240,11 +246,24 @@ final class TrashRun: @unchecked Sendable {
         }
     }
 
-    /// The item is still the one of the first look, and not locked: its lock is never taken away here.
-    private func requireSame(_ item: Item) throws {
+    /// The item is still the one of the first look, and not locked: its lock is never taken away here. Returns what
+    /// `lstat` said.
+    @discardableResult
+    private func requireSame(_ item: Item) throws -> stat {
         guard let info = FileChecks.info(item.path.path) else { throw FileFailure(url: item.path.url, errno: errno) }
         guard Identity(info) == item.identity else { throw FileFailure(url: item.path.url, reason: .changed) }
         if FileChecks.isLocked(info) { throw FileFailure(url: item.path.url, reason: .locked) }
+        return info
+    }
+
+    /// Whether the Finder may be asked for an item, by its `lstat`: never a symbolic link (the Finder might act on
+    /// what it points to), never the root of a volume or a mount point (another device than its folder): a delete
+    /// of a disk is an eject or worse.
+    static func isHandable(_ info: stat, path: String) -> Bool {
+        guard info.st_mode & S_IFMT != S_IFLNK, path != "/" else { return false }
+        var folder = stat()
+        guard stat((path as NSString).deletingLastPathComponent, &folder) == 0 else { return false }
+        return folder.st_dev == info.st_dev
     }
 
     /// Runs `attempt` until it works, is skipped (`nil`, the item counts as skipped) or cancelled (throws). An item

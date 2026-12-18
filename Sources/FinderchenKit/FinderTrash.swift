@@ -52,6 +52,25 @@ public struct SystemFinder: FinderTrasher {
         }
     }
 
+    /// The URL a request names for a path that was checked with `lstat`: exactly its bytes, percent-encoded by hand.
+    /// Not `URL(fileURLWithPath:)`: that decomposes "ä" (and may add a slash for a folder, which would make the path
+    /// follow a link); `URL(string:)` neither touches the disk nor resolves, standardizes or normalizes anything.
+    static func requestURL(forChecked path: String) -> URL {
+        var bytes = "file://"
+        for byte in path.utf8 {
+            if Self.plainBytes.contains(byte) {
+                bytes.append(Character(Unicode.Scalar(byte)))
+            } else {
+                bytes += String(format: "%%%02X", byte)
+            }
+        }
+        // Always valid: every byte outside a small ASCII set is encoded.
+        return URL(string: bytes)!
+    }
+
+    private static let plainBytes = Set(
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/-._~".utf8)
+
     /// "delete" of the Finder's core suite, the direct object a list of file URL descriptors. Never AppleScript
     /// source: a name with a quote or a line break must not be able to change the request.
     static func event(for urls: [URL]) -> NSAppleEventDescriptor {

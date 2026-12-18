@@ -210,6 +210,81 @@ final class FinderHandOverTests: XCTestCase {
         await reach(f, "the job ended") { f.center.jobs.isEmpty }
     }
 
+    // MARK: - Only the checked item, never a link or a volume
+
+    /// A link is never handed over, whatever it points to: refused for missing rights it is the usual question. A real
+    /// folder of the same job goes with exactly its own path, also when the job's URL ends in a slash.
+    func testLinksAreNeverHandedOverAndAFolderGoesWithItsOwnPath() async throws {
+        let finderTrash = try TempFolder()
+        let finder = FakeFinder(into: finderTrash.url)
+        let f = try CenterFixture(finder: finder)
+        try f.files.write("inner", "elsewhere/Ziel/inner")
+        try f.files.write("file", "elsewhere/datei.txt")
+        try f.files.write("app", "closed/Root.app/Contents")
+        XCTAssertEqual(symlink(f.url("elsewhere/Ziel").path, f.url("closed/Link zum Ordner").path), 0)
+        XCTAssertEqual(symlink(f.url("elsewhere/datei.txt").path, f.url("closed/Link zur Datei").path), 0)
+        closed(f.files, "closed")
+        let decider = ScriptedDecider()
+        // As the window builds them: a link to a folder and a folder are folder kinded, with a trailing slash.
+        let items = [
+            URL(fileURLWithPath: f.url("closed/Link zum Ordner").path, isDirectory: true),
+            URL(fileURLWithPath: f.url("closed/Link zur Datei").path, isDirectory: false),
+            URL(fileURLWithPath: f.url("closed/Root.app").path, isDirectory: true),
+        ]
+
+        let outcome = await f.center.trash(items, decider: decider)
+
+        XCTAssertEqual(finder.requests.items.count, 1)
+        let request = try XCTUnwrap(finder.requests.items.first)
+        XCTAssertEqual(request.map(\.path), [f.url("closed/Root.app").path], "only the real folder")
+        XCTAssertEqual(request.map { $0.absoluteString.hasSuffix("/") }, [false], "no trailing slash")
+        XCTAssertEqual(decider.failures.map(\.reason), [.noPermission, .noPermission], "the question the user knows")
+        XCTAssertEqual(Set(decider.failures.map(\.url.lastPathComponent)), ["Link zum Ordner", "Link zur Datei"])
+        XCTAssertEqual(outcome.skipped.count, 2)
+        XCTAssertEqual(f.files.text("elsewhere/Ziel/inner"), "inner", "the link's target is untouched")
+        XCTAssertEqual(f.files.text("elsewhere/datei.txt"), "file")
+        XCTAssertNotNil(FileChecks.info(f.url("closed/Link zum Ordner")))
+    }
+
+    /// The root of a volume or a mount point is never handed to the Finder: its delete would be an eject or worse.
+    func testAVolumeRootOrMountPointIsNeverHandedOver() throws {
+        let temp = try TempFolder()
+        try temp.folder("Ordner")
+        let path = temp.url.appendingPathComponent("Ordner").path
+        let info = try XCTUnwrap(FileChecks.info(path))
+        XCTAssertTrue(TrashRun.isHandable(info, path: path))
+        var mounted = info
+        mounted.st_dev &+= 1
+        XCTAssertFalse(TrashRun.isHandable(mounted, path: path), "another device than its folder: a mount point")
+        let root = try XCTUnwrap(FileChecks.info("/"))
+        XCTAssertFalse(TrashRun.isHandable(root, path: "/"))
+        let linkPath = temp.url.appendingPathComponent("Link").path
+        XCTAssertEqual(symlink(path, linkPath), 0)
+        XCTAssertFalse(TrashRun.isHandable(try XCTUnwrap(FileChecks.info(linkPath)), path: linkPath))
+    }
+
+    func testAnItemThatTurnedIntoALinkBeforeTheRequestIsNotHandedOver() async throws {
+        let finder = FakeFinder(into: nil)
+        let files = try TempFolder()
+        let target = try files.folder("Ziel")
+        let f = try CenterFixture(
+            trasher: RefusingTrasher(inner: FakeTrasher(folder: try files.folder("ours"))) { url in
+                // The second refusal swaps the first refused item for a link to a folder.
+                guard url.lastPathComponent == "root-b" else { return }
+                let first = url.deletingLastPathComponent().appendingPathComponent("root-a")
+                try? FileManager.default.removeItem(at: first)
+                symlink(target.path, first.path)
+            }, finder: finder)
+        try f.files.write("a", "root-a")
+        try f.files.write("b", "root-b")
+
+        let outcome = await f.center.trash([f.url("root-a"), f.url("root-b")], decider: ScriptedDecider())
+
+        XCTAssertEqual(finder.requests.items.map { $0.map(\.lastPathComponent) }, [["root-b"]])
+        XCTAssertEqual(outcome.finder?.changed, [f.url("root-a")])
+        XCTAssertNotNil(FileChecks.info(target), "the link's target is untouched")
+    }
+
     // MARK: - Nothing else goes to the Finder
 
     func testWhileTheAppQuitsTheFinderIsNotAsked() async throws {
