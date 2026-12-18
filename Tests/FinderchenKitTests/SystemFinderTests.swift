@@ -3,12 +3,12 @@ import XCTest
 
 @testable import FinderchenKit
 
-/// The request to the Finder is only built and read here; nothing is sent. `FinderGuard` fails any test that reaches
+/// The request to the Finder is only built and read here; nothing is sent. `ReachGuard` fails any test that reaches
 /// the real send.
 final class SystemFinderTests: XCTestCase {
     override func setUp() {
         super.setUp()
-        FinderGuard.install()
+        ReachGuard.install()
     }
 
     private func code(_ text: String) -> UInt32 {

@@ -31,14 +31,17 @@ public struct EjectError: Error, Equatable {
 public enum Ejector {
     /// Unmounts `volume` (and ejects its disk unless it is a network volume). Never forces the unmount.
     /// Looks the volume up again right before unmounting and refuses when it is no longer the same volume.
-    public static func eject(_ volume: Volume) async throws {
-        try await eject(volume, resolve: { Volumes.volume(at: $0, startupDeviceID: $1) }, startupDevice: { Volumes.startupDeviceID() },
-            unmount: unmount)
+    /// `systemDialogs` false keeps the system's own dialog for a refused unmount off the screen; tests always pass
+    /// it, the app keeps the dialog (it offers "Sofort auswerfen", which finderchen does not).
+    public static func eject(_ volume: Volume, systemDialogs: Bool = true) async throws {
+        try await eject(
+            volume, systemDialogs: systemDialogs, resolve: { Volumes.volume(at: $0, startupDeviceID: $1) },
+            startupDevice: { Volumes.startupDeviceID() }, unmount: unmount)
     }
 
     /// The testable core: `resolve`, `startupDevice` and `unmount` are injected so tests never unmount anything.
     static func eject(
-        _ volume: Volume,
+        _ volume: Volume, systemDialogs: Bool = true,
         resolve: @escaping @Sendable (URL, String?) -> Volume?,
         startupDevice: @escaping @Sendable () -> String?,
         unmount: (URL, FileManager.UnmountOptions) async throws -> Void
@@ -50,7 +53,8 @@ public enum Ejector {
         guard let fresh else { throw EjectError(volumeName: volume.name, reason: .volumeChanged) }
         guard fresh.isEjectable else { throw EjectError(volumeName: volume.name, reason: .notEjectable) }
         guard sameVolume(volume, fresh) else { throw EjectError(volumeName: volume.name, reason: .volumeChanged) }
-        let options: FileManager.UnmountOptions = fresh.isNetwork ? [] : [.allPartitionsAndEjectDisk]
+        var options: FileManager.UnmountOptions = fresh.isNetwork ? [] : [.allPartitionsAndEjectDisk]
+        if !systemDialogs { options.insert(.withoutUI) }
         do {
             try await unmount(fresh.url, options)
         } catch {
@@ -68,11 +72,25 @@ public enum Ejector {
     }
 
     private static func unmount(_ url: URL, _ options: FileManager.UnmountOptions) async throws {
+        let options = realOptions(options)
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             FileManager.default.unmountVolume(at: url, options: options) { error in
                 if let error { continuation.resume(throwing: error) } else { continuation.resume() }
             }
         }
+    }
+
+    private static let isUnderTests = NSClassFromString("XCTestCase") != nil
+    private static let dialogs = ReachCounter()
+    /// How often a real unmount under XCTest asked for the system's dialogs; it got `.withoutUI` all the same.
+    static var systemDialogsUnderTests: Int { dialogs.value }
+
+    /// The options of the real unmount. Under XCTest never with the system's dialogs: they would show on the
+    /// user's screen. Such a request is counted, and the test bundles fail the test that made it.
+    static func realOptions(_ options: FileManager.UnmountOptions) -> FileManager.UnmountOptions {
+        guard isUnderTests, !options.contains(.withoutUI) else { return options }
+        dialogs.increment()
+        return options.union(.withoutUI)
     }
 
     static func makeError(_ error: NSError, volumeName: String) -> EjectError {

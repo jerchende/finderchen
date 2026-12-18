@@ -33,7 +33,7 @@ public struct SystemFinder: FinderTrasher {
     static let timeLimit: TimeInterval = 300
 
     static let isUnderTests = NSClassFromString("XCTestCase") != nil
-    private static let reached = Counter()
+    private static let reached = ReachCounter()
     /// How often the real Finder was asked for under XCTest, where nothing is sent.
     static var reachedUnderTests: Int { reached.value }
 
@@ -88,8 +88,8 @@ public struct SystemFinder: FinderTrasher {
     }
 }
 
-/// A count any thread may raise.
-private final class Counter: @unchecked Sendable {
+/// A count any thread may raise: how often a test reached something outside the app.
+final class ReachCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
 

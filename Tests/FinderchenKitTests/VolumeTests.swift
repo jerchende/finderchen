@@ -3,6 +3,11 @@ import XCTest
 @testable import FinderchenKit
 
 final class VolumeTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        ReachGuard.install()
+    }
+
     /// Whether the process `pid` has `file` open (`lsof -t` prints the ids of all processes that do; Spotlight may
     /// be one of them on a fresh image, so only the holder's own id counts).
     private static func isHeld(_ file: URL, by pid: Int32) -> Bool {
@@ -204,6 +209,30 @@ final class VolumeTests: XCTestCase {
         }
     }
 
+    /// Tests never let the system show its eject dialog on the user's screen: the unmount gets `.withoutUI`.
+    func testWithoutSystemDialogsTheUnmountGetsWithoutUI() async throws {
+        let local = volume("a", device: "disk5", path: "/v/a", identity: "uuid:1")
+        let net = Volume(
+            url: URL(fileURLWithPath: "/v/net"), name: "net", isEjectable: true, isNetwork: true, freeBytes: nil,
+            deviceID: nil, identity: "uuid:N")
+        let recorder = UnmountRecorder()
+        for volume in [local, net] {
+            try await Ejector.eject(volume, systemDialogs: false, resolve: { _, _ in volume }, startupDevice: { "disk0" }) { url, options in
+                recorder.options.append(options)
+            }
+        }
+        XCTAssertEqual(recorder.options, [[.allPartitionsAndEjectDisk, .withoutUI], [.withoutUI]])
+    }
+
+    func testUnderTestsTheRealUnmountNeverShowsTheSystemsDialogAndTheGuardSeesIt() {
+        XCTAssertEqual(Ejector.realOptions([.allPartitionsAndEjectDisk, .withoutUI]), [.allPartitionsAndEjectDisk, .withoutUI])
+        let before = Ejector.systemDialogsUnderTests
+        XCTAssertEqual(Ejector.realOptions([.allPartitionsAndEjectDisk]), [.allPartitionsAndEjectDisk, .withoutUI])
+        XCTAssertEqual(Ejector.systemDialogsUnderTests, before + 1)
+        // The guard reports this test after its end: that report is the point of this test.
+        XCTExpectFailure("the guard reports the real unmount that asked for the system's dialogs")
+    }
+
     private final class UnmountRecorder {
         var urls: [URL] = []
         var options: [FileManager.UnmountOptions] = []
@@ -239,7 +268,7 @@ final class VolumeTests: XCTestCase {
         XCTAssertFalse(volume.isNetwork)
         XCTAssertTrue(volume.isDiskImage)
         XCTAssertNotNil(volume.freeBytes)
-        try await Ejector.eject(volume)
+        try await Ejector.eject(volume, systemDialogs: false)
         XCTAssertNotEqual(
             Volumes.volume(at: image.mountPoint, startupDeviceID: nil)?.deviceID, image.device, "image is still mounted")
     }
@@ -269,7 +298,7 @@ final class VolumeTests: XCTestCase {
 
         try image.assertOwn(volume)
         do {
-            try await Ejector.eject(volume)
+            try await Ejector.eject(volume, systemDialogs: false)
             XCTFail("expected the eject to fail")
         } catch let error as EjectError {
             XCTAssertEqual(error.reason, .systemRefused)

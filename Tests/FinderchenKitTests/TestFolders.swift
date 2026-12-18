@@ -10,7 +10,7 @@ final class TestFolders: NSObject, XCTestObservation, @unchecked Sendable {
         let folders = TestFolders()
         XCTestObservationCenter.shared.addTestObserver(folders)
         // The check that no test talks to the real Finder starts with the first throwaway folder of the bundle.
-        FinderGuard.install()
+        ReachGuard.install()
         return folders
     }()
 
