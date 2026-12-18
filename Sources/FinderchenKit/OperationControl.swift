@@ -18,6 +18,7 @@ public final class OperationControl: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         if !cancelled { paused = true }
+        condition.broadcast()  // ends a wait to retry at once
     }
 
     public func resume() {
@@ -51,6 +52,16 @@ public final class OperationControl: @unchecked Sendable {
     /// Waits while paused; throws `Cancelled` once cancelled.
     public func checkpoint() throws {
         if !waitWhilePaused() { throw Cancelled() }
+    }
+
+    /// Waits up to `seconds` before a step is tried again; a pause or a cancel ends the wait at once. Then, like
+    /// `checkpoint`, it waits while paused and throws `Cancelled` once cancelled.
+    public func waitToRetry(after seconds: TimeInterval) throws {
+        let end = Date(timeIntervalSinceNow: seconds)
+        condition.lock()
+        while !paused && !cancelled && condition.wait(until: end) {}
+        condition.unlock()
+        try checkpoint()
     }
 
     /// Waits while paused and answers whether to go on: `false` after a cancel. For callbacks that cannot throw.

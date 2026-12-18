@@ -36,6 +36,11 @@ public struct TreeCopier {
     /// The item the caller planned to copy. Another one at the source path is `.changed`; a retry that still
     /// finds another one throws `SourceChanged`, so it is never copied under an answer given for the first.
     var expectedRoot: Identity?
+    /// Tries the `mkdir` of the root again when it may pass (R46). The root is always our own partial.
+    var retry: OwnStepRetry?
+    /// The item the user knows, named in place of the root target: the root is our partial, whose name means
+    /// nothing to the user.
+    var shownRoot: URL?
     /// Tests only: runs right before `copyfile` with the target, to stage a race.
     var beforeCopyfile: ((URL) -> Void)?
 
@@ -182,7 +187,8 @@ private final class CopyRun {
             do {
                 try attempt()
                 return true
-            } catch let failure as FileFailure {
+            } catch var failure as FileFailure {
+                if let shown = copier.shownRoot, failure.url.path == root.path { failure.url = shown }
                 switch copier.onFailure(failure) {
                 case .retry: continue
                 case .skip: return false
@@ -286,8 +292,9 @@ private final class CopyRun {
     /// Lists the folder and creates its copy (`0700` until its own rights come last).
     private func startFolder(_ source: Place, to target: Place, info: stat, isRoot: Bool) throws {
         guard let names = OwnTree.names(in: source.path) else { throw FileFailure(url: source.url, errno: errno) }
-        if mkdir(target.path, 0o700) != 0 {
-            let code = errno
+        let make = { mkdir(target.path, 0o700) == 0 ? 0 : errno }
+        let code = isRoot ? try copier.retry?.run("mkdir of a partial", path: target.path, make) ?? make() : make()
+        if code != 0 {
             if code == EEXIST { throw isRoot ? TakenRoot() : FileFailure(url: target.url, reason: .taken) as Error }
             throw FileFailure(url: isRoot ? target.url : source.url, errno: code)
         }

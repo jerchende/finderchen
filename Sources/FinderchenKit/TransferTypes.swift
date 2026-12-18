@@ -78,18 +78,27 @@ public struct OperationEnvironment: Sendable {
     public var canClone: @Sendable (URL, URL) -> Bool
     /// The lasting identity of the folder at a path, which binds an undo step to it; tests replace it.
     public var folderIdentity: @Sendable (String) -> FolderIdentity?
+    /// The wait before one of our own steps is tried again (R46); tests count and hold the tries here.
+    public var retryWait: @Sendable (TimeInterval, OperationControl) throws -> Void
 
     public init(
         trasher: any Trasher, partials: PartialNames,
         isSameVolume: @escaping @Sendable (URL, URL) -> Bool = { sameDevice($0, $1) },
         canClone: @escaping @Sendable (URL, URL) -> Bool = { clonable($0, $1) },
-        folderIdentity: @escaping @Sendable (String) -> FolderIdentity? = { FolderIdentity.read(folder: $0) }
+        folderIdentity: @escaping @Sendable (String) -> FolderIdentity? = { FolderIdentity.read(folder: $0) },
+        retryWait: @escaping @Sendable (TimeInterval, OperationControl) throws -> Void = { try $1.waitToRetry(after: $0) }
     ) {
         self.trasher = trasher
         self.partials = partials
         self.isSameVolume = isSameVolume
         self.canClone = canClone
         self.folderIdentity = folderIdentity
+        self.retryWait = retryWait
+    }
+
+    /// Our own steps of a job with `control`, tried again by themselves.
+    func ownStepRetry(_ control: OperationControl) -> OwnStepRetry {
+        OwnStepRetry(control: control, wait: retryWait)
     }
 
     /// The folder that holds `path`, by `folderIdentity`.

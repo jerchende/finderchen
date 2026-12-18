@@ -31,7 +31,7 @@ final class CenterFixture {
             trasher: trasher ?? FakeTrasher(folder: files.trash), partials: files.partials, isSameVolume: isSameVolume,
             canClone: { source, folder in
                 !source.lastPathComponent.hasPrefix("slow") && OperationEnvironment.clonable(source, folder)
-            }, folderIdentity: folderIdentity)
+            }, folderIdentity: folderIdentity, retryWait: { _, control in try control.checkpoint() })
         center = OperationCenter(
             environment: environment, isAlive: isAlive, now: { ProcessInfo.processInfo.systemUptime },
             progressInterval: progressInterval)

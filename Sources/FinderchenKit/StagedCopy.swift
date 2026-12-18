@@ -19,19 +19,27 @@ struct StagedCopy {
     }
 
     /// Copies the item at `source`, which must still be `expected` (the copier is bound to it), under a fresh
-    /// partial name into `folder`. When the copier throws, nothing of the copy is left.
+    /// partial name into `folder`. When the copier throws, nothing of the copy is left. A failure of the partial
+    /// itself names `shown`, the item the user copies; the `mkdir` of the partial is tried again by `retry`.
     static func make(
-        _ source: String, expected: Identity, into folder: ItemPath, partials: PartialNames, copier: TreeCopier
+        _ source: String, shown: URL, expected: Identity, into folder: ItemPath, partials: PartialNames,
+        copier: TreeCopier, retry: OwnStepRetry
     ) throws -> Staging {
         let name = partials.make()
         let partial = folder.child(name)
         var copier = copier
         copier.expectedRoot = expected
+        copier.retry = retry
+        copier.shownRoot = shown
         let result: CopyResult
         do {
             result = try copier.copy(URL(fileURLWithPath: source), to: partial.url)
-        } catch {
+        } catch var failure as FileFailure {
             partials.release(name)  // the copier leaves nothing behind when it throws
+            if failure.url.path == partial.path { failure.url = shown }
+            throw failure
+        } catch {
+            partials.release(name)
             throw error
         }
         guard !result.entries.isEmpty, let identity = Identity(path: partial.path) else {

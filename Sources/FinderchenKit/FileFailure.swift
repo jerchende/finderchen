@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// A file operation that did not happen, with the reason in terms the UI can explain.
 public struct FileFailure: Error, Equatable, Sendable {
@@ -31,8 +32,10 @@ public struct FileFailure: Error, Equatable, Sendable {
         self.newIsPlaced = newIsPlaced
     }
 
-    /// Maps a POSIX error code; anything unknown is kept as `.other`.
-    public init(url: URL, errno code: Int32) {
+    /// Maps a POSIX error code; anything unknown is kept as `.other`. The step that failed is logged with the
+    /// code: the call site from the default arguments.
+    public init(url: URL, errno code: Int32, file: StaticString = #fileID, line: UInt = #line) {
+        FailureLog.failed(file, line, errno: code, path: url.path)
         self.url = url
         switch code {
         case EEXIST, ENOTEMPTY: reason = .taken
@@ -45,5 +48,21 @@ public struct FileFailure: Error, Equatable, Sendable {
         case EINVAL, EILSEQ: reason = .invalidName
         default: reason = .other(code)
         }
+    }
+}
+
+/// The unified log of failed file steps, so that a refusal the user saw can be traced to the call and its code
+/// (`log show --predicate 'subsystem == "net.erchen.finderchen"'`). Only failures are logged, never successful
+/// work. The path stays private.
+enum FailureLog {
+    private static let log = Logger(subsystem: "net.erchen.finderchen", category: "FileFailure")
+
+    static func failed(_ file: StaticString, _ line: UInt, errno code: Int32, path: String) {
+        log.error("\(file, privacy: .public):\(line, privacy: .public) errno \(code, privacy: .public) \(path, privacy: .private)")
+    }
+
+    /// One of our own steps was refused and will be tried again.
+    static func refusedTry(_ step: StaticString, errno code: Int32, path: String) {
+        log.error("\(step, privacy: .public) refused, trying again: errno \(code, privacy: .public) \(path, privacy: .private)")
     }
 }

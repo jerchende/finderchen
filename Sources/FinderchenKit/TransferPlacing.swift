@@ -155,7 +155,8 @@ extension Transfer {
                 return choice
             })
         let staging = try StagedCopy.make(
-            item.source.path, expected: item.identity, into: item.folder, partials: environment.partials, copier: copier)
+            item.source.path, shown: item.source.url, expected: item.identity, into: item.folder,
+            partials: environment.partials, copier: copier, retry: environment.ownStepRetry(control))
         switch staging {
         case .skipped(let skipped):
             outcome.skipped += skipped.filter { $0.path != item.source.url.path }
@@ -195,10 +196,17 @@ extension Transfer {
     /// The only rename that gives the new item its final name. A move within a volume renames the user's
     /// original, so what lies at its path is compared with the planned item directly before; another item
     /// throws `SourceChanged`, which `place` answers by looking at it afresh. A copy is our partial: its name
-    /// comes from `PartialNames` and only this transfer writes there.
+    /// comes from `PartialNames` and only this transfer writes there: its rename is tried again when refused for
+    /// a moment (R46), and a failure of it names the item the user copies.
     func takeName(_ ready: Ready, of item: PlannedItem, at target: String) throws {
         try requireSource(ready, of: item)
-        try FileMover.move(path: ready.item.path, to: target)
+        guard case .copy(let staged, _) = ready else { return try FileMover.move(path: ready.item.path, to: target) }
+        do {
+            try FileMover.moveOwnPartial(path: staged.item.path, to: target, retry: environment.ownStepRetry(control))
+        } catch var failure as FileFailure {
+            if failure.url.path == staged.item.path { failure.url = item.source.url }
+            throw failure
+        }
     }
 
     /// For a move within a volume: the original must still be the planned item.

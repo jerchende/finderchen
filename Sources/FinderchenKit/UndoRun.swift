@@ -139,14 +139,25 @@ final class UndoRun {
     }
 
     /// The only rename of an item in undo, bound to the item it must be, looked at directly before. A taken
-    /// target is reported as the step's old place.
-    private func move(_ path: String, expected: Identity, to target: String, naming item: URL, _ original: URL) throws {
+    /// target is reported as the step's old place, any other failure as `item`, also when `path` is our partial.
+    /// Our partial's rename (`isOwnPartial`) is tried again when refused for a moment (R46).
+    private func move(
+        _ path: String, expected: Identity, to target: String, naming item: URL, _ original: URL, isOwnPartial: Bool = false
+    ) throws {
         guard let info = FileChecks.info(path) else { throw FileFailure(url: item, reason: .gone) }
         guard Identity(info) == expected else { throw FileFailure(url: item, reason: .changed) }
         do {
-            try FileMover.move(path: path, to: target)
+            if isOwnPartial {
+                try FileMover.moveOwnPartial(path: path, to: target, retry: environment.ownStepRetry(runner.control))
+            } else {
+                try FileMover.move(path: path, to: target)
+            }
         } catch var failure as FileFailure {
-            if failure.reason == .taken { failure.url = original }
+            if failure.reason == .taken {
+                failure.url = original
+            } else if failure.url.path == path {
+                failure.url = item
+            }
             throw failure
         }
     }
@@ -167,12 +178,14 @@ final class UndoRun {
                 return .cancel
             })
         let staging = try StagedCopy.make(
-            now.path, expected: expected, into: folder, partials: environment.partials, copier: copier)
+            now.path, shown: now, expected: expected, into: folder, partials: environment.partials, copier: copier,
+            retry: environment.ownStepRetry(runner.control))
         guard case .staged(let staged) = staging else { throw FileFailure(url: now, reason: .changed) }
         runner.afterStaging?(staged.item.url)
         do {
             try runner.control.checkpoint()  // a cancel before the final name leaves nothing behind
-            try move(staged.item.path, expected: staged.identity, to: originalPath, naming: now, original)
+            try move(
+                staged.item.path, expected: staged.identity, to: originalPath, naming: now, original, isOwnPartial: true)
         } catch {
             staged.discard(environment.partials)
             addBytes(-bytes)
