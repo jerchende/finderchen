@@ -9,9 +9,10 @@ public struct FileFailure: Error, Equatable, Sendable {
         /// The target folder of a transfer is not the folder that was checked when the job was made: it was
         /// renamed, replaced or swapped for a link meanwhile.
         case targetChanged
-        /// Undo of a move: the folder at the item's old place is not the folder it came from any more (renamed,
-        /// and another one made under its name).
-        case originChanged
+        /// Undo of a move: the folder at the item's old place (`url`) cannot be told to be the one the item came from
+        /// (another identity, or none to read): replaced, or brought back as a copy from another volume (R47). The
+        /// item stays at `itemAt`.
+        case originChanged(itemAt: URL)
         /// The place lies on a volume that is being ejected; the volume's name.
         case ejecting(String)
         case other(Int32)

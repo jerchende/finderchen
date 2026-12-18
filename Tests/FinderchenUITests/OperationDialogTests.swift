@@ -148,6 +148,19 @@ final class OperationDialogTests: XCTestCase {
             "„A.txt“ gibt es hier schon. Was am Ziel lag, liegt jetzt als „A 2.txt“ daneben; das Neue ist noch nicht abgelegt.")
     }
 
+    /// R47: an undo refused because the folder the item came from is not there as it was says where the item stays
+    /// and why, without claiming the user swapped the folder: our own undo may have brought it back as a copy.
+    func testARefusedUndoOfAMoveSaysWhereTheItemStays() {
+        let failure = FileFailure(
+            url: URL(fileURLWithPath: "/demo/Tree/Sub"), reason: .originChanged(itemAt: URL(fileURLWithPath: "/demo/Ablage/b.txt")))
+        XCTAssertEqual(
+            Strings.message(for: failure),
+            "„b.txt“ bleibt in „Ablage“ liegen: In „Sub“ erkennt finderchen den Ordner nicht wieder, aus dem es kam. Meist wurde er ersetzt oder als Kopie von einem anderen Laufwerk zurückgeholt.")
+        let trashed = FileFailure(
+            url: URL(fileURLWithPath: "/demo/Tree"), reason: .originChanged(itemAt: URL(fileURLWithPath: "/demo/.Trash/a.txt")))
+        XCTAssertTrue(Strings.message(for: trashed).hasPrefix("„a.txt“ bleibt im Papierkorb liegen: "))
+    }
+
     func testDeletingForGoodNamesWhatAndHasCancelOnEnterAndEsc() {
         let one = DialogContent.deletion([URL(fileURLWithPath: "/demo/a.txt")])
         XCTAssertEqual(one.title, "„a.txt“ endgültig löschen?")

@@ -214,6 +214,13 @@ extension Strings {
 
     private static func quoted(_ name: String) -> String { "\u{201E}\(FileNames.shown(name))\u{201C}" }
 
+    /// Where an item lies, by its folder's name; the Trash by its own name, not ".Trash" or ".Trashes".
+    private static func lyingPlace(of item: URL) -> String {
+        let folders = item.deletingLastPathComponent().pathComponents
+        if folders.contains(".Trash") || folders.contains(".Trashes") { return "im Papierkorb" }
+        return "in \(quoted(item.deletingLastPathComponent().lastPathComponent))"
+    }
+
     /// After a rename the file is no longer in the list: hidden by the filter, or a dot name while hidden files
     /// are not shown.
     static func hiddenByFilter(_ name: String) -> String { "\(quoted(name)) ist vom Filter verdeckt." }
@@ -265,8 +272,10 @@ extension Strings {
         case .noTrash: return "Auf diesem Laufwerk gibt es keinen Papierkorb für \(file)."
         case .targetChanged:
             return "\(file) ist nicht mehr der Ordner, der beim Start das Ziel war. Ab da wurde nichts mehr verändert."
-        case .originChanged:
-            return "\(file) ist nicht mehr der Ordner, aus dem das Objekt kam. Darum legt finderchen nichts dorthin zurück."
+        case let .originChanged(item):
+            // True in every case of R47: the identity differs or cannot be read, so "erkennt nicht wieder", and the
+            // usual causes as "meist".
+            return "\(quoted(item.lastPathComponent)) bleibt \(lyingPlace(of: item)) liegen: In \(file) erkennt finderchen den Ordner nicht wieder, aus dem es kam. Meist wurde er ersetzt oder als Kopie von einem anderen Laufwerk zurückgeholt."
         case .unsupportedKind: return "\(file) ist von einer Art, die finderchen nicht bearbeiten kann."
         case let .ejecting(volume): return "\(quoted(volume)) wird gerade ausgeworfen."
         case let .other(code):

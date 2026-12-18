@@ -70,7 +70,7 @@ struct UndoCheck {
         let folderOnDisk = try requireFolder(folderPath, naming: folderURL)
         // A folder on disk must be the one the item came from; one that undo creates again is its own.
         if folderOnDisk, case .disk = place(folderPath, follow: true) {
-            try Self.requireOrigin(folder, now: environment.folderIdentity(folderPath), naming: folderURL)
+            try Self.requireOrigin(folder, now: environment.folderIdentity(folderPath), naming: folderURL, item: now)
         }
         switch place(originalPath, follow: false) {
         case .free:
@@ -157,9 +157,10 @@ struct UndoCheck {
 
     /// Ruling R47: a step bound to a folder goes back only when the folder there now is shown to be that folder.
     /// Another identity, or one that cannot be read, refuses it. A step bound to none goes by path (R44).
-    static func requireOrigin(_ folder: FolderIdentity?, now: FolderIdentity?, naming url: URL) throws {
+    /// `item` is where the step's item lies, and stays.
+    static func requireOrigin(_ folder: FolderIdentity?, now: FolderIdentity?, naming url: URL, item: URL) throws {
         guard let folder, now != folder else { return }
-        throw FileFailure(url: url, reason: .originChanged)
+        throw FileFailure(url: url, reason: .originChanged(itemAt: item))
     }
 
     /// The folder part of a path, with its bytes as they are.

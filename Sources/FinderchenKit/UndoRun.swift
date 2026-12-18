@@ -117,7 +117,7 @@ final class UndoRun {
             throw FileFailure(url: original.deletingLastPathComponent(), reason: .gone)
         }
         try UndoCheck.requireOrigin(
-            folder, now: environment.folderIdentity(folderPath), naming: original.deletingLastPathComponent())
+            folder, now: environment.folderIdentity(folderPath), naming: original.deletingLastPathComponent(), item: now)
         if let there = FileChecks.info(originalPath), Identity(there) != expected {
             throw FileFailure(url: original, reason: .taken)
         }

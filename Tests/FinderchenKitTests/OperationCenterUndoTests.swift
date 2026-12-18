@@ -94,11 +94,11 @@ final class OperationCenterUndoTests: XCTestCase {
         XCTAssertNil(outcome.failure, name, file: file, line: line)
     }
 
-    /// Refused by rule 2: the folder at the old place is not the one the item came from.
+    /// Refused by rule 2: the folder at the old place is not the one the item came from; the item stays at `item`.
     private func assertRefused(
-        _ outcome: OperationOutcome?, folder: String, file: StaticString = #filePath, line: UInt = #line
+        _ outcome: OperationOutcome?, folder: String, item: URL, file: StaticString = #filePath, line: UInt = #line
     ) {
-        XCTAssertEqual(outcome?.failure?.reason, .originChanged, "refused", file: file, line: line)
+        XCTAssertEqual(outcome?.failure?.reason.stayingItem, item.path, "refused", file: file, line: line)
         XCTAssertEqual(outcome?.failure?.url.lastPathComponent, folder, file: file, line: line)
     }
 
@@ -114,13 +114,13 @@ final class OperationCenterUndoTests: XCTestCase {
         try await assertUndone(f, "undo 2")
         XCTAssertTrue(f.files.exists("src/Tree"), "Tree is back")
         let first = try await undo(f, "undo 1")
-        assertRefused(first, folder: "Tree")
+        assertRefused(first, folder: "Tree", item: f.url("dst/a.txt"))
         XCTAssertFalse(first.undoGivenUp)
         XCTAssertFalse(f.files.exists("src/Tree/a.txt"))
         XCTAssertEqual(f.files.text("dst/a.txt"), "a", "the item stays where it lies")
         XCTAssertEqual(f.center.undoAction, .move(1), "the entry stays")
         let again = try await undo(f, "undo 1 again")
-        assertRefused(again, folder: "Tree")
+        assertRefused(again, folder: "Tree", item: f.url("dst/a.txt"))
         XCTAssertTrue(again.undoGivenUp)
         XCTAssertNil(f.center.undoAction)
         XCTAssertEqual(f.files.text("dst/a.txt"), "a")
@@ -139,7 +139,7 @@ final class OperationCenterUndoTests: XCTestCase {
         await moveAcross(f, [("src/Tree", "dst2")])
         try await assertUndone(f, "undo 2")
         XCTAssertEqual(f.files.text("src/Tree/new.txt"), "n", "the new Tree is back")
-        assertRefused(try await undo(f, "undo 1"), folder: "Tree")
+        assertRefused(try await undo(f, "undo 1"), folder: "Tree", item: f.url("dst/a.txt"))
         XCTAssertFalse(f.files.exists("src/Tree/a.txt"), "not put into another folder of the same name")
         XCTAssertEqual(f.files.text("dst/a.txt"), "a")
     }
@@ -163,7 +163,7 @@ final class OperationCenterUndoTests: XCTestCase {
         hold.release()
         let outcomes = await within("both ended") { [await first.value, await second.value] }
         XCTAssertNil(try XCTUnwrap(outcomes?[0]).failure, "Tree is back")
-        assertRefused(outcomes?[1] ?? nil, folder: "Tree")
+        assertRefused(outcomes?[1] ?? nil, folder: "Tree", item: f.url("dst/a.txt"))
         XCTAssertFalse(f.files.exists("src/Tree/a.txt"))
         XCTAssertEqual(f.files.text("dst/a.txt"), "a")
     }
@@ -182,7 +182,7 @@ final class OperationCenterUndoTests: XCTestCase {
         try await assertUndone(f, "undo 2")
         XCTAssertEqual(f.files.text("src/Tree/Sub/new.txt"), "n", "the new Sub is back")
         XCTAssertTrue(f.files.exists("src/Tree/SubOld"))
-        assertRefused(try await undo(f, "undo 1"), folder: "Sub")
+        assertRefused(try await undo(f, "undo 1"), folder: "Sub", item: f.url("dst/b.txt"))
         XCTAssertFalse(f.files.exists("src/Tree/Sub/b.txt"), "not put into the folder that took the name")
         XCTAssertEqual(f.files.text("dst/b.txt"), "b")
     }
@@ -199,7 +199,7 @@ final class OperationCenterUndoTests: XCTestCase {
         try f.files.write("n", "dst2/Tree/Sub/new.txt")
         XCTAssertEqual(rmdir(f.url("dst2/Tree/SubOld").path), 0)
         try await assertUndone(f, "undo 2")
-        assertRefused(try await undo(f, "undo 1"), folder: "Sub")
+        assertRefused(try await undo(f, "undo 1"), folder: "Sub", item: f.url("dst/b.txt"))
         XCTAssertFalse(f.files.exists("src/Tree/Sub/b.txt"), "not put into the replacement")
         XCTAssertEqual(f.files.text("dst/b.txt"), "b")
     }
@@ -216,7 +216,7 @@ final class OperationCenterUndoTests: XCTestCase {
         XCTAssertTrue(f.files.exists("dst2/Tree/Sub"))
         try await assertUndone(f, "undo 2")
         XCTAssertTrue(f.files.exists("src/Tree/Sub"))
-        assertRefused(try await undo(f, "undo 1"), folder: "Sub")
+        assertRefused(try await undo(f, "undo 1"), folder: "Sub", item: f.url("dst/b.txt"))
         XCTAssertFalse(f.files.exists("src/Tree/Sub/b.txt"))
         XCTAssertEqual(f.files.text("dst/b.txt"), "b")
     }
@@ -255,7 +255,7 @@ final class OperationCenterUndoTests: XCTestCase {
         try f.files.temp.folder("dst2")
         await moveAcross(f, [("src/Tree/Sub/b.txt", "dst"), ("src/Tree", "dst2")])
         try await assertUndone(f, "undo 2")
-        assertRefused(try await undo(f, "undo 1"), folder: "Sub")
+        assertRefused(try await undo(f, "undo 1"), folder: "Sub", item: f.url("dst/b.txt"))
         XCTAssertEqual(f.files.text("dst/b.txt"), "b")
     }
 
@@ -275,7 +275,8 @@ final class OperationCenterUndoTests: XCTestCase {
             XCTAssertNil(moved.failure, source.lastPathComponent)
         }
         try await assertUndone(f, "Tree")
-        assertRefused(try await undo(f, "a.txt"), folder: "Tree")
+        assertRefused(
+            try await undo(f, "a.txt"), folder: "Tree", item: image.mountPoint.appendingPathComponent("a.txt"))
         XCTAssertFalse(f.files.exists("src/Tree/a.txt"))
         XCTAssertTrue(FileManager.default.fileExists(atPath: image.mountPoint.appendingPathComponent("a.txt").path))
     }

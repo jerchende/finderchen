@@ -252,3 +252,11 @@ final class Flag: @unchecked Sendable {
         set { lock.lock(); value = newValue; lock.unlock() }
     }
 }
+
+extension FileFailure.Reason {
+    /// For `.originChanged`: the path of the item that stays where it lies; `nil` for any other reason.
+    var stayingItem: String? {
+        if case .originChanged(let item) = self { return item.path }
+        return nil
+    }
+}

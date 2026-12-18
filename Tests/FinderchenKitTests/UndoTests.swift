@@ -71,7 +71,7 @@ final class UndoTests: XCTestCase {
         let (remaining, outcome) = f.undo(entry)
 
         XCTAssertEqual(remaining, entry, "the step stays")
-        XCTAssertEqual(outcome.failure?.reason, .originChanged)
+        XCTAssertEqual(outcome.failure?.reason.stayingItem, f.url("dst/A.txt").path)
         XCTAssertEqual(outcome.failure?.url.path, f.url("src").path)
         XCTAssertEqual(treeSnapshot(f.root), before, "nothing touched")
     }
@@ -91,7 +91,7 @@ final class UndoTests: XCTestCase {
             }
         }
 
-        XCTAssertEqual(outcome.failure?.reason, .originChanged)
+        XCTAssertEqual(outcome.failure?.reason.stayingItem, f.url("dst/A.txt").path)
         XCTAssertEqual(outcome.failure?.url.path, f.url("src").path)
         XCTAssertEqual(remaining?.steps.count, 1, "the step of A.txt stays")
         XCTAssertTrue(f.exists("dst/A.txt"))
@@ -143,7 +143,7 @@ final class UndoTests: XCTestCase {
         let (remaining, outcome) = f.undo(entry)
 
         XCTAssertEqual(remaining, entry, "the step stays")
-        XCTAssertEqual(outcome.failure?.reason, .originChanged)
+        XCTAssertEqual(outcome.failure?.reason.stayingItem, f.url("dst/A.txt").path)
         XCTAssertEqual(outcome.failure?.url.path, f.url("src").path)
         XCTAssertEqual(treeSnapshot(f.root), before, "nothing touched")
     }
