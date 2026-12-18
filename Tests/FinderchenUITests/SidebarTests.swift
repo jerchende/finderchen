@@ -884,7 +884,7 @@ final class SidebarEjectTests: XCTestCase {
         // From here every change of the source is written down: a later query would put things right again, so
         // only the list at each change shows whether the stale answer was ever taken.
         var listsSeen: [[Volume]] = []
-        source.observe(self) { listsSeen.append(source.volumes) }
+        source.observe(self) { [unowned source] in listsSeen.append(source.volumes) }
         hold.open()
         // The stale answer has come in and been dealt with when no query runs or waits to run any more.
         waitUntil { running.value >= 2 && !source.isQueryingVolumesForTests }
