@@ -17,17 +17,25 @@ final class DialogLayoutTests: XCTestCase {
         _ = NSApplication.shared
     }
 
-    private func conflict(_ name: String) -> DialogContent {
+    private func conflict(_ name: String, folders: Bool = false) -> DialogContent {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
-        let target = FileFacts(url: URL(fileURLWithPath: "/demo/" + name), kind: .file, size: 3, modified: now)
-        let source = FileFacts(url: URL(fileURLWithPath: "/demo/" + name), kind: .file, size: 1_200, modified: now + 60)
-        return .conflict(Conflict(source: source, target: target, pair: .files, hasMore: true), now: now)
+        let kind: FileItem.Kind = folders ? .folder : .file
+        let target = FileFacts(url: URL(fileURLWithPath: "/demo/" + name), kind: kind, size: 3, modified: now)
+        let source = FileFacts(url: URL(fileURLWithPath: "/demo/" + name), kind: kind, size: 1_200, modified: now + 60)
+        return .conflict(Conflict(source: source, target: target, pair: folders ? .folders : .files, hasMore: true), now: now)
+    }
+
+    /// What the button row needs at least: every button at its own width, with the gaps.
+    private func rowNeed(_ panel: DialogPanel) -> CGFloat {
+        panel.buttons.map(\.intrinsicContentSize.width).reduce(0, +) + CGFloat(panel.buttons.count - 1) * 8
     }
 
     private var samples: [(name: String, content: DialogContent)] {
         [
             ("conflict-short", conflict("Liste.txt")),
             ("conflict-long", conflict(Self.longName)),
+            ("folders-short", conflict("Fotos", folders: true)),
+            ("folders-long", conflict(String(Self.longName.dropLast(4)), folders: true)),
             ("failure", .failure(FileFailure(url: URL(fileURLWithPath: "/demo/Bericht.pdf"), reason: .noPermission), during: .trash)),
             ("deletion", .deletion(["a.txt", "Bilder", Self.longName].map { URL(fileURLWithPath: "/demo/" + $0) })),
             ("quit", Quitter.question(.copying)),
@@ -84,7 +92,7 @@ final class DialogLayoutTests: XCTestCase {
     func testNothingReachesOutOfThePanel() throws {
         for (name, content) in samples {
             let (panel, view) = try laidOut(content)
-            let inner = view.bounds.insetBy(dx: 20 - 3, dy: 20 - 3)
+            let inner = view.bounds.insetBy(dx: 20, dy: 20 - 3)
             for child in descendants(of: view) where !(child.superview is NSButton || child.superview is NSTextField || child.superview is NSImageView) {
                 guard child is NSTextField || child is NSButton || child is NSImageView else { continue }
                 let frame = child.convert(child.bounds, to: view)
@@ -93,7 +101,11 @@ final class DialogLayoutTests: XCTestCase {
             XCTAssertEqual(panel.frame.size, view.frame.size, "\(name): no empty title strip")
             XCTAssertEqual(panel.titleVisibility, .hidden, name)
             XCTAssertGreaterThanOrEqual(view.frame.width, DialogPanel.minWidth, name)
-            XCTAssertLessThanOrEqual(view.frame.width, DialogPanel.maxWidth, name)
+            XCTAssertLessThanOrEqual(view.frame.width, max(DialogPanel.maxWidth, rowNeed(panel) + 40), name)
+            for button in panel.buttons {
+                XCTAssertGreaterThanOrEqual(
+                    button.frame.width + 0.5, button.intrinsicContentSize.width, "\(name): „\(button.title)“ is not cut")
+            }
         }
     }
 

@@ -186,7 +186,8 @@ final class SheetPresenter: DialogPresenter {
 
 /// The views of one dialog. Enter presses the default button, Esc the cancel button.
 final class DialogPanel: NSPanel {
-    /// The panel grows with its content between these widths; longer names wrap or are cut in the middle.
+    /// The panel grows with its content between these widths; longer names wrap or are cut in the middle. Only a
+    /// button row that needs more widens it further.
     static let minWidth: CGFloat = 420
     static let maxWidth: CGFloat = 560
 
@@ -254,8 +255,11 @@ final class DialogPanel: NSPanel {
     private static let margin: CGFloat = 20
     private static let iconSize: CGFloat = 48
     private static let iconGap: CGFloat = 16
+    /// A text field's frame reaches this far beyond its text on either side (the inset of its cell); the column
+    /// keeps it so that no frame lies in the margins.
+    private static let fieldInset: CGFloat = 2
     /// The widest the text beside the icon gets.
-    private static let textWidth = maxWidth - 2 * margin - iconSize - iconGap
+    private static let textWidth = maxWidth - 2 * margin - iconSize - iconGap - 2 * fieldInset
 
     /// A text as wide as one line of it, up to the widest the column gets; beyond that it wraps. The width is
     /// fixed here because a wrapping text has no width of its own for the layout, so the panel would not grow for
@@ -327,6 +331,9 @@ final class DialogPanel: NSPanel {
         let container = NSView()
         for view in [icon, column, row] as [NSView] { container.addSubview(view) }
         let margin = Self.margin
+        // The buttons are never cut: with many of them (two folders: five) the panel grows past `maxWidth`.
+        let widest = max(Self.maxWidth, ceil(row.fittingSize.width) + 2 * margin)
+        for button in buttons { button.setContentCompressionResistancePriority(.required, for: .horizontal) }
         let narrow = container.widthAnchor.constraint(equalToConstant: Self.minWidth)
         // Only as narrow as the content allows.
         narrow.priority = .defaultLow
@@ -335,16 +342,16 @@ final class DialogPanel: NSPanel {
             icon.heightAnchor.constraint(equalToConstant: Self.iconSize),
             icon.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: margin),
             icon.topAnchor.constraint(equalTo: container.topAnchor, constant: margin),
-            column.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: Self.iconGap),
+            column.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: Self.iconGap + Self.fieldInset),
             column.topAnchor.constraint(equalTo: container.topAnchor, constant: margin),
-            column.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -margin),
+            column.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -margin - Self.fieldInset),
             row.topAnchor.constraint(greaterThanOrEqualTo: column.bottomAnchor, constant: margin),
             row.topAnchor.constraint(greaterThanOrEqualTo: icon.bottomAnchor, constant: margin),
             row.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -margin),
             row.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: margin),
             row.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -margin),
             container.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.minWidth),
-            container.widthAnchor.constraint(lessThanOrEqualToConstant: Self.maxWidth),
+            container.widthAnchor.constraint(lessThanOrEqualToConstant: widest),
             narrow,
         ])
         contentView = container
