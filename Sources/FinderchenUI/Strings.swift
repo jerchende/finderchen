@@ -233,7 +233,15 @@ extension Strings {
     static func message(for failure: FileFailure) -> String {
         let text = reasonMessage(for: failure)
         guard let held = failure.heldAs else { return text }
-        return "\(text) Das alte Objekt bleibt darum als \(quoted(held.lastPathComponent)) neben dem neuen liegen."
+        let name = quoted(held.lastPathComponent)
+        if failure.reason == .changed {
+            // Never "nothing was touched": the old item already waits under its numbered name.
+            return failure.newIsPlaced
+                ? "\(name) hat sich verändert, seit du dem Löschen zugestimmt hast. Es wurde darum nicht gelöscht und liegt neben dem neuen."
+                : "Beim Ersetzen hat sich etwas verändert. Was am Ziel lag, liegt jetzt als \(name) daneben; das Neue ist noch nicht abgelegt."
+        }
+        guard failure.newIsPlaced else { return text }
+        return "\(text) Das alte Objekt bleibt darum als \(name) neben dem neuen liegen."
     }
 
     private static func reasonMessage(for failure: FileFailure) -> String {
@@ -589,6 +597,8 @@ extension Strings {
     }
 
     static let failureQuestion = "Nochmal versuchen, nur dies überspringen oder den ganzen Vorgang abbrechen?"
+    /// When trying again would change nothing.
+    static let failureQuestionWithoutRetry = "Nur dies überspringen oder den ganzen Vorgang abbrechen?"
 
     /// The question before deleting for good on a volume without Trash.
     static func confirmDeletion(_ urls: [URL]) -> String {

@@ -93,13 +93,22 @@ struct DialogContent: Equatable {
     /// The one place that builds the failure dialog of a job, for every kind and reason. A later stage adds a
     /// button here for the Trash without the rights (`.trash`, `.noPermission`).
     static func failure(_ failure: FileFailure, during job: JobKind) -> DialogContent {
-        DialogContent(
-            title: Strings.message(for: failure), detail: Strings.failureQuestion,
-            buttons: [
+        // An old item that changed after the new one took its place stays as it is whatever is tried again.
+        let retryHelps = !(failure.reason == .changed && failure.heldAs != nil && failure.newIsPlaced)
+        let buttons =
+            retryHelps
+            ? [
                 Button(title: Strings.retry, choice: .retry, isDefault: true),
                 Button(title: Strings.skip, choice: .skip),
                 Button(title: Strings.cancel, choice: .cancel, isCancel: true),
-            ])
+            ]
+            : [
+                Button(title: Strings.skip, choice: .skip, isDefault: true),
+                Button(title: Strings.cancel, choice: .cancel, isCancel: true),
+            ]
+        return DialogContent(
+            title: Strings.message(for: failure),
+            detail: retryHelps ? Strings.failureQuestion : Strings.failureQuestionWithoutRetry, buttons: buttons)
     }
 
     /// Deleting for good is never reached by Enter or Esc.

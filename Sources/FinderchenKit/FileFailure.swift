@@ -15,14 +15,17 @@ public struct FileFailure: Error, Equatable, Sendable {
 
     public var url: URL
     public var reason: Reason
-    /// Set when the old item of a replacement on a volume without Trash could not go and waits under this
-    /// visible name beside the new one: the message says where it lies.
+    /// Set when the old item of a replacement on a volume without Trash waits under this visible name: the
+    /// message says where it lies.
     public var heldAs: URL?
+    /// With `heldAs`: whether the new item has its place already, so that only deleting the old one is left.
+    public var newIsPlaced = true
 
-    public init(url: URL, reason: Reason, heldAs: URL? = nil) {
+    public init(url: URL, reason: Reason, heldAs: URL? = nil, newIsPlaced: Bool = true) {
         self.url = url
         self.reason = reason
         self.heldAs = heldAs
+        self.newIsPlaced = newIsPlaced
     }
 
     /// Maps a POSIX error code; anything unknown is kept as `.other`.

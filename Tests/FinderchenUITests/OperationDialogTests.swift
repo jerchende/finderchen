@@ -120,6 +120,31 @@ final class OperationDialogTests: XCTestCase {
         XCTAssertEqual(DialogContent.failure(rights, during: .trash).title, "Dir fehlen die Rechte, um „x“ zu ändern.")
     }
 
+    /// The old item of a replacement waits under its numbered name: the text says where, never "nichts angefasst",
+    /// and "Nochmal" is offered only where it does something.
+    func testAHeldItemThatChangedSaysWhereItLies() {
+        let held = URL(fileURLWithPath: "/demo/A 2.txt")
+        let afterNew = DialogContent.failure(FileFailure(url: held, reason: .changed, heldAs: held), during: .transfer(.copy))
+        XCTAssertEqual(
+            afterNew.title,
+            "„A 2.txt“ hat sich verändert, seit du dem Löschen zugestimmt hast. Es wurde darum nicht gelöscht und liegt neben dem neuen.")
+        XCTAssertEqual(afterNew.buttons.map(\.title), ["Überspringen", "Abbrechen"], "a retry would do nothing")
+        XCTAssertEqual(afterNew.defaultButton?.choice, .skip)
+        XCTAssertEqual(afterNew.detail, "Nur dies überspringen oder den ganzen Vorgang abbrechen?")
+        XCTAssertEqual(afterNew.cancelButton?.choice, .cancel)
+
+        let beforeNew = DialogContent.failure(
+            FileFailure(url: held, reason: .changed, heldAs: held, newIsPlaced: false), during: .transfer(.move))
+        XCTAssertEqual(
+            beforeNew.title,
+            "Beim Ersetzen hat sich etwas verändert. Was am Ziel lag, liegt jetzt als „A 2.txt“ daneben; das Neue ist noch nicht abgelegt.")
+        XCTAssertEqual(beforeNew.buttons.map(\.title), ["Nochmal", "Überspringen", "Abbrechen"], "a retry places the new item")
+
+        // Another reason before the new item stands: no word about "beside the new one".
+        let taken = FileFailure(url: held, reason: .taken, heldAs: held, newIsPlaced: false)
+        XCTAssertEqual(Strings.message(for: taken), "„A 2.txt“ gibt es hier schon.")
+    }
+
     func testDeletingForGoodNamesWhatAndHasCancelOnEnterAndEsc() {
         let one = DialogContent.deletion([URL(fileURLWithPath: "/demo/a.txt")])
         XCTAssertEqual(one.title, "„a.txt“ endgültig löschen?")

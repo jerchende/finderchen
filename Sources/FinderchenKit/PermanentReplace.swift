@@ -54,7 +54,7 @@ extension Transfer {
         try FileMover.move(path: old.path, to: place.path)
         // Whatever lies there now stays visible unless it is still the agreed item.
         guard let identity = Identity(path: place.path), agreed.matches(place, sameIdentity: false) else {
-            throw FileFailure(url: place.url, reason: .changed)
+            throw FileFailure(url: place.url, reason: .changed, heldAs: place.url, newIsPlaced: false)
         }
         let held = Hold(item: place, identity: identity, agreed: agreed)
         beforeTakingOldName?(old.url)
@@ -65,7 +65,8 @@ extension Transfer {
             if bringBack(held, to: old) { throw error }
             // A retry finishes the replacement with it while it is unchanged. The failure says where it lies.
             hold = held
-            throw FileFailure(url: place.url, reason: (error as? FileFailure)?.reason ?? .changed)
+            throw FileFailure(
+                url: place.url, reason: (error as? FileFailure)?.reason ?? .changed, heldAs: place.url, newIsPlaced: false)
         }
         deleteHeld(held)
         return .placed(old)
@@ -84,10 +85,12 @@ extension Transfer {
             // Another item at the source: the old item goes back to its name, or stays visible where it is.
             if bringBack(held, to: item.target) { throw SourceChanged() }
             hold = held
-            throw FileFailure(url: held.item.url, reason: .changed)
+            throw FileFailure(url: held.item.url, reason: .changed, heldAs: held.item.url, newIsPlaced: false)
         } catch {
             hold = held
-            throw FileFailure(url: held.item.url, reason: (error as? FileFailure)?.reason ?? .other(0))
+            throw FileFailure(
+                url: held.item.url, reason: (error as? FileFailure)?.reason ?? .other(0), heldAs: held.item.url,
+                newIsPlaced: false)
         }
         deleteHeld(held)
         return .placed(item.target)
@@ -98,7 +101,8 @@ extension Transfer {
     private func deleteHeld(_ held: Hold) {
         while true {
             guard Identity(path: held.item.path) == held.identity, held.agreed.matches(held.item, sameIdentity: false) else {
-                let failure = FileFailure(url: held.item.url, reason: .changed)
+                // The new item stands; only skip or cancel are offered, a retry would change nothing.
+                let failure = FileFailure(url: held.item.url, reason: .changed, heldAs: held.item.url)
                 if case .cancel = decider.handle(failure) {
                     cancellingFailure = failure
                     control.cancel()
