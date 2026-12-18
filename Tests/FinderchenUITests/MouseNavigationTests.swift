@@ -90,6 +90,35 @@ final class MouseNavigationTests: XCTestCase {
         XCTAssertNil(s.window.renameSession)
     }
 
+    /// A sheet on the window: the buttons and the swipe do nothing, like the menu commands that the sheet blocks.
+    /// The sheet is the seam's answer: a real one would put the window on screen.
+    func testNothingStepsWhileASheetIsAttached() throws {
+        let s = try setup()
+        let window = try XCTUnwrap(s.window.window as? BrowserWindow)
+        var sheet = true
+        window.hasSheet = { sheet }
+        try press(3, in: s.window)
+        window.swiped(deltaX: 1)
+        drainMainQueue()
+        XCTAssertTrue(s.window.model.requestedFolder.isSamePlace(as: s.sub))
+        XCTAssertTrue(s.window.history.canGoBack)
+        sheet = false
+        window.swiped(deltaX: 1)
+        s.window.waitForRows(of: s.a)
+        try press(4, in: s.window)
+        s.window.waitForRows(of: s.sub)
+    }
+
+    func testTheWindowHandsASwipeOn() throws {
+        let s = try setup()
+        let window = try XCTUnwrap(s.window.window as? BrowserWindow)
+        XCTAssertFalse(window.hasSheet(), "no sheet on a new window")
+        window.swiped(deltaX: 1)
+        s.window.waitForRows(of: s.a)
+        window.swiped(deltaX: -1)
+        s.window.waitForRows(of: s.sub)
+    }
+
     func testASwipeStepsLikeTheButtons() throws {
         let s = try setup()
         s.window.swiped(deltaX: 1)

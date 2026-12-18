@@ -8,6 +8,9 @@ final class BrowserWindow: NSWindow {
     /// key or not, so it steps through the history of that window.
     var onMouseStep: ((BrowserWindowController.Direction) -> Void)?
     var onSwipe: ((CGFloat) -> Void)?
+    /// A sheet blocks the window's commands, so the buttons and the swipe wait too. A seam: attaching a real sheet
+    /// puts the window on screen, which no test does.
+    lazy var hasSheet: () -> Bool = { [unowned self] in attachedSheet != nil }
 
     override func sendEvent(_ event: NSEvent) {
         switch event.type {
@@ -15,7 +18,7 @@ final class BrowserWindow: NSWindow {
         default: break
         }
         if event.type == .otherMouseDown, let direction = Self.step(ofButton: event.buttonNumber) {
-            onMouseStep?(direction)
+            if !hasSheet() { onMouseStep?(direction) }
             return
         }
         super.sendEvent(event)
@@ -31,7 +34,13 @@ final class BrowserWindow: NSWindow {
 
     /// A three-finger swipe that the system hands on as a swipe, when no view took it.
     override func swipe(with event: NSEvent) {
-        onSwipe?(event.deltaX)
+        swiped(deltaX: event.deltaX)
+    }
+
+    /// What a swipe does, apart from the event: a test cannot make a swipe event without a trackpad.
+    func swiped(deltaX: CGFloat) {
+        guard !hasSheet() else { return }
+        onSwipe?(deltaX)
     }
 
     /// A key that nothing in the window took: AppKit's beep, through the app's one place for sounds.
