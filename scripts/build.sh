@@ -18,10 +18,12 @@ xcodebuild \
 
 rm -rf build/finderchen.app
 cp -R build/DerivedData/Build/Products/Release/finderchen.app build/
-if [ -n "${CODE_SIGN_IDENTITY:-}" ]; then
-    codesign --force --options runtime --timestamp=none --sign "$CODE_SIGN_IDENTITY" build/finderchen.app
-    codesign --verify --strict build/finderchen.app
-else
-    echo "Hinweis: Ohne CODE_SIGN_IDENTITY wird ad hoc signiert. Der Vollzugriff auf die Festplatte muss dann nach jedem Build neu erteilt werden."
+# Signed here in both cases, always with the entitlements: under the Hardened Runtime finderchen may not send Apple
+# Events (to the Finder, for the Trash without rights) without them.
+if [ -z "${CODE_SIGN_IDENTITY:-}" ]; then
+    echo "Hinweis: Ohne CODE_SIGN_IDENTITY wird ad hoc signiert. Der Vollzugriff auf die Festplatte und die Erlaubnis, den Finder zu steuern, müssen dann nach jedem Build neu erteilt werden."
 fi
+codesign --force --options runtime --timestamp=none --entitlements App/finderchen.entitlements \
+    --sign "${CODE_SIGN_IDENTITY:--}" build/finderchen.app
+codesign --verify --strict build/finderchen.app
 echo "Built: $(pwd)/build/finderchen.app"

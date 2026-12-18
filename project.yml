@@ -13,7 +13,8 @@ settings:
     SWIFT_STRICT_CONCURRENCY: minimal
     ENABLE_HARDENED_RUNTIME: YES
     CODE_SIGN_STYLE: Automatic
-    # No App Sandbox, no extra entitlements in Release (only Hardened Runtime).
+    # No App Sandbox. Under the Hardened Runtime the one entitlement in App/finderchen.entitlements lets finderchen
+    # send Apple Events: it asks the Finder to trash items the user has no rights for.
     ENABLE_APP_SANDBOX: NO
   configs:
     Release:
@@ -37,11 +38,14 @@ targets:
         LSApplicationCategoryType: public.app-category.utilities
         # Set by scripts/build.sh, shown in the about panel.
         FinderchenBuildDate: $(FINDERCHEN_BUILD_DATE)
+        # Shown by macOS when finderchen first asks the Finder to trash something.
+        NSAppleEventsUsageDescription: finderchen bittet den Finder, Objekte in den Papierkorb zu legen, für die dir die Rechte fehlen.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.erchen.finderchen
         PRODUCT_NAME: finderchen
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_ENTITLEMENTS: App/finderchen.entitlements
 schemes:
   finderchen:
     build:

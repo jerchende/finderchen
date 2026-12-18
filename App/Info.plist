@@ -24,5 +24,7 @@
 	<string>$(FINDERCHEN_BUILD_DATE)</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.utilities</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>finderchen bittet den Finder, Objekte in den Papierkorb zu legen, für die dir die Rechte fehlen.</string>
 </dict>
 </plist>
