@@ -557,11 +557,15 @@ final class SidebarTests: XCTestCase {
         let source = SidebarSource(services: services, observeSystem: false)
         waitUntil { counter.value == 1 }
         for _ in 0..<5 { source.refreshVolumes() }
+        // `refreshVolumes` decides on the main thread at once, so for the right behaviour the count is final here.
+        // A second query by mistake would start on another thread with no sign to wait for; this pause can only
+        // make the test miss that on a slow machine, never fail it.
         RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         XCTAssertEqual(counter.value, 1, "a hung query is never joined by a second one")
         gate.open(times: 2)
         waitUntil { counter.value == 2 }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        // Over when nothing runs and nothing waits to run again.
+        waitUntil { !source.isQueryingVolumesForTests }
         XCTAssertEqual(counter.value, 2, "the five requests ran once more, together")
     }
 
@@ -788,7 +792,8 @@ final class SidebarEjectTests: XCTestCase {
 
         bar.clearMessage()
         s.window.goBack(nil)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        // Back first asks the file system in the background; the step has ended when that is answered.
+        waitUntil { !s.window.isStepping }
         XCTAssertTrue(s.window.model.requestedFolder.isSamePlace(as: home), "Back")
         XCTAssertEqual(bar.messageText, "Backup wird gerade ausgeworfen.")
 
@@ -825,7 +830,7 @@ final class SidebarEjectTests: XCTestCase {
         waitUntil { !s.recorder.ejected.isEmpty }
         let history = s.window.history
         s.window.goBack(nil)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        waitUntil { !s.window.isStepping }
         XCTAssertTrue(s.window.model.requestedFolder.isSamePlace(as: other), "stays where it is")
         XCTAssertEqual(s.window.history.backFolders, history.backFolders, "history is untouched")
         XCTAssertEqual(s.window.list.statusBar.messageText, "Backup wird gerade ausgeworfen.")
@@ -851,9 +856,11 @@ final class SidebarEjectTests: XCTestCase {
         // Now a query is running that will answer with the old list while the eject goes through.
         let hold = Gate()
         let running = Counter()
+        let reading = Counter()
         var copy = services
         copy.volumes = {
             let known = box.value
+            reading.increment()
             if running.value == 1 { hold.wait() }
             running.increment()
             return known
@@ -861,7 +868,8 @@ final class SidebarEjectTests: XCTestCase {
         let source = SidebarSource(services: copy, observeSystem: false)
         waitUntil { running.value == 1 && source.volumes == [s.backup] }
         source.refreshVolumes()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        // The second query has read the list that is about to become stale.
+        waitUntil { reading.value == 2 }
         var outcome: SidebarSource.EjectOutcome?
         var finished = false
         let backup = s.backup
@@ -874,7 +882,8 @@ final class SidebarEjectTests: XCTestCase {
         XCTAssertTrue(source.volumes.isEmpty, "gone at once: no second click possible")
         box.value = []
         hold.open()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        // The stale answer has come in and been dealt with when no query runs or waits to run any more.
+        waitUntil { running.value >= 2 && !source.isQueryingVolumesForTests }
         XCTAssertTrue(source.volumes.isEmpty, "the stale answer is dropped")
     }
 
@@ -963,7 +972,8 @@ final class SidebarEjectTests: XCTestCase {
         XCTAssertTrue(s.manager.sidebar.isEjecting(s.backup))
         s.window.ejectVolume(nil)
         s.window.eject(s.backup)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        // Both requests are turned away on the main thread before anything is started.
+        drainMainQueue()
         XCTAssertEqual(s.recorder.ejected.count, 1)
         let row = try XCTUnwrap(s.window.sidebar.rowInfos.firstIndex { $0.title == "Backup" })
         XCTAssertEqual(s.window.sidebar.ejectControl(row: row)?.isBusy, true)
@@ -1040,7 +1050,9 @@ final class SidebarEjectTests: XCTestCase {
         s.window.waitForRows(of: outside)
         XCTAssertFalse(s.window.validateMenuItem(ejectItem))
         s.window.ejectVolume(nil)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        // An eject starts on the main thread with its marks; after one turn the absence of them says it did not start.
+        drainMainQueue()
+        XCTAssertFalse(s.manager.sidebar.isEjecting(s.backup))
         XCTAssertTrue(s.recorder.ejected.isEmpty)
     }
 

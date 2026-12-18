@@ -46,10 +46,19 @@ final class Scratch {
 }
 
 @MainActor
-func waitUntil(_ timeout: TimeInterval = 5, file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) {
+func waitUntil(_ timeout: TimeInterval = 30, file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) {
     let deadline = Date().addingTimeInterval(timeout)
     while !condition() && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.005)) }
     XCTAssertTrue(condition(), "timed out", file: file, line: line)
+}
+
+/// Returns once everything that was queued on the main queue before the call has run. Proves nothing about work on
+/// other threads, which hands its result to the main queue later.
+@MainActor
+func drainMainQueue() {
+    var drained = false
+    DispatchQueue.main.async { drained = true }
+    waitUntil { drained }
 }
 
 final class OpenerLog {

@@ -437,9 +437,9 @@ final class BrowserWindowTests: XCTestCase {
         window.go(to: b, select: ["y.txt"])
         window.model.filter = "z"
         window.waitForRows(of: b)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        // The model decides the selection when the rows arrive; the list follows it.
         XCTAssertEqual(window.model.selection, ["z.txt"])
-        XCTAssertEqual(window.list.selectedItems.map(\.name), ["z.txt"])
+        waitUntil { window.list.selectedItems.map(\.name) == ["z.txt"] }
     }
 
     func testWindowAtRootCountsAsArrived() throws {
@@ -558,11 +558,11 @@ final class BrowserWindowTests: XCTestCase {
 
     private func hangingServices(_ scratch: Scratch, hanging: @escaping @Sendable (URL) -> Bool, calls: Gate, hold: DispatchSemaphore) throws -> Services {
         var services = try testServices(scratch)
-        services.checkTimeout = 0.3
+        services.checkTimeout = 1.5
         services.folderExists = { url in
             if hanging(url) {
                 _ = calls.next()
-                _ = hold.wait(timeout: .now() + 5)
+                _ = hold.wait(timeout: .now() + 30)
                 return true
             }
             return FileManager.default.fileExists(atPath: url.path)
@@ -583,10 +583,9 @@ final class BrowserWindowTests: XCTestCase {
         prepared.visit(x2, leaving: entry(x1))
         prepared.visit(near, leaving: entry(x2))
         window.replaceHistoryForTests(prepared)
-        let started = Date()
         window.goBack(nil)
         waitUntil { window.history.current.isSamePlace(as: far) }
-        XCTAssertLessThan(Date().timeIntervalSince(started), 1.0, "one timeout, not one per entry")
+        // One timeout, not one per entry: the count of questions below says it, a stopwatch would not on a slow machine.
         XCTAssertEqual(calls.count, 1, "the second entry of the hung volume is not asked")
         XCTAssertEqual(window.history.forwardFolders.map(\.path), [x1.path, x2.path, near.path])
         hold.signal()
@@ -613,11 +612,9 @@ final class BrowserWindowTests: XCTestCase {
         for _ in 0..<3 { _ = prepared.back(leaving: entry(prepared.current)) }
         window.replaceHistoryForTests(prepared)
         XCTAssertEqual(window.history.forwardFolders.map(\.path), [x2.path, x1.path, near.path])
-        let started = Date()
         window.goForward(nil)
         waitUntil { window.history.current.isSamePlace(as: near) }
-        XCTAssertLessThan(Date().timeIntervalSince(started), 1.0)
-        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(calls.count, 1, "one timeout, not one per entry")
         XCTAssertEqual(window.history.backFolders.map(\.path), [x1.path, x2.path, far.path])
         hold.signal()
     }
@@ -701,7 +698,8 @@ final class BrowserWindowTests: XCTestCase {
         waitUntil { third.list.statusBar.freeSpaceText != nil }
         let shown = third.list.statusBar.freeSpaceText
         third.reloadFolder(nil)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        // The reload asks for the free space at once and its answer is held, so the value on screen can only
+        // be changed by the reload itself, and that has happened when `reloadFolder` returns.
         XCTAssertEqual(third.list.statusBar.freeSpaceText, shown)
         held.release.signal()
     }

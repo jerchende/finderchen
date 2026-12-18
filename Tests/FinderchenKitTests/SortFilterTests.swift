@@ -97,6 +97,7 @@ final class SortFilterTests: XCTestCase {
         XCTAssertNil(matchRange(of: "xyz", in: name))
     }
 
+    /// Sanity bounds for a slow machine, five times what a fast one needs; not a benchmark.
     func testSpeedSanity() {
         var items: [FileItem] = []
         for i in 0..<10_000 {
@@ -105,10 +106,10 @@ final class SortFilterTests: XCTestCase {
         let folded = FoldedNames(items)
         var start = Date()
         _ = folded.indexes(matching: "abc 12")
-        XCTAssertLessThan(Date().timeIntervalSince(start), 0.05)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.25)
         start = Date()
         _ = sorted(items, by: .byName)
-        XCTAssertLessThan(Date().timeIntervalSince(start), 0.5)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2.5)
     }
 
     private func generatedItems(_ count: Int) -> [FileItem] {
@@ -232,10 +233,11 @@ final class NameKeyTests: XCTestCase {
         })
     }
 
+    /// A sanity bound for a slow machine, five times what a fast one needs.
     func testCanaryCheckIsCheap() {
         let start = Date()
         _ = NameKey.keysAgree { $0.localizedStandardCompare($1) }
-        XCTAssertLessThan(Date().timeIntervalSince(start), 0.1)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.5)
     }
 
     func testDisabledKeysGiveSystemOrder() {

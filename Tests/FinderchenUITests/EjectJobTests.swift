@@ -47,7 +47,7 @@ final class EjectJobTests: XCTestCase {
         }
     }
 
-    private func setup(hanging: Hang? = nil, timeout: TimeInterval = 1) throws -> Setup {
+    private func setup(hanging: Hang? = nil, timeout: TimeInterval = 5) throws -> Setup {
         let scratch = try Scratch()
         var services = try testServices(scratch)
         let backup = Volume(
@@ -163,7 +163,7 @@ final class EjectJobTests: XCTestCase {
     func testWhenTheDevicesDoNotAnswerInTimeThePathDecides() throws {
         let hanging = Hang()
         defer { hanging.gate.open(times: 100) }
-        let s = try setup(hanging: hanging, timeout: 0.2)
+        let s = try setup(hanging: hanging, timeout: 1)
         let outside = try s.scratch.folder("draussen")
         let other = s.manager.newWindow(at: outside)
         other.waitForRows(of: outside)

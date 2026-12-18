@@ -125,7 +125,7 @@ final class TreeCopierTests: XCTestCase {
     }
 
     private func waitUntil(
-        _ what: String, timeout: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line,
+        _ what: String, timeout: TimeInterval = 60, file: StaticString = #filePath, line: UInt = #line,
         _ condition: () -> Bool
     ) {
         let deadline = Date().addingTimeInterval(timeout)
@@ -421,7 +421,9 @@ final class TreeCopierTests: XCTestCase {
         let (done, outcome) = copyAway(pausingCopier(control, bytes: bytes), source, to: target)
         waitUntil("pause") { control.isPaused && bytes.value > 0 }
         let paused = bytes.value
-        Thread.sleep(forTimeInterval: 0.2)  // the time span being checked, not a wait for something
+        // The span of time is what is tested (no bytes arrive while paused), not a wait for something. A slow
+        // machine makes the copier slower too, so a wrong byte after the pause is still a byte too many.
+        Thread.sleep(forTimeInterval: 0.2)
         XCTAssertEqual(bytes.value, paused, "no bytes while paused")
         let size = Int64(info(source)?.st_size ?? 0)
         XCTAssertLessThan(paused, size, "paused in the middle of the file")

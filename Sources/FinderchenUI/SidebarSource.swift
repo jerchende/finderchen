@@ -87,6 +87,8 @@ final class SidebarSource {
     private var existenceCancels: [String: () -> Void] = [:]
     private var volumesRunning = false
     private var volumesAgain = false
+    /// For tests: whether a volume query is running or about to run again.
+    var isQueryingVolumesForTests: Bool { volumesRunning || volumesAgain }
     /// The running query started before a volume was ejected: its answer may still list it.
     private var runningQueryIsStale = false
     private var ejectingNames: [String: String] = [:]

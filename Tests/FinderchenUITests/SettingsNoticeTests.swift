@@ -13,8 +13,10 @@ final class SettingsNoticeTests: XCTestCase {
         return folder
     }
 
+    /// Called after the stores were flushed: a write that failed has put its report on the main queue by then, so one
+    /// turn of the main queue after it brings every report that is coming.
     private func settle() {
-        for _ in 0..<5 { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+        drainMainQueue()
     }
 
     func testFailedFavoritesAreSaidOnceInPlainGerman() throws {
@@ -83,7 +85,7 @@ final class SettingsNoticeTests: XCTestCase {
         services.favorites.value = Favorites(folders: [try scratch.folder("fav")])
         services.view.value = ViewSettings(showHidden: true)
         var seen: [String] = []
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(30)
         while seen.count < 2 && Date() < deadline {
             if let text = bar.messageText, seen.last != text { seen.append(text) }
             RunLoop.current.run(until: Date().addingTimeInterval(0.002))

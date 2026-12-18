@@ -71,7 +71,8 @@ final class DirectoryReaderTests: XCTestCase {
         let items = try DirectoryReader.read(temp.url)
         let elapsed = Date().timeIntervalSince(start)
         XCTAssertEqual(items.count, 5000)
-        XCTAssertLessThan(elapsed, 0.25)
+        // A sanity bound for a slow machine, five times what a fast one needs; not a benchmark.
+        XCTAssertLessThan(elapsed, 1.25)
     }
 
     func testErrors() throws {

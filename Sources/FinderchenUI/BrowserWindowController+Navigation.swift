@@ -270,6 +270,7 @@ extension BrowserWindowController {
     }
 
     private func finishPath(_ target: PathInput.Target, token: Int) {
+        pathAnswersForTests += 1
         // A late answer after Esc finds a closed field and a newer token.
         guard token == pathToken, pathBar.isEditing else { return }
         switch target {

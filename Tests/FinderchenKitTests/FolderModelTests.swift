@@ -131,7 +131,7 @@ final class FolderModelTests: XCTestCase {
         return (model, Probe(model))
     }
 
-    private func wait(_ probe: Probe, timeout: TimeInterval = 3, for description: String = "condition",
+    private func wait(_ probe: Probe, timeout: TimeInterval = 15, for description: String = "condition",
                       file: StaticString = #filePath, line: UInt = #line, until condition: @escaping () -> Bool) {
         if condition() { return }
         let reached = expectation(description: description)
@@ -141,20 +141,34 @@ final class FolderModelTests: XCTestCase {
         XCTAssertEqual(result, .completed, "timed out: \(description)", file: file, line: line)
     }
 
-    /// Proves something does not happen: waits the whole `duration` while watching every change.
-    private func expectNever(_ probe: Probe, for duration: TimeInterval = 0.4, _ description: String,
-                             _ condition: @escaping () -> Bool) {
-        let seen = expectation(description: description)
-        seen.isInverted = true
-        probe.onEveryChange { if condition() { seen.fulfill() } }
-        wait(for: [seen], timeout: duration)
+    /// The longest a reload by a file change can be held back after a load that took `loadTime`: the calm time of the
+    /// model, with a margin. A fixed pause would be too short on a slow machine, where loads take longer and the calm
+    /// time grows with them.
+    private func calmTime(after loadTime: TimeInterval) -> TimeInterval {
+        min(max(loadTime * FolderModel.calmFactor, FolderModel.calmRange.lowerBound), FolderModel.calmRange.upperBound) + 0.3
+    }
+
+    /// Waits the time `calmTime(after:)` names, on the main queue. For the pauses that are part of what is tested.
+    private func lingerCalm(after loadTime: TimeInterval) {
+        let passed = expectation(description: "calm time passed")
+        DispatchQueue.main.asyncAfter(deadline: .now() + calmTime(after: loadTime)) { passed.fulfill() }
+        wait(for: [passed], timeout: 30)
+    }
+
+    /// Opens `url` and says how long it took until the rows were there: an upper bound for the load duration
+    /// the model holds, and so for its calm time.
+    private func openAndTime(_ model: FolderModel, _ probe: Probe, _ url: URL, until condition: @escaping () -> Bool) -> TimeInterval {
+        let start = ProcessInfo.processInfo.systemUptime
+        model.open(url)
+        wait(probe, for: "first rows", until: condition)
+        return ProcessInfo.processInfo.systemUptime - start
     }
 
     /// Returns after everything queued on the main queue so far has run.
     private func drainMainQueue() {
         let drained = expectation(description: "main queue drained")
         DispatchQueue.main.async { drained.fulfill() }
-        wait(for: [drained], timeout: 3)
+        wait(for: [drained], timeout: 15)
     }
 
     private func names(_ model: FolderModel) -> [String] { model.rows.map(\.name) }
@@ -167,9 +181,11 @@ final class FolderModelTests: XCTestCase {
 
     func testStaleLoadIsDropped() {
         let gate = DispatchSemaphore(value: 0)
+        let aReturned = DispatchSemaphore(value: 0)
         let (model, probe) = makeModel { url in
             if url.lastPathComponent == "a" {
                 gate.wait()
+                defer { aReturned.signal() }
                 return [item("fromA")]
             }
             return [item("fromB")]
@@ -178,7 +194,10 @@ final class FolderModelTests: XCTestCase {
         model.open(b)
         wait(probe) { self.names(model) == ["fromB"] }
         gate.signal()
-        expectNever(probe, for: 0.4, "A takes over") { model.folder.lastPathComponent == "a" }
+        // A's read has returned; its answer goes to the main queue right after. There is no sign for that last
+        // step, so a main-queue turn follows: a slow machine can only make this miss a wrong takeover, not fail.
+        XCTAssertEqual(aReturned.wait(timeout: .now() + 30), .success)
+        drainMainQueue()
         XCTAssertEqual(names(model), ["fromB"])
         XCTAssertEqual(model.folder, b)
     }
@@ -230,7 +249,7 @@ final class FolderModelTests: XCTestCase {
         let secondRead = expectation(description: "second read")
         flag.onRead(2) { secondRead.fulfill() }
         model.reload()
-        wait(for: [secondRead], timeout: 3)
+        wait(for: [secondRead], timeout: 15)
         XCTAssertFalse(flag.sawMain)
     }
 
@@ -288,7 +307,7 @@ final class FolderModelTests: XCTestCase {
         let before = probe.changes.count
 
         try temp.file("new.txt")
-        wait(probe, timeout: 1.5, for: "update from FSEvents") { self.names(model) == ["new.txt"] }
+        wait(probe, timeout: 15, for: "update from FSEvents") { self.names(model) == ["new.txt"] }
         XCTAssertEqual(Array(probe.changes[before...]), [.updated])
     }
 
@@ -302,7 +321,7 @@ final class FolderModelTests: XCTestCase {
         XCTAssertEqual(probe.changes, [.replaced])
 
         model.reload()
-        wait(for: [reader.started(1)], timeout: 3)
+        wait(for: [reader.started(1)], timeout: 15)
         // The unchanged read is delivered before the changed one, so any report would show up.
         content.value = [item("one"), item("two")]
         model.reload()
@@ -318,7 +337,7 @@ final class FolderModelTests: XCTestCase {
 
         content.value = [item("v1")]
         model.open(a)
-        wait(for: [reader.started(0)], timeout: 3)
+        wait(for: [reader.started(0)], timeout: 15)
         let watcher = watchers.created[0]
         for _ in 0..<50 { watcher.fire() }
         drainMainQueue()
@@ -328,7 +347,7 @@ final class FolderModelTests: XCTestCase {
         content.value = [item("v2")]
         reader.gates[0].signal()
         wait(probe) { self.names(model) == ["v1"] }
-        wait(for: [reader.started(1)], timeout: 3)
+        wait(for: [reader.started(1)], timeout: 15)
         for _ in 0..<50 { watcher.fire() }
         drainMainQueue()
         XCTAssertEqual(reader.count, 2, "exactly one follow-up read is queued")
@@ -336,7 +355,7 @@ final class FolderModelTests: XCTestCase {
         content.value = [item("v3")]
         reader.gates[1].signal()
         wait(probe) { self.names(model) == ["v2"] }
-        wait(for: [reader.started(2)], timeout: 3)
+        wait(for: [reader.started(2)], timeout: 15)
         reader.gates[2].signal()
         wait(probe) { self.names(model) == ["v3"] }
         drainMainQueue()
@@ -352,12 +371,15 @@ final class FolderModelTests: XCTestCase {
         }
         model.open(a)
         wait(probe) { !model.rows.isEmpty }
-        model.open(b)
-        wait(probe) { model.folder == self.b }
+        let loadTime = openAndTime(model, probe, b) { model.folder == self.b }
         let readsBefore = reads.count
+        let tokenBefore = model.loadToken
         watchers.created[0].fire()
         drainMainQueue()
-        expectNever(probe, for: 0.2, "reload by old watcher") { reads.count > readsBefore }
+        // A reload that was not ignored would start at once or after the calm time; both have passed then.
+        XCTAssertEqual(model.loadToken, tokenBefore, "no load started at once")
+        lingerCalm(after: loadTime)
+        XCTAssertEqual(model.loadToken, tokenBefore, "none after the calm time")
         XCTAssertEqual(reads.count, readsBefore)
     }
 
@@ -375,7 +397,7 @@ final class FolderModelTests: XCTestCase {
         wait(probe) { self.samePath(model.folder, deep) && model.state == .loaded }
 
         try FileManager.default.removeItem(at: child)
-        wait(probe, timeout: 3, for: "went up") { self.samePath(model.folder, temp.url) && model.state == .loaded }
+        wait(probe, timeout: 15, for: "went up") { self.samePath(model.folder, temp.url) && model.state == .loaded }
         XCTAssertTrue(samePath(model.requestedFolder, temp.url))
         XCTAssertEqual(names(model), ["keep.txt"])
     }
@@ -506,7 +528,7 @@ final class FolderModelTests: XCTestCase {
 
         content.value = [item("one"), item("two")]
         model.open(a)
-        wait(for: [reader.started(1)], timeout: 3)
+        wait(for: [reader.started(1)], timeout: 15)
         XCTAssertEqual(names(model), ["one"])
         XCTAssertEqual(probe.changes, changesBefore)
         reader.gates[1].signal()
@@ -628,7 +650,7 @@ final class FolderModelTests: XCTestCase {
         var model: FolderModel? = FolderModel(
             reader: { try reader.read($0) }, loadingDelay: 30, makeWatcher: watchers.factory)
         model?.open(a)
-        wait(for: [reader.started(0)], timeout: 3)
+        wait(for: [reader.started(0)], timeout: 15)
         XCTAssertEqual(watchers.created.count, 1, "the watcher exists before the read starts")
         XCTAssertEqual(watchers.created[0].stopCount, 0)
         model = nil
@@ -643,7 +665,7 @@ final class FolderModelTests: XCTestCase {
             reader: { try reader.read($0) }, loadingDelay: 30, makeWatcher: watchers.factory)
         model?.open(a)
         model = nil
-        wait(for: [reader.started(0)], timeout: 3)
+        wait(for: [reader.started(0)], timeout: 15)
         // Whether or not the watcher got created before the stop, none may keep running.
         XCTAssertTrue(watchers.created.allSatisfy { $0.stopCount == 1 })
         reader.gates[0].signal()
@@ -709,8 +731,8 @@ final class FolderModelTests: XCTestCase {
             }
             finished.fulfill()
         }
-        wait(for: [finished], timeout: 5)
-        wait(probe, timeout: 3, for: "final state") { self.names(model) == ["v100"] }
+        wait(for: [finished], timeout: 30)
+        wait(probe, timeout: 15, for: "final state") { self.names(model) == ["v100"] }
         // One load per 0.2 s plus the first and the last. The changes take about 1 s, but several
         // times as long on a slow machine, so the limit follows the time that really passed.
         let elapsed = ProcessInfo.processInfo.systemUptime - start
@@ -722,14 +744,16 @@ final class FolderModelTests: XCTestCase {
         let content = Content([item("one")])
         let watchers = WatcherLog()
         let (model, probe) = makeModel(watchers: watchers) { _ in content.value }
-        model.open(a)
-        wait(probe) { self.names(model) == ["one"] }
-        let quiet = expectation(description: "quiet phase")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { quiet.fulfill() }
-        wait(for: [quiet], timeout: 3)
+        let loadTime = openAndTime(model, probe, a) { self.names(model) == ["one"] }
+        // The quiet phase is what is tested: it has to be longer than the calm time, which follows the load time.
+        lingerCalm(after: loadTime)
         content.value = [item("one"), item("two")]
+        let tokenBefore = model.loadToken
         watchers.created[0].fire()
-        wait(probe, timeout: 0.15, for: "immediate reload") { self.names(model) == ["one", "two"] }
+        drainMainQueue()
+        // At once means: the load starts in the turn that brings the change, not after a calm timer.
+        XCTAssertEqual(model.loadToken, tokenBefore + 1, "the load started at once")
+        wait(probe, for: "immediate reload") { self.names(model) == ["one", "two"] }
     }
 
     func testTheUserReloadIsNeverDelayed() {
@@ -738,8 +762,11 @@ final class FolderModelTests: XCTestCase {
         model.open(a)
         wait(probe) { self.names(model) == ["one"] }
         content.value = [item("two")]
+        let tokenBefore = model.loadToken
         model.reload()
-        wait(probe, timeout: 0.15, for: "reload") { self.names(model) == ["two"] }
+        // Never delayed means: the load starts inside the call, not after a calm timer.
+        XCTAssertEqual(model.loadToken, tokenBefore + 1, "the load started at once")
+        wait(probe, for: "reload") { self.names(model) == ["two"] }
     }
 
 }
@@ -796,7 +823,7 @@ extension FolderModelTests {
         wait(probe) { self.names(model) == ["x"] }
         content.value = [item("x"), item("n1")]
         model.reload()
-        wait(for: [reader.started(1)], timeout: 3)
+        wait(for: [reader.started(1)], timeout: 15)
         model.select(whenShown: ["n1", "n2"])
         reader.gates[1].signal()
         wait(probe) { self.names(model) == ["n1", "x"] }

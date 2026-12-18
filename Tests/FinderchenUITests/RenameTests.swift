@@ -181,7 +181,8 @@ final class RenameTests: XCTestCase {
         XCTAssertNil(s.window.renameSession)
         XCTAssertTrue(s.services.operations.jobs.isEmpty)
         XCTAssertNil(s.services.operations.undoAction)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        // A job would be started by the Return itself, which is over; one more turn shows nothing came after it.
+        drainMainQueue()
         XCTAssertEqual(reloads, 0)
     }
 
@@ -771,7 +772,8 @@ extension RenameTests {
         type("b.txt", in: session)
         window.open([window.model.rows[0]], newWindow: false)
         waitUntil { window.list.statusBar.messageText == "„b.txt“ gibt es hier schon." }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        // The failure is on screen; the open, if it came at all, would be decided in the same answer or one turn later.
+        drainMainQueue()
         XCTAssertTrue(log.urls.isEmpty)
     }
 
@@ -851,11 +853,11 @@ extension RenameTests {
         let s = try setup(files: ["a1.txt", "a2.txt"])
         s.window.model.filter = "a"
         let session = try startRename("a1.txt", in: s.window)
+        // Out of reach for a test run: the Tab must go on by the load, not by the limit running out.
+        session.settleLimit = 3600
         type("x.txt", in: session)
-        let start = Date()
         tab(session)
         waitUntil { s.window.renameSession?.item.name == "a2.txt" }
-        XCTAssertLessThan(Date().timeIntervalSince(start), 1.5, "no wait for the limit")
         escape(try XCTUnwrap(s.window.renameSession))
     }
 

@@ -106,6 +106,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     var pending: Pending?
     var stepQueue: [Direction] = []
     var isStepping = false
+    /// For tests: how many answers of the path lookup have come back to the main thread, used or not.
+    var pathAnswersForTests = 0
     var stepGeneration = 0
     var historyVersion = 0
     var cancelFreeSpace: (() -> Void)?

@@ -18,7 +18,7 @@ final class LookupsTests: XCTestCase {
     }
 
     private func wait(_ condition: () -> Bool) {
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(30)
         while !condition() && Date() < deadline { Thread.sleep(forTimeInterval: 0.005) }
         XCTAssertTrue(condition(), "timed out")
     }
@@ -71,8 +71,12 @@ final class LookupsTests: XCTestCase {
         XCTAssertEqual(lookups.waitingCount("key"), 0)
         wait { counter.count == 1 }
         counter.gate.signal()
-        Thread.sleep(forTimeInterval: 0.05)
-        XCTAssertTrue(results.all.isEmpty, "cancelled callers hear nothing")
+        // A probe for the same key: it joins the lookup while that runs and is answered when it ends, or
+        // starts a lookup of its own if that has ended already. Either way, once it has been answered the
+        // answer that cancelled callers must not hear has been given.
+        lookups.request("key", work: { 2 }) { _ in results.add("probe") }
+        wait { results.all.contains("probe") }
+        XCTAssertEqual(results.all, ["probe"], "cancelled callers hear nothing")
     }
 }
 
@@ -81,20 +85,30 @@ extension LookupsTests {
         let lookups = Lookups<Int>(staleAfter: 0.1)
         let counter = Counter()
         let results = Results()
-        lookups.request("key", work: { counter.bump(); counter.gate.wait(); return 1 }) { outcome in
+        let firstReturned = DispatchSemaphore(value: 0)
+        lookups.request("key", work: { counter.bump(); counter.gate.wait(); defer { firstReturned.signal() }; return 1 }) { outcome in
             if case let .value(value) = outcome { results.add("first \(value)") }
         }
+        // The pause is what is tested: the first lookup must be older than `staleAfter`. A slow machine only
+        // makes it older.
         Thread.sleep(forTimeInterval: 0.2)
-        lookups.request("key", work: { counter.bump(); return 2 }) { outcome in
+        // Held until the third request is in: a worker that answers at once would end the run before it.
+        let secondMayAnswer = DispatchSemaphore(value: 0)
+        lookups.request("key", work: { counter.bump(); secondMayAnswer.wait(); return 2 }) { outcome in
             if case let .value(value) = outcome { results.add("second \(value)") }
         }
         // Only one extra lookup per key, however many callers come.
         lookups.request("key", work: { counter.bump(); return 3 }) { outcome in
             if case let .value(value) = outcome { results.add("third \(value)") }
         }
+        secondMayAnswer.signal()
         wait { results.all.count == 3 }
         counter.gate.signal()
-        Thread.sleep(forTimeInterval: 0.05)
+        // The first lookup has returned. What it does with its answer takes the lock of `lookups`, so a
+        // call that takes the lock too comes after it in all but a vanishingly rare case; there is no
+        // sign for the very last step, and a late answer that was not ignored could only add a result.
+        XCTAssertEqual(firstReturned.wait(timeout: .now() + 30), .success)
+        _ = lookups.waitingCount("key")
         XCTAssertEqual(counter.count, 2)
         XCTAssertEqual(results.all.count, 3, "the late answer is ignored")
         XCTAssertEqual(Set(results.all.map { $0.split(separator: " ")[1] }).count, 1, "all got the same answer")

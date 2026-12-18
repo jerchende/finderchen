@@ -65,7 +65,7 @@ final class IconOrderTests: XCTestCase {
     /// Holds the worker in a first request, so everything after it queues up; returns once the worker holds.
     private func hold(_ rig: Rig, _ delivered: Delivered) {
         _ = rig.provider.icon(for: FinderchenUITests.folder("held"), in: root, appearance: light, requester: nil) { _ in delivered.names.append("held") }
-        XCTAssertEqual(rig.log.entered.wait(timeout: .now() + 5), .success, "the worker holds the first icon")
+        XCTAssertEqual(rig.log.entered.wait(timeout: .now() + 30), .success, "the worker holds the first icon")
     }
 
     private func finish(_ rig: Rig) {
@@ -187,7 +187,7 @@ final class IconOrderTests: XCTestCase {
         let second = manager.newWindow(at: try scratch.folder("two"))
         let rig = Windows(manager: manager, first: first, second: second, provider: services.icons, log: log, scratch: scratch)
         _ = rig.provider.icon(for: FinderchenUITests.folder("held"), in: root, appearance: light) { _ in }
-        XCTAssertEqual(log.entered.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(log.entered.wait(timeout: .now() + 30), .success)
         return rig
     }
 

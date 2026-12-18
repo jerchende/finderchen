@@ -23,13 +23,16 @@ final class JSONStoreFailureTests: XCTestCase {
 
     /// Lets the main queue run until `condition` holds or a deadline passes.
     private func wait(_ condition: () -> Bool) {
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(30)
         while !condition() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
     }
 
-    /// Lets the main queue run a few turns, to show that nothing more arrives.
+    /// Lets the main queue run what is on it. A report is put on the main queue before `flush` returns or a callback is
+    /// set, so what is not on it by then does not come.
     private func settle() {
-        for _ in 0..<5 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        var drained = false
+        DispatchQueue.main.async { drained = true }
+        wait { drained }
     }
 
     func testReadOnlyFolderReportsOnceOnTheMainThread() throws {

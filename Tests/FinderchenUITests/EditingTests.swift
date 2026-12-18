@@ -415,7 +415,7 @@ final class EditingTests: XCTestCase {
         waitUntil { renamed }
         let gate = DispatchSemaphore(value: 0)
         center.hooks.beforeRun = { _ in
-            if gate.wait(timeout: .now() + 10) == .timedOut { XCTFail("held trash was never released") }
+            if gate.wait(timeout: .now() + 30) == .timedOut { XCTFail("held trash was never released") }
         }
         s.window.list.showSelection(["a.txt"])
         s.window.moveToTrash(nil)
@@ -428,7 +428,7 @@ final class EditingTests: XCTestCase {
         // Give a wrong message the time it would need to arrive.
         let settled = expectation(description: "main queue drained")
         DispatchQueue.main.async { settled.fulfill() }
-        wait(for: [settled], timeout: 5)
+        wait(for: [settled], timeout: 30)
         XCTAssertEqual(s.window.list.statusBar.messageText, "„a.txt“ gibt es nicht mehr.")
         XCTAssertTrue(s.exists("s.txt"), "the older rename stays")
         XCTAssertFalse(s.exists("r.txt"))

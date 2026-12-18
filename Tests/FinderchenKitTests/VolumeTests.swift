@@ -3,6 +3,20 @@ import XCTest
 @testable import FinderchenKit
 
 final class VolumeTests: XCTestCase {
+    /// Whether any process has `file` open (`lsof -t` prints the ids of those that do).
+    private static func isHeld(_ file: URL) -> Bool {
+        let lsof = Process()
+        lsof.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        lsof.arguments = ["-t", file.path]
+        let output = Pipe()
+        lsof.standardOutput = output
+        lsof.standardError = FileHandle.nullDevice
+        guard (try? lsof.run()) != nil else { return false }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        lsof.waitUntilExit()
+        return !data.isEmpty
+    }
+
     private func volume(_ name: String, device: String?, path: String? = nil, identity: String? = nil) -> Volume {
         Volume(
             url: URL(fileURLWithPath: path ?? "/v/\(name)"), name: name, isEjectable: true, isNetwork: false,
@@ -246,7 +260,10 @@ final class VolumeTests: XCTestCase {
             holder.terminate()
             holder.waitUntilExit()
         }
-        try await Task.sleep(nanoseconds: 300_000_000)
+        // Wait until `tail` really holds the file: lsof lists a process only once it has the file open.
+        let holding = Date().addingTimeInterval(30)
+        while Date() < holding, !Self.isHeld(busyFile) { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertTrue(Self.isHeld(busyFile), "tail holds the file")
 
         try image.assertOwn(volume)
         do {

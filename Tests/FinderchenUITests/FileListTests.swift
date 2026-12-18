@@ -72,7 +72,7 @@ final class Harness {
     }
 
     func wait(file: StaticString = #filePath, line: UInt = #line, until condition: () -> Bool) {
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(30)
         while !condition() && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.005)) }
         XCTAssertTrue(condition(), "timed out", file: file, line: line)
     }
@@ -647,12 +647,12 @@ final class IconProviderTests: XCTestCase {
             _ = provider.icon(for: folder("finderchen-icons-\(index)"), in: root, appearance: light) { _ in delivered += 1; arrived.fulfill() }
         }
         request(0)
-        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success, "the worker loads the first icon")
+        XCTAssertEqual(entered.wait(timeout: .now() + 30), .success, "the worker loads the first icon")
         for index in 1..<10 { request(index) }
         XCTAssertEqual(provider.pendingCount, 4, "limit 3 plus the one being loaded")
         hold.signal()
-        wait(for: [arrived], timeout: 5)
-        let deadline = Date().addingTimeInterval(5)
+        wait(for: [arrived], timeout: 30)
+        let deadline = Date().addingTimeInterval(30)
         while provider.pendingCount > 0 && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
         XCTAssertEqual(provider.pendingCount, 0)
         XCTAssertEqual(delivered, 4)

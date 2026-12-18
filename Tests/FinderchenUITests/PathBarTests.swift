@@ -135,7 +135,8 @@ final class PathBarTests: XCTestCase {
         var second: [String]?
         _ = names.names(for: urls) { first = $0 }
         _ = names.names(for: urls) { second = $0 }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        // The first lookup has started (and is held at the gate) before anything is answered.
+        waitUntil { counter.lock.lock(); defer { counter.lock.unlock() }; return counter.count >= 1 }
         counter.gate.signal()
         waitUntil { first != nil && second != nil }
         XCTAssertEqual(counter.count, 1)
@@ -151,7 +152,7 @@ final class PathBarTests: XCTestCase {
         final class Gate: @unchecked Sendable { let hold = DispatchSemaphore(value: 0) }
         let gate = Gate()
         let names = DisplayNames(fetch: { url in
-            if url.lastPathComponent == "Hung" { _ = gate.hold.wait(timeout: .now() + 5) }
+            if url.lastPathComponent == "Hung" { _ = gate.hold.wait(timeout: .now() + 30) }
             return "N " + (url.path == "/" ? "root" : url.lastPathComponent)
         })
         let urls = ["/", "/Hung", "/Hung/Deeper"].map { URL(fileURLWithPath: $0, isDirectory: true) }
@@ -250,7 +251,9 @@ final class PathBarTests: XCTestCase {
         let gap = try XCTUnwrap(places(in: window.pathBar).gaps.first)
         NSApp.postEvent(mouse(.leftMouseUp, at: gap, in: host), atStart: false)
         window.pathBar.pathAreaForTests.mouseDown(with: mouse(.leftMouseDown, at: gap, in: host))
-        RunLoop.current.run(until: Date().addingTimeInterval(NSEvent.doubleClickInterval + 0.1))
+        // The single click is decided when its timer (the double click interval) has run or was cancelled.
+        waitUntil { !window.pathBar.pathAreaGesture.hasPendingClickForTests }
+        drainMainQueue()
         XCTAssertFalse(window.pathBar.isEditing)
     }
 
@@ -265,7 +268,9 @@ final class PathBarTests: XCTestCase {
         let free = places(in: window.pathBar).free
         window.pathBar.pathAreaForTests.mouseDown(with: mouse(.leftMouseDown, at: free, clicks: 2, in: host))
         XCTAssertEqual(doubleClicks, 1)
-        RunLoop.current.run(until: Date().addingTimeInterval(NSEvent.doubleClickInterval + 0.1))
+        // The single click is decided when its timer (the double click interval) has run or was cancelled.
+        waitUntil { !window.pathBar.pathAreaGesture.hasPendingClickForTests }
+        drainMainQueue()
         XCTAssertFalse(window.pathBar.isEditing)
     }
 
@@ -401,7 +406,8 @@ final class PathBarTests: XCTestCase {
         window.pathBar.text = b.path
         window.pathBar.submit()
         window.pathBar.cancelEditing()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        // The answer of the lookup comes back after Esc; wait for it, then see that it changed nothing.
+        waitUntil { window.pathAnswersForTests == 1 }
         XCTAssertTrue(window.model.requestedFolder.isSamePlace(as: a))
 
         window.enterPath(nil)

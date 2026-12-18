@@ -157,7 +157,7 @@ final class DropTests: XCTestCase {
     /// Calls `update` until no lookup of `coordinator` for this drag is on its way any more; its last answer.
     private func settle(_ coordinator: DropCoordinator, _ drag: FakeDrag, _ update: () -> NSDragOperation) -> NSDragOperation {
         var result = update()
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(30)
         while coordinator.isAskingAny(drag) && Date() < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.005))
             result = update()
@@ -251,7 +251,7 @@ final class DropTests: XCTestCase {
             if item.standardizedFileURL.path == hung { gate.wait() }
             return OperationEnvironment.sameDevice(item, folder)
         }
-        services.checkTimeout = 0.1
+        services.checkTimeout = 1
         try scratch.file("a/x.txt", size: 1)
         try scratch.file("a/w.txt", size: 1)
         try scratch.folder("b")
@@ -498,7 +498,7 @@ final class DropTests: XCTestCase {
         let gate = Gate()
         defer { gate.open(times: 10) }
         let s = try setup(configure: { services in
-            services.checkTimeout = 0.5
+            services.checkTimeout = 3
             services.sameVolume = { item, folder in
                 if item.lastPathComponent == "x.txt" { gate.wait() }
                 return OperationEnvironment.sameDevice(item, folder)
@@ -526,7 +526,7 @@ final class DropTests: XCTestCase {
         let gate = Gate()
         defer { gate.open(times: 10) }
         let s = try setup(configure: { services in
-            services.checkTimeout = 0.5
+            services.checkTimeout = 3
             services.sameVolume = { item, folder in
                 if item.lastPathComponent == "x.txt" { gate.wait() }
                 return OperationEnvironment.sameDevice(item, folder)

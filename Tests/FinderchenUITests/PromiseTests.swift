@@ -378,7 +378,7 @@ final class PromiseTests: XCTestCase {
         let reached = expectation(description: "the late call is through")
         promise.afterDeliveries = { DispatchQueue.main.async { reached.fulfill() } }
         late.open()
-        wait(for: [reached], timeout: 5)
+        wait(for: [reached], timeout: 30)
         XCTAssertEqual(s.b.list.statusBar.messageText, end)
     }
 

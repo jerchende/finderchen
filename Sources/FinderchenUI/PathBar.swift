@@ -548,6 +548,9 @@ final class TitleBarGesture {
 
     private var pending: DispatchWorkItem?
 
+    /// For tests: whether a single click still waits for the double click interval to pass.
+    var hasPendingClickForTests: Bool { pending != nil }
+
     func cancel() {
         pending?.cancel()
         pending = nil

@@ -31,7 +31,7 @@ final class DirectoryWatcherTests: XCTestCase {
     }
 
     /// Waits until the next report arrives (fails after `timeout`).
-    private func waitForReport(_ counter: Counter, timeout: TimeInterval = 3, _ trigger: () throws -> Void) throws {
+    private func waitForReport(_ counter: Counter, timeout: TimeInterval = 30, _ trigger: () throws -> Void) throws {
         let reported = expectation(description: "reported")
         reported.assertForOverFulfill = false
         counter.onNextHit { reported.fulfill() }
@@ -60,6 +60,9 @@ final class DirectoryWatcherTests: XCTestCase {
         let before = counter.count
 
         try Data().write(to: sub.appendingPathComponent("inner.txt"))
+        // No sign exists for "FSEvents has nothing to say": the watcher reports no paths, so a later marker file
+        // cannot be told apart from this one. The time is a stretch of silence to watch; on a slow machine it
+        // can only miss a wrong report, never fail the test.
         let silent = expectation(description: "no report")
         silent.isInverted = true
         counter.onNextHit { silent.fulfill() }
@@ -76,6 +79,7 @@ final class DirectoryWatcherTests: XCTestCase {
         let watcher = DirectoryWatcher(folder: temp.url) { counter.hit() }
         watcher.stop()
         watcher.stop()
+        // As above: nothing can be waited for when nothing is to come; the time only watches for a late report.
         let silent = expectation(description: "no report after stop")
         silent.isInverted = true
         counter.onNextHit { silent.fulfill() }

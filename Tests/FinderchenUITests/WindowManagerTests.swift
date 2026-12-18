@@ -201,7 +201,7 @@ final class WindowManagerTests: XCTestCase {
             released = await manager.leaveVolume(volume)
             done.fulfill()
         }
-        wait(for: [done], timeout: 8)
+        wait(for: [done], timeout: 30)
         XCTAssertTrue(released)
         XCTAssertTrue(onVolume.model.folder.isSamePlace(as: services.home))
         XCTAssertFalse(volume.contains(onVolume.model.requestedFolder))
@@ -224,7 +224,7 @@ final class WindowManagerTests: XCTestCase {
             released = await manager.leaveVolume(volume, limit: 0.2)
             done.fulfill()
         }
-        wait(for: [done], timeout: 5)
+        wait(for: [done], timeout: 30)
         XCTAssertFalse(released)
     }
 
