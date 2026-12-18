@@ -179,8 +179,8 @@ extension BrowserWindowController {
     }
 
     /// A call after the end. A file that lies in our folder before it is finished is kept with the rest and named
-    /// then; one that lies in it after (our folder stayed hidden) is named with its place. Otherwise it did not
-    /// arrive, which is said unless a message named that file already.
+    /// then; one that lies in it after (our folder stayed hidden, or became "Empfangene Dateien") is named with its
+    /// place. Otherwise it did not arrive, which is said unless a message named that file already.
     private func late(_ name: String?, in reception: Reception) {
         guard let name else { return lateNotArrived(nil, in: reception) }
         let folder = reception.folder
@@ -191,6 +191,8 @@ extension BrowserWindowController {
                     switch place {
                     case .waiting: break
                     case .hidden: self.showEnd(status: Strings.receivedHidden([name], in: folder.target.lastPathComponent))
+                    // Called damaged at the end; the other app says now that it is whole.
+                    case let .kept(place): self.showEnd(status: Strings.arrivedAfterAll(name, in: place.lastPathComponent))
                     case .absent: self.lateNotArrived(name, in: reception)
                     }
                 }

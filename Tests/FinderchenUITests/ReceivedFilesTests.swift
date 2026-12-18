@@ -221,6 +221,43 @@ final class ReceivedFilesTests: XCTestCase {
         XCTAssertEqual(s.trashed, ["c.png"])
     }
 
+    /// Writes its file at once and reports it as delivered only when let go: an app that is slow to say so.
+    private final class SlowReport: PromisedFile, @unchecked Sendable {
+        let fileNames: [String]
+        let fileTypes = ["public.data"]
+        let report = DispatchSemaphore(value: 0)
+        init(_ name: String) { fileNames = [name] }
+
+        func receive(into folder: URL, queue: OperationQueue, reader: @escaping @Sendable (URL, Error?) -> Void) {
+            let url = folder.appendingPathComponent(fileNames[0])
+            let report = report
+            queue.addOperation {
+                try? Data("ganz".utf8).write(to: url)
+                report.wait()
+                reader(url, nil)
+            }
+        }
+    }
+
+    /// ✕ while "Empfange …" before the other app reported its file: the file is kept in "Empfangene Dateien", and the
+    /// late report of success is never told as "ist nicht angekommen".
+    func testALateSuccessAfterTheCrossIsNotCalledLost() throws {
+        let s = try setup()
+        let promise = SlowReport("big.png")
+        defer { promise.report.signal() }
+        XCTAssertTrue(s.window.receive([promise], into: s.url("ziel")))
+        waitUntil { s.ours.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("big.png").path) } == true }
+        try XCTUnwrap(s.services.receptions.entries.first).finish()
+        done(s)
+        XCTAssertEqual(s.names("ziel/Empfangene Dateien"), ["big.png"])
+        waitUntil { s.message == "„big.png“ kam mit einem Fehler an; was davon da ist, liegt in „Empfangene Dateien“." }
+        promise.report.signal()
+        waitUntil { s.message == "„big.png“ ist doch ganz angekommen und liegt in „Empfangene Dateien“." }
+        XCTAssertFalse(s.message?.contains("nicht angekommen") == true, s.message ?? "")
+        XCTAssertEqual(s.names("ziel/Empfangene Dateien"), ["big.png"])
+        XCTAssertEqual(s.trashed, [])
+    }
+
     /// Without a Trash, what the user gave up stays visible in the target, and the message says so.
     func testWithoutATrashWhatTheUserGaveUpStaysVisible() throws {
         let s = try setup(noTrash: true)

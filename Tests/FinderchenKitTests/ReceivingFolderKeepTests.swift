@@ -47,6 +47,20 @@ final class ReceivingFolderKeepTests: XCTestCase {
         XCTAssertEqual(names(folder.url), ["shot.png"])
     }
 
+    func testALateReportFindsItsFileInTheKeptFolder() throws {
+        let (_, folder) = try make()
+        try write("shot.png", in: folder)
+        guard case let .kept(place, _, _, _) = finish(folder) else { return XCTFail("not kept") }
+        guard case let .kept(found) = folder.lateArrival("shot.png") else { return XCTFail("not found where it lies") }
+        XCTAssertEqual(found, place)
+        guard case .absent = folder.lateArrival("other.png") else { return XCTFail("never there") }
+        // Another folder of that name is not ours.
+        try FileManager.default.moveItem(at: place, to: folder.target.appendingPathComponent("weg"))
+        try FileManager.default.createDirectory(at: place, withIntermediateDirectories: false)
+        try Data("x".utf8).write(to: place.appendingPathComponent("shot.png"))
+        guard case .absent = folder.lateArrival("shot.png") else { return XCTFail("a stranger's folder") }
+    }
+
     func testEverythingLeftGetsAFreeVisibleFolder() throws {
         let (_, folder) = try make()
         try write("shot.png", in: folder)

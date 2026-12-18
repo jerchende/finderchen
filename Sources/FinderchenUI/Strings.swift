@@ -491,6 +491,11 @@ extension Strings {
     }
 
     /// Files another app reported as failed but wrote at least in part: what there is of them is kept in `folder`.
+    /// A file called damaged at the end of a reception that the other app reports as whole afterwards.
+    static func arrivedAfterAll(_ name: String, in folder: String) -> String {
+        "\(given(FileNames.shown(name))) ist doch ganz angekommen und liegt in \(given(folder))."
+    }
+
     static func keptDamaged(_ names: [String], in folder: String) -> String {
         names.count == 1
             ? "\(given(FileNames.shown(names[0]))) kam mit einem Fehler an; was davon da ist, liegt in \(given(folder))."

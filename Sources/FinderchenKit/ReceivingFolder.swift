@@ -16,6 +16,8 @@ public final class ReceivingFolder: @unchecked Sendable {
     private let lock = NSLock()
     private var identity: Identity?
     private var finished = false
+    /// Where `finish` made our folder visible, and what it held then: a late report of one of them is no loss.
+    private var keptAs: (folder: URL, names: [String])?
 
     private init(url: URL, target: URL, name: String, partials: PartialNames) {
         self.url = url
@@ -95,6 +97,8 @@ public final class ReceivingFolder: @unchecked Sendable {
         case waiting
         /// In our folder after `finish` left it hidden.
         case hidden
+        /// In our folder after `finish` made it visible as `folder`.
+        case kept(folder: URL)
         /// Not in our folder: it did not arrive.
         case absent
     }
@@ -104,10 +108,15 @@ public final class ReceivingFolder: @unchecked Sendable {
         lock.lock()
         let done = finished
         let identity = identity
+        let kept = keptAs
         lock.unlock()
-        guard let identity, Identity(path: url.path) == identity, OwnTree.names(in: url.path)?.contains(name) == true else {
-            return .absent
+        guard let identity else { return .absent }
+        // Made visible: it is looked for there, in the same folder (by identity), not under the hidden name.
+        if done, let kept, kept.names.contains(name) {
+            let path = kept.folder.path
+            return Identity(path: path) == identity && OwnTree.names(in: path)?.contains(name) == true ? .kept(folder: kept.folder) : .absent
         }
+        guard Identity(path: url.path) == identity, OwnTree.names(in: url.path)?.contains(name) == true else { return .absent }
         return done ? .hidden : .waiting
     }
 
@@ -164,9 +173,9 @@ public final class ReceivingFolder: @unchecked Sendable {
                 return .hidden(names: kept, trashed: trashed, notTrashed: stayed)
             }
             partials.release(self.name)
-            return .kept(
-                folder: URL(fileURLWithPath: destination, isDirectory: true), names: kept, trashed: trashed,
-                notTrashed: stayed)
+            let place = URL(fileURLWithPath: destination, isDirectory: true)
+            keptAs = (place, kept)
+            return .kept(folder: place, names: kept, trashed: trashed, notTrashed: stayed)
         }
         return .hidden(names: kept, trashed: trashed, notTrashed: stayed)
     }
