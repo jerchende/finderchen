@@ -291,6 +291,22 @@ final class RenameTests: XCTestCase {
 
     // MARK: - Failures and changes from outside
 
+    /// A bubble that could not be shown (the window is minimized or hidden): the status bar says it instead.
+    func testARefusalTheBubbleCannotShowGoesToTheStatusBar() throws {
+        let s = try setup(files: ["a.txt", "b.txt"])
+        let session = try startRename("a.txt", in: s.window)
+        let bubble = try XCTUnwrap(session.bubble as? RecordingBubble)
+        bubble.canShow = false
+        type("b.txt", in: session)
+        enter(session)
+        waitUntil { s.window.list.statusBar.messageText == "„b.txt“ gibt es hier schon." }
+        XCTAssertEqual(session.phase, .editing, "the field stays open")
+        type("a:b", in: session)
+        enter(session)
+        waitUntil { s.window.list.statusBar.messageText == Strings.message(for: .colon, typed: "a:b") }
+        XCTAssertNil(session.bubbleText)
+    }
+
     func testATakenNameKeepsTheFieldOpenWithTheTypedTextAndSaysSo() throws {
         let s = try setup(files: ["a.txt", "b.txt"])
         let session = try startRename("a.txt", in: s.window)

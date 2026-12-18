@@ -229,6 +229,12 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
         return lstat(path, &info) == 0 && (identity == 0 || UInt64(info.st_ino) == identity)
     }
 
+    /// At the field in the bubble; where it cannot be shown (the window is not on screen), in the status bar, so
+    /// that the reason is never lost.
+    private func say(_ message: String) {
+        if !bubble.show(message, at: field) { report(message) }
+    }
+
     private func reportGone() {
         report(Strings.message(for: FileFailure(url: url(of: item), reason: .gone)))
         answerBlocks.removeAll()
@@ -254,7 +260,7 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
                 report(message)
                 finish(.cancelled, restoringFocus: restoringFocus)
             } else {
-                bubble.show(message, at: field)
+                say(message)
             }
             return false
         }
@@ -379,7 +385,7 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
                 if list?.view.window?.firstResponder !== editor { list?.view.window?.makeFirstResponder(field) }
             }
             // The field stays open for another name: the reason is said there, not in the status bar.
-            bubble.show(message, at: field)
+            say(message)
         }
     }
 

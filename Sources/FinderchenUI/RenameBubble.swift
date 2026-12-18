@@ -4,8 +4,9 @@ import AppKit
 /// place, so that no popover reaches the screen.
 @MainActor
 protocol RenameBubble: AnyObject {
-    /// Shows `text` pointing at `field`, or replaces the text of the one shown. The field keeps the focus.
-    func show(_ text: String, at field: NSView)
+    /// Shows `text` pointing at `field`, or replaces the text of the one shown. The field keeps the focus. False
+    /// when it could not be shown (the window is not on screen): the caller says it elsewhere.
+    func show(_ text: String, at field: NSView) -> Bool
     func close()
     var isShown: Bool { get }
 }
@@ -18,9 +19,9 @@ final class PopoverBubble: RenameBubble {
 
     var isShown: Bool { popover?.isShown == true }
 
-    func show(_ text: String, at field: NSView) {
+    func show(_ text: String, at field: NSView) -> Bool {
         // A field in a window that is not on screen has nowhere to point.
-        guard field.window?.isVisible == true else { return }
+        guard field.window?.isVisible == true else { return false }
         close()
         let label = NSTextField(wrappingLabelWithString: text)
         label.preferredMaxLayoutWidth = 280
@@ -46,6 +47,7 @@ final class PopoverBubble: RenameBubble {
         // Should the popover have taken the focus after all, it goes back to where the typing is.
         if let focus, let window = field.window, window.firstResponder !== focus { window.makeFirstResponder(focus) }
         self.popover = popover
+        return true
     }
 
     func close() {

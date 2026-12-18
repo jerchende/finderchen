@@ -115,12 +115,17 @@ final class RecordingBubble: RenameBubble {
     private(set) var shown: [String] = []
     private(set) weak var anchor: NSView?
 
+    /// False: shows nothing, as the popover in a window that is not on screen.
+    var canShow = true
+
     var isShown: Bool { text != nil }
 
-    func show(_ text: String, at field: NSView) {
+    func show(_ text: String, at field: NSView) -> Bool {
+        guard canShow else { return false }
         self.text = text
         shown.append(text)
         anchor = field
+        return true
     }
 
     func close() { text = nil }
