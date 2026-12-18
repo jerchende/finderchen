@@ -613,6 +613,14 @@ extension RenameTests {
         XCTAssertFalse(Strings.message(for: FileFailure(url: url, reason: .other(EIO))).contains(system))
     }
 
+    func testAFailureThatKeepsTheOldItemSaysWhereItLies() {
+        let locked = URL(fileURLWithPath: "/tmp/demo/Fotos 2/Bild.jpg")
+        let held = URL(fileURLWithPath: "/tmp/demo/Fotos 2")
+        XCTAssertEqual(
+            Strings.message(for: FileFailure(url: locked, reason: .locked, heldAs: held)),
+            "„Bild.jpg“ ist gesperrt und lässt sich nicht ändern. Das alte Objekt bleibt darum als „Fotos 2“ neben dem neuen liegen.")
+    }
+
     func testAColonInAFailureNameReadsAsASlash() {
         let url = URL(fileURLWithPath: "/tmp/demo/a:b.txt")
         XCTAssertEqual(Strings.message(for: FileFailure(url: url, reason: .taken)), "„a/b.txt“ gibt es hier schon.")

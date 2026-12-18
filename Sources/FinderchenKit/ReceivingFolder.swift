@@ -110,7 +110,7 @@ public final class ReceivingFolder: @unchecked Sendable {
         for other in present where !wanted.contains(other) {
             let path = url.path + "/" + other
             if let found = Identity(path: path) {
-                OwnTree.remove(path, created: found)
+                OwnTree.remove(path, created: found, isOwn: true)
                 removedNames.append(other)
             }
         }
@@ -160,7 +160,7 @@ public final class ReceivingFolder: @unchecked Sendable {
         var left: [String] = []
         if let identity {
             left = names() ?? []
-            OwnTree.remove(url.path, created: identity)
+            OwnTree.remove(url.path, created: identity, isOwn: true)
         }
         partials.release(name)
         return left

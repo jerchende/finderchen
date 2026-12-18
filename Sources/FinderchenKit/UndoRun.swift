@@ -198,7 +198,11 @@ final class UndoRun {
             guard let identity = Identity(path: url.path), identity.inode == stamp.rootInode else {
                 throw FileFailure(url: url, reason: .changed)
             }
-            guard FileChecks.removeOwn(url.path, identity: identity) else {
+            // The same rule as ⌘⌫ without a Trash: a lock set on the copy since stops it.
+            if let locked = FileChecks.firstLocked(in: url.path) {
+                throw FileFailure(url: URL(fileURLWithPath: locked), reason: .locked)
+            }
+            guard FileChecks.removeAgreed(url.path, identity: identity) else {
                 throw FileFailure(url: url, reason: .noPermission)
             }
         }

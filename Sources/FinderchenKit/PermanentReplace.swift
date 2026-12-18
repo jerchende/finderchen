@@ -93,18 +93,38 @@ extension Transfer {
         return .placed(item.target)
     }
 
-    /// Deletes the held item only while it is still the one agreed to. Otherwise it stays visible and the user
-    /// is told where; the new item keeps its place whatever the answer.
+    /// Deletes the held item only while it is still the one agreed to and nothing in it is locked. Otherwise it
+    /// stays visible and the user is told where; the new item keeps its place whatever the answer.
     private func deleteHeld(_ held: Hold) {
-        guard Identity(path: held.item.path) == held.identity, held.agreed.matches(held.item, sameIdentity: false) else {
-            let failure = FileFailure(url: held.item.url, reason: .changed)
-            if case .cancel = decider.handle(failure) {
+        while true {
+            guard Identity(path: held.item.path) == held.identity, held.agreed.matches(held.item, sameIdentity: false) else {
+                let failure = FileFailure(url: held.item.url, reason: .changed)
+                if case .cancel = decider.handle(failure) {
+                    cancellingFailure = failure
+                    control.cancel()
+                }
+                return
+            }
+            let failure: FileFailure
+            if let locked = FileChecks.firstLocked(in: held.item.path) {
+                // The same rule as ⌘⌫ without a Trash: a lock is never taken away; a retry after unlocking goes on.
+                failure = FileFailure(url: URL(fileURLWithPath: locked), reason: .locked, heldAs: held.item.url)
+            } else if FileChecks.removeAgreed(held.item.path, identity: held.identity) {
+                return
+            } else {
+                failure = FileFailure(url: held.item.url, reason: .noPermission, heldAs: held.item.url)
+            }
+            switch decider.handle(failure) {
+            case .retry:
+                continue
+            case .skip:
+                return
+            case .cancel:
                 cancellingFailure = failure
                 control.cancel()
+                return
             }
-            return
         }
-        FileChecks.removeOwn(held.item.path, identity: held.identity)
     }
 
     /// Moves the held item back to its old name while it is still the one moved to the hold. Own: RENAME_EXCL

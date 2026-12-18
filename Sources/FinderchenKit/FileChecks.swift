@@ -173,7 +173,27 @@ enum FileChecks {
     /// Answers whether nothing lies at the path any more.
     @discardableResult
     static func removeOwn(_ path: String, identity: Identity) -> Bool {
-        OwnTree.remove(path, created: identity)
+        OwnTree.remove(path, created: identity, isOwn: true)
         return info(path) == nil
+    }
+
+    /// Deletes for good what the user agreed to lose, after `firstLocked` found nothing locked in it. Unlike our own
+    /// trees it never takes a flag or the access list of a file away: both belong to the file, and a hard link
+    /// outside would lose them too. True when it is gone.
+    static func removeAgreed(_ path: String, identity: Identity) -> Bool {
+        OwnTree.remove(path, created: identity, isOwn: false)
+        return info(path) == nil
+    }
+
+    /// The first locked item at or below `path`, never following a link. Nothing with a lock inside is deleted for
+    /// good: the lock is the user's protection, and it is never taken away by finderchen.
+    static func firstLocked(in path: String) -> String? {
+        var pending = [path]
+        while let next = pending.popLast() {
+            guard let info = info(next) else { continue }
+            if isLocked(info) { return next }
+            if isFolder(info) { pending += (OwnTree.names(in: next) ?? []).map { next + "/" + $0 } }
+        }
+        return nil
     }
 }

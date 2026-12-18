@@ -12,10 +12,14 @@ public struct FileFailure: Error, Equatable, Sendable {
 
     public var url: URL
     public var reason: Reason
+    /// Set when the old item of a replacement on a volume without Trash could not go and waits under this
+    /// visible name beside the new one: the message says where it lies.
+    public var heldAs: URL?
 
-    public init(url: URL, reason: Reason) {
+    public init(url: URL, reason: Reason, heldAs: URL? = nil) {
         self.url = url
         self.reason = reason
+        self.heldAs = heldAs
     }
 
     /// Maps a POSIX error code; anything unknown is kept as `.other`.

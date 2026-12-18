@@ -231,6 +231,12 @@ extension Strings {
     /// A file operation that did not happen: names the file and says why, without technical words. For a rename
     /// that fails because the name is taken, the file is the one in the way.
     static func message(for failure: FileFailure) -> String {
+        let text = reasonMessage(for: failure)
+        guard let held = failure.heldAs else { return text }
+        return "\(text) Das alte Objekt bleibt darum als \(quoted(held.lastPathComponent)) neben dem neuen liegen."
+    }
+
+    private static func reasonMessage(for failure: FileFailure) -> String {
         let file = quoted(failure.url.lastPathComponent)
         switch failure.reason {
         case .taken: return "\(file) gibt es hier schon."

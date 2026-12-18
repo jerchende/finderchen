@@ -165,7 +165,7 @@ private final class CopyRun {
     }
 
     func removeCreatedRoot() {
-        if let createdRoot { OwnTree.remove(root.path, created: createdRoot) }
+        if let createdRoot { OwnTree.remove(root.path, created: createdRoot, isOwn: true) }
         createdRoot = nil
     }
 
@@ -233,7 +233,7 @@ private final class CopyRun {
         if status != 0 {
             // Only a remainder that copyfile showed us as its own destination is removed; when that is
             // unknown it stays, because the name may belong to someone else by now.
-            if let created { OwnTree.remove(target.path, created: created) }
+            if let created { OwnTree.remove(target.path, created: created, isOwn: true) }
             report(-progress.reported)
             if progress.wasCancelled { throw Cancelled() }
             // After an error we answered with COPYFILE_QUIT, copyfile reports ECANCELED instead of the error.
@@ -249,7 +249,7 @@ private final class CopyRun {
         let changed = lstat(source.path, &after) != 0 ? FileFailure(url: source.url, errno: errno)
             : FileStamp(after) != before ? FileFailure(url: source.url, reason: .changed) : nil
         if let failure = changed ?? (isRoot ? unblockRoot(target, source: source) : nil) {
-            if let created { OwnTree.remove(target.path, created: created) }
+            if let created { OwnTree.remove(target.path, created: created, isOwn: true) }
             if isRoot { createdRoot = nil }
             report(-size)
             throw failure
@@ -308,7 +308,7 @@ private final class CopyRun {
         let done = try withAnswers { try self.applyFolderMetadata(folders[folders.count - 1]) }
         let folder = folders.removeLast()
         guard !done else { return }
-        if let created = folder.created { OwnTree.remove(folder.target.path, created: created) }
+        if let created = folder.created { OwnTree.remove(folder.target.path, created: created, isOwn: true) }
         if folder.isRoot { createdRoot = nil }
         result.entries.removeSubrange(folder.entryCount...)
         result.skipped.removeSubrange(folder.skippedCount...)
@@ -389,11 +389,11 @@ enum OwnTree {
         return errno == 0 ? names : nil
     }
 
-    /// Removes a tree finderchen created, including locked and read-only items, but only while `root` is still
-    /// the item with the identity it had when it was created. Never follows links. Inside the root it removes
-    /// everything, also an item another program put into the new folder meanwhile (reported as `.taken`):
-    /// the folder only exists because of this copy.
-    static func remove(_ root: String, created: Identity) {
+    /// Removes a tree, but only while `root` is still the item with the identity it had when it was created or
+    /// agreed to. Never follows links. Inside the root it removes everything, also an item another program put
+    /// into it meanwhile. `isOwn`: a tree finderchen created (a copy, a partial), whose locks and access lists are
+    /// taken away too. Otherwise flags stay, and a file's access list is only cleared when no other link shares it.
+    static func remove(_ root: String, created: Identity, isOwn: Bool) {
         guard Identity(path: root) == created else { return }
         var pending: [(path: String, emptied: Bool)] = [(root, false)]
         while let (path, emptied) = pending.popLast() {
@@ -406,13 +406,13 @@ enum OwnTree {
             }
             var info = stat()
             guard lstat(path, &info) == 0 else { continue }
-            if info.st_flags != 0 { lchflags(path, 0) }
+            if isOwn, info.st_flags != 0 { lchflags(path, 0) }
             if info.st_mode & S_IFMT == S_IFDIR {
                 fchmodat(AT_FDCWD, path, 0o700, AT_SYMLINK_NOFOLLOW)
                 clearACL(path)  // a "deny delete" entry would keep its children
                 pending.append((path, true))
                 for name in names(in: path) ?? [] { pending.append((path + "/" + name, false)) }
-            } else if unlink(path) != 0 {
+            } else if unlink(path) != 0, isOwn || info.st_nlink <= 1 {
                 clearACL(path)
                 unlink(path)
             }

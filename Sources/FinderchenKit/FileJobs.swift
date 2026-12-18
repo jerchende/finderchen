@@ -167,10 +167,10 @@ final class TrashRun: @unchecked Sendable {
                 guard found.matches(item.path, sameIdentity: true) else {
                     throw FileFailure(url: item.path.url, reason: .changed)
                 }
-                if let locked = Self.firstLocked(in: item.path.path) {
+                if let locked = FileChecks.firstLocked(in: item.path.path) {
                     throw FileFailure(url: URL(fileURLWithPath: locked), reason: .locked)
                 }
-                guard FileChecks.removeOwn(item.path.path, identity: found.identity) else {
+                guard FileChecks.removeAgreed(item.path.path, identity: found.identity) else {
                     throw FileFailure(url: item.path.url, reason: .noPermission)
                 }
                 outcome.deletedForGood.append(item.path.url)
@@ -208,16 +208,5 @@ final class TrashRun: @unchecked Sendable {
                 }
             }
         }
-    }
-
-    /// The first locked item at or below `path`, never following a link.
-    static func firstLocked(in path: String) -> String? {
-        var pending = [path]
-        while let next = pending.popLast() {
-            guard let info = FileChecks.info(next) else { continue }
-            if FileChecks.isLocked(info) { return next }
-            if FileChecks.isFolder(info) { pending += (OwnTree.names(in: next) ?? []).map { next + "/" + $0 } }
-        }
-        return nil
     }
 }
