@@ -167,6 +167,128 @@ final class OperationCenterUndoTests: XCTestCase {
         XCTAssertEqual(f.files.text("src/Tree/a.txt"), "a")
     }
 
+    /// Entry 1 moves b.txt out of src/Tree/Sub, entry 2 moves src/Tree to another volume. There the user renames
+    /// Sub to SubOld and makes a new Sub. ⌘Z, ⌘Z: b.txt goes only into the folder it came from (by its line, now
+    /// SubOld), never into the new Sub that took the name (R42). Its undo goes to src/Tree/Sub, so it is refused.
+    func testTheLineOfASubfolderIsFollowedThroughTheOtherVolume() async throws {
+        let f = try CenterFixture(isSameVolume: { _, _ in false })
+        try f.files.write("a", "src/Tree/a.txt")
+        try f.files.write("b", "src/Tree/Sub/b.txt")
+        try f.files.temp.folder("dst")
+        try f.files.temp.folder("dst2")
+        for (source, folder) in [("src/Tree/Sub/b.txt", "dst"), ("src/Tree", "dst2")] {
+            let request = TransferRequest(kind: .move, sources: [f.url(source)], folder: f.url(folder))
+            let moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
+            XCTAssertNil(moved.failure, source)
+        }
+        XCTAssertEqual(rename(f.url("dst2/Tree/Sub").path, f.url("dst2/Tree/SubOld").path), 0)
+        try f.files.write("n", "dst2/Tree/Sub/new.txt")
+        let second = await within("undo 2") { await f.center.undo(decider: ScriptedDecider()) }
+        XCTAssertNil(try XCTUnwrap(second ?? nil).failure)
+        XCTAssertEqual(f.files.text("src/Tree/Sub/new.txt"), "n", "the new Sub is back")
+        XCTAssertTrue(f.files.exists("src/Tree/SubOld"))
+        let first = await within("undo 1") { await f.center.undo(decider: ScriptedDecider()) }
+        XCTAssertEqual(try XCTUnwrap(first ?? nil).failure?.reason, .originChanged, "R42: refused")
+        XCTAssertFalse(f.files.exists("src/Tree/Sub/b.txt"), "not put into the folder that took the name")
+        XCTAssertEqual(f.files.text("dst/b.txt"), "b")
+    }
+
+    /// On the other volume Sub is replaced: the old one goes, a new one takes its name. The folder b.txt came from
+    /// did not come back, so its step stays bound to it and is refused, with a true text: the Sub at its place now
+    /// is not the folder it came from.
+    func testAStepWhoseFolderDidNotComeBackIsRefused() async throws {
+        let f = try CenterFixture(isSameVolume: { _, _ in false })
+        try f.files.write("b", "src/Tree/Sub/b.txt")
+        try f.files.temp.folder("dst")
+        try f.files.temp.folder("dst2")
+        for (source, folder) in [("src/Tree/Sub/b.txt", "dst"), ("src/Tree", "dst2")] {
+            let request = TransferRequest(kind: .move, sources: [f.url(source)], folder: f.url(folder))
+            let moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
+            XCTAssertNil(moved.failure, source)
+        }
+        XCTAssertEqual(rename(f.url("dst2/Tree/Sub").path, f.url("dst2/Tree/SubOld").path), 0)
+        try f.files.write("n", "dst2/Tree/Sub/new.txt")
+        XCTAssertEqual(rmdir(f.url("dst2/Tree/SubOld").path), 0)
+        let second = await within("undo 2") { await f.center.undo(decider: ScriptedDecider()) }
+        XCTAssertNil(try XCTUnwrap(second ?? nil).failure)
+        let first = await within("undo 1") { await f.center.undo(decider: ScriptedDecider()) }
+        let failure = try XCTUnwrap(first ?? nil).failure
+        XCTAssertEqual(failure?.reason, .originChanged, "R42: refused")
+        XCTAssertEqual(failure?.url.lastPathComponent, "Sub")
+        XCTAssertFalse(f.files.exists("src/Tree/Sub/b.txt"), "not put into the replacement")
+        XCTAssertEqual(f.files.text("dst/b.txt"), "b")
+    }
+
+    /// The same, but the new Sub is gone again on the other volume before the copy back, and SubOld is named Sub
+    /// again: the folder b.txt came from is back at its place, so b.txt goes back.
+    func testASubfolderRenamedAndBackOnTheOtherVolumeStillTakesItsSteps() async throws {
+        let f = try CenterFixture(isSameVolume: { _, _ in false })
+        try f.files.write("b", "src/Tree/Sub/b.txt")
+        try f.files.temp.folder("dst")
+        try f.files.temp.folder("dst2")
+        for (source, folder) in [("src/Tree/Sub/b.txt", "dst"), ("src/Tree", "dst2")] {
+            let request = TransferRequest(kind: .move, sources: [f.url(source)], folder: f.url(folder))
+            let moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
+            XCTAssertNil(moved.failure, source)
+        }
+        XCTAssertEqual(rename(f.url("dst2/Tree/Sub").path, f.url("dst2/Tree/Other").path), 0)
+        try f.files.temp.folder("dst2/Tree/Sub")
+        XCTAssertEqual(rmdir(f.url("dst2/Tree/Sub").path), 0)
+        XCTAssertEqual(rename(f.url("dst2/Tree/Other").path, f.url("dst2/Tree/Sub").path), 0)
+        for name in ["undo 2", "undo 1"] {
+            let outcome = await within(name) { await f.center.undo(decider: ScriptedDecider()) }
+            XCTAssertNil(try XCTUnwrap(outcome ?? nil).failure, name)
+        }
+        XCTAssertEqual(f.files.text("src/Tree/Sub/b.txt"), "b")
+    }
+
+    /// A folder's identity cannot be read while the move to another volume records it (re-review 2, Minor 1): the
+    /// older steps bound to it cannot be followed by identity, so after the copy back they go by path (R44) and
+    /// are not refused with an untrue "nicht mehr der Ordner".
+    func testAFolderWhoseIdentityCannotBeReadAtTheMoveUnbindsTheOlderSteps() async throws {
+        let blind = Flag()
+        let f = try CenterFixture(isSameVolume: { _, _ in false }, folderIdentity: { path in
+            blind.isSet && path.hasSuffix("/src/Tree") ? nil : FolderIdentity.read(folder: path)
+        })
+        try f.files.write("a", "src/Tree/a.txt")
+        try f.files.temp.folder("dst")
+        try f.files.temp.folder("dst2")
+        var request = TransferRequest(kind: .move, sources: [f.url("src/Tree/a.txt")], folder: f.url("dst"))
+        var moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
+        XCTAssertNil(moved.failure)
+        blind.isSet = true
+        request = TransferRequest(kind: .move, sources: [f.url("src/Tree")], folder: f.url("dst2"))
+        moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
+        XCTAssertNil(moved.failure)
+        blind.isSet = false
+        for name in ["undo 2", "undo 1"] {
+            let outcome = await within(name) { await f.center.undo(decider: ScriptedDecider()) }
+            XCTAssertNil(try XCTUnwrap(outcome ?? nil).failure, name)
+        }
+        XCTAssertEqual(f.files.text("src/Tree/a.txt"), "a")
+    }
+
+    /// The other volume gives no identities (FAT, ExFAT): the line of a folder cannot be followed there, so after
+    /// the copy back the older steps bound to it go by path (R44) instead of being refused.
+    func testALineThatCannotBeFollowedOnTheOtherVolumeGoesByPath() async throws {
+        let f = try CenterFixture(isSameVolume: { _, _ in false }, folderIdentity: { path in
+            path.contains("/dst2") ? nil : FolderIdentity.read(folder: path)
+        })
+        try f.files.write("b", "src/Tree/Sub/b.txt")
+        try f.files.temp.folder("dst")
+        try f.files.temp.folder("dst2")
+        for (source, folder) in [("src/Tree/Sub/b.txt", "dst"), ("src/Tree", "dst2")] {
+            let request = TransferRequest(kind: .move, sources: [f.url(source)], folder: f.url(folder))
+            let moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
+            XCTAssertNil(moved.failure, source)
+        }
+        for name in ["undo 2", "undo 1"] {
+            let outcome = await within(name) { await f.center.undo(decider: ScriptedDecider()) }
+            XCTAssertNil(try XCTUnwrap(outcome ?? nil).failure, name)
+        }
+        XCTAssertEqual(f.files.text("src/Tree/Sub/b.txt"), "b")
+    }
+
     /// The same on a real second volume (FINDERCHEN_DISK_TESTS=1).
     func testAFolderCopiedBackFromADriveTakesTheOlderEntriesAlong() async throws {
         try requireDiskTests()

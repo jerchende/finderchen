@@ -431,7 +431,7 @@ extension OperationCenter {
 
 extension OperationCenter {
     /// Folders put back by a copy: the history and the entries that undos waiting in line took already (R44).
-    func rebind(_ folders: [FolderIdentity: FolderIdentity?]) {
+    func rebind(_ folders: FolderRebind) {
         guard !folders.isEmpty else { return }
         history.rebind(folders)
         for record in undoLine {

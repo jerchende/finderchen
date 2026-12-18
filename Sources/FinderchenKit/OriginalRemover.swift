@@ -10,28 +10,31 @@ enum OriginalRemover {
 
     /// `copy` is the placed copy of the original at `source` with the identity it had right after it was
     /// placed; its volume is synced.
-    /// `folders` are the identities of the removed folders, read right before each went, by place inside the tree
-    /// ("" for the item itself); `folderIdentity` reads one (one stat and one look at the volume per folder).
+    /// `folders` are the lines of the removed folders by place inside the tree ("" for the item itself): the
+    /// identity of each, read right before it went, and of its copy; `folderIdentity` reads one (one stat and one
+    /// look at the volume per folder and side).
     static func remove(
         _ result: CopyResult, source: URL, copy: ItemPath, identity: Identity?,
         folderIdentity: (String) -> FolderIdentity? = { _ in nil }
-    ) -> (removal: Removal, folders: [String: FolderIdentity]) {
+    ) -> (removal: Removal, folders: [String: FolderLine]) {
         // Something below was not copied: the whole original stays.
         guard result.skipped.isEmpty, let identity, Identity(path: copy.path) == identity else { return (.none, [:]) }
         let root = Array(source.path.utf8)
         var removed = false
         var kept = false
-        var folders: [String: FolderIdentity] = [:]
+        var folders: [String: FolderLine] = [:]
         // Children before their folders. Folder dates change as children go, so `rmdir` is their only check.
         for entry in result.entries.reversed() {
             errno = 0
             let gone: Bool
             if entry.isFolder {
+                let path = Array(entry.source.path.utf8)
+                let place = path.starts(with: root) ? String(decoding: path[root.count...], as: UTF8.self) : nil
                 let before = folderIdentity(entry.source.path)
                 gone = rmdir(entry.source.path) == 0
-                let path = Array(entry.source.path.utf8)
-                if gone, let before, path.starts(with: root) {
-                    folders[String(decoding: path[root.count...], as: UTF8.self)] = before
+                // Kept also where an identity cannot be read: then the steps bound to it go by path (R44).
+                if gone, let place {
+                    folders[place] = FolderLine(old: before, copy: folderIdentity(copy.path + place))
                 }
             } else {
                 gone = unlinkIfCopied(entry, root: root, copy: copy)

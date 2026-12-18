@@ -9,16 +9,37 @@ public struct UndoEntry: Equatable, Sendable {
 
     public var action: Action
     public var steps: [UndoStep]
-    /// For an item that a move took to another volume: the folders of its tree as they were before they went, by
-    /// the original path of the item (`Transfer.pathKey`), then by place inside the tree ("" for the item). Copied
-    /// back, each place gets a new identity; the steps of older entries bound to the old one follow it (R44).
-    public var folderTrees: [String: [String: FolderIdentity]]
+    /// For an item that a move took to another volume: the line of each folder of its tree, by the original path
+    /// of the item (`Transfer.pathKey`), then by place inside the tree at the move ("" for the item). Copied back,
+    /// a folder whose line comes back gets a new identity; the steps of older entries bound to the old one follow
+    /// it (R44), wherever in the tree it lies now.
+    public var folderTrees: [String: [String: FolderLine]]
 
-    public init(action: Action, steps: [UndoStep], folderTrees: [String: [String: FolderIdentity]] = [:]) {
+    public init(action: Action, steps: [UndoStep], folderTrees: [String: [String: FolderLine]] = [:]) {
         self.action = action
         self.steps = steps
         self.folderTrees = folderTrees
     }
+}
+
+/// One folder of a tree that a move took to another volume: its identity before it went, and the identity of its
+/// copy there, read when the move removed the original. The copy's identity is the link at the copy back: only
+/// the folder that still has it is the one that came from here, wherever it lies in the tree by then. `nil` where
+/// it could not be read.
+public struct FolderLine: Equatable, Sendable {
+    public var old: FolderIdentity?
+    public var copy: FolderIdentity?
+}
+
+/// What a copy back changes in the binds of older steps (R44).
+struct FolderRebind: Equatable, Sendable {
+    /// Old identity of a folder that came back, with its new one (nil: it cannot be read, the steps go by path).
+    var identities: [FolderIdentity: FolderIdentity?] = [:]
+    /// Folders (`Transfer.pathKey`) that came back but whose old identity could not be read at the move: the steps
+    /// bound to whatever was there cannot be followed and go by path.
+    var unboundPaths: Set<String> = []
+
+    var isEmpty: Bool { identities.isEmpty && unboundPaths.isEmpty }
 }
 
 /// The undo history of all windows together, until quit. Keeps the newest 100 entries. Entries are ordered by
@@ -52,12 +73,10 @@ public struct UndoHistory: Sendable {
 
     public var last: UndoEntry? { entries.last?.entry }
 
-    /// After an undo put folders back by copying (R44): the steps whose items go back into one of them are bound to
-    /// its new identity, as `UndoRun` does within an entry for a folder it creates again.
     /// Folders put back by a copy have new identities: every step bound to an old one is bound to the new one, or
     /// to none where the new one could not be read (then it goes back by path, R44). A step bound to any other
-    /// folder, also one of the same name, is not touched.
-    mutating func rebind(_ folders: [FolderIdentity: FolderIdentity?]) {
+    /// folder, also one of the same name, is not touched, except below `unboundPaths`.
+    mutating func rebind(_ folders: FolderRebind) {
         guard !folders.isEmpty else { return }
         for index in entries.indices { entries[index].entry.rebind(folders) }
     }
@@ -118,12 +137,18 @@ struct UndoRunner {
 
 extension UndoEntry {
     /// See `UndoHistory.rebind`.
-    mutating func rebind(_ folders: [FolderIdentity: FolderIdentity?]) {
+    mutating func rebind(_ folders: FolderRebind) {
         guard !folders.isEmpty else { return }
         steps = steps.map { step in
-            guard case .moveBack(let now, let original, let originalPath, let stamp, let bound?) = step,
-                let folder = folders[bound]
-            else { return step }
+            guard case .moveBack(let now, let original, let originalPath, let stamp, let bound?) = step else { return step }
+            let folder: FolderIdentity?
+            if let followed = folders.identities[bound] {
+                folder = followed
+            } else if folders.unboundPaths.contains(Transfer.pathKey(UndoCheck.folder(of: originalPath))) {
+                folder = nil
+            } else {
+                return step
+            }
             return .moveBack(now: now, original: original, originalPath: originalPath, stamp: stamp, folder: folder)
         }
     }
