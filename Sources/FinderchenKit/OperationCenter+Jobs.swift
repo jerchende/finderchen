@@ -164,7 +164,6 @@ extension OperationCenter {
         _ continuation: CheckedContinuation<OperationOutcome?, Never>
     ) {
         let entry = taken.entry
-        record.heldEntry = entry
         record.action = entry.action
         record.waitsFor = nil
         record.folder = Self.folder(of: entry)
@@ -180,10 +179,7 @@ extension OperationCenter {
             progress: progressReporter(record))
         let marks = ejectMarks
         let places = record.places
-        record.launch = { [unowned self, unowned record] in
-            // The entry as it is now: rebound meanwhile if an undo before this one copied a folder back.
-            let entry = record.heldEntry ?? entry
-            record.heldEntry = nil
+        record.launch = { [unowned self] in
             start(record, on: .undo) {
                 if let failure = marks.failure(for: places) {
                     // Refused before any change: the entry goes back as it was and does not count towards giving up.
@@ -201,7 +197,6 @@ extension OperationCenter {
                 var report = JobReport(
                     entry: remaining, order: taken.order, lastFailure: taken.lastFailure, moves: outcome.moved,
                     folders: JobReport.folders(of: outcome, steps: undone))
-                report.foldersPutBack = outcome.foldersPutBack
                 Self.count(&report, &outcome, undone: undone.count)
                 let final = outcome
                 return (report, { continuation.resume(returning: final) })
@@ -363,7 +358,6 @@ extension OperationCenter {
         if let entry = report.entry {
             history.push(entry, at: report.order ?? record.id, lastFailure: report.lastFailure)
         }
-        rebind(report.foldersPutBack)
         if record.kind != .undo { bindUndos(waitingFor: record, order: report.order ?? record.id) }
         // Fixed before any callback: an undo asked for from one of them is not waiting behind this one.
         let behind = record.kind == .undo ? undosBehind(record) : []
@@ -406,7 +400,7 @@ extension OperationCenter {
         let placed = outcome.placed.filter { request.kind == .copy || !request.sources.contains($0) }
         let action: UndoEntry.Action = request.kind == .move ? .move(placed.count) : .copy(placed.count)
         return JobReport(
-            entry: UndoEntry(action: action, steps: outcome.undo, folderTrees: outcome.folderTrees), moves: outcome.moved,
+            entry: UndoEntry(action: action, steps: outcome.undo), moves: outcome.moved,
             folders: JobReport.folders(of: outcome, steps: outcome.undo, also: [request.folder]))
     }
 
@@ -425,21 +419,6 @@ extension OperationCenter {
         case .moveBack(_, let original, _, _, _): return original.deletingLastPathComponent()
         case .trashCreated(let url, _), .recreateFolder(let url, _): return url.deletingLastPathComponent()
         case nil: return URL(fileURLWithPath: "/")
-        }
-    }
-}
-
-extension OperationCenter {
-    /// Folders put back by a copy: the history and the entries that undos waiting in line took already (R44).
-    func rebind(_ folders: FolderRebind) {
-        guard !folders.isEmpty else { return }
-        history.rebind(folders)
-        for record in undoLine {
-            guard var entry = record.heldEntry else { continue }
-            entry.rebind(folders)
-            record.heldEntry = entry
-            // Ended before it starts, it hands back the entry as it is now.
-            record.notStarted?.report.entry = entry
         }
     }
 }

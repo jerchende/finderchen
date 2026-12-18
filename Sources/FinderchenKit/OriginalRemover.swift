@@ -10,39 +10,20 @@ enum OriginalRemover {
 
     /// `copy` is the placed copy of the original at `source` with the identity it had right after it was
     /// placed; its volume is synced.
-    /// `folders` are the lines of the removed folders by place inside the tree ("" for the item itself): the
-    /// identity of each, read right before it went, and of its copy; `folderIdentity` reads one (one stat and one
-    /// look at the volume per folder and side).
-    static func remove(
-        _ result: CopyResult, source: URL, copy: ItemPath, identity: Identity?,
-        folderIdentity: (String) -> FolderIdentity? = { _ in nil }
-    ) -> (removal: Removal, folders: [String: FolderLine]) {
+    static func remove(_ result: CopyResult, source: URL, copy: ItemPath, identity: Identity?) -> Removal {
         // Something below was not copied: the whole original stays.
-        guard result.skipped.isEmpty, let identity, Identity(path: copy.path) == identity else { return (.none, [:]) }
+        guard result.skipped.isEmpty, let identity, Identity(path: copy.path) == identity else { return .none }
         let root = Array(source.path.utf8)
         var removed = false
         var kept = false
-        var folders: [String: FolderLine] = [:]
         // Children before their folders. Folder dates change as children go, so `rmdir` is their only check.
         for entry in result.entries.reversed() {
             errno = 0
-            let gone: Bool
-            if entry.isFolder {
-                let path = Array(entry.source.path.utf8)
-                let place = path.starts(with: root) ? String(decoding: path[root.count...], as: UTF8.self) : nil
-                let before = folderIdentity(entry.source.path)
-                gone = rmdir(entry.source.path) == 0
-                // Kept also where an identity cannot be read: then the steps bound to it go by path (R44).
-                if gone, let place {
-                    folders[place] = FolderLine(old: before, copy: folderIdentity(copy.path + place))
-                }
-            } else {
-                gone = unlinkIfCopied(entry, root: root, copy: copy)
-            }
+            let gone = entry.isFolder ? rmdir(entry.source.path) == 0 : unlinkIfCopied(entry, root: root, copy: copy)
             // Already gone counts as gone: on ExFAT a file takes its "._" companion with it.
             if gone || errno == ENOENT { removed = true } else { kept = true }
         }
-        return (!kept ? .all : removed ? .some : .none, folders)
+        return !kept ? .all : removed ? .some : .none
     }
 
     /// Unlinks an original file that is unchanged and whose place in the copy still holds something of its
@@ -173,15 +154,9 @@ extension Transfer {
         for entry in pending {
             switch entry {
             case .original(let result, let source, let copy, let identity, let stamp, let group, let volume):
-                let (removal, folders) =
+                let removal =
                     synced.contains(volume.device)
-                    ? OriginalRemover.remove(
-                        result, source: source.url, copy: copy, identity: identity,
-                        folderIdentity: environment.folderIdentity)
-                    : (.none, [:])
-                if removal == .all, stamp != nil, request.kind != .receive, !folders.isEmpty {
-                    outcome.folderTrees[Transfer.pathKey(source.path)] = folders
-                }
+                    ? OriginalRemover.remove(result, source: source.url, copy: copy, identity: identity) : .none
                 record(removal, source: source, copy: copy, stamp: stamp, group: group)
             case .emptiedFolder(let folder, let group):
                 removeEmptied(folder, group: group)

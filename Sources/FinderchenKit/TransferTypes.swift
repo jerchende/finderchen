@@ -181,10 +181,6 @@ public struct ConflictSkip: Equatable, Sendable {
 }
 
 public struct OperationOutcome: Sendable {
-    /// Undo only: how folders put back by copying change the binds of older steps.
-    var foldersPutBack = FolderRebind()
-    /// Moves only: see `UndoEntry.folderTrees`.
-    var folderTrees: [String: [String: FolderLine]] = [:]
     /// In the order things happened; undo runs them backwards.
     public var undo: [UndoStep] = []
     /// Top-level items as they lie in the target folder now.

@@ -15,8 +15,6 @@ final class UndoRun {
     /// The item of the step that runs, for a failure that names none.
     private var current = URL(fileURLWithPath: "/")
     private var steps: [UndoStep] = []
-    /// See `UndoEntry.folderTrees`.
-    private var folderTrees: [String: [String: FolderLine]] = [:]
     /// Steps whose item the user agreed to delete for good, all asked in one question.
     private var agreedDeletions: Set<Int> = []
 
@@ -33,7 +31,6 @@ final class UndoRun {
 
     func run(_ entry: UndoEntry) -> (remaining: UndoEntry?, outcome: OperationOutcome) {
         steps = entry.steps
-        folderTrees = entry.folderTrees
         guard !steps.isEmpty else { return (nil, outcome) }
         do {
             var check = UndoCheck(environment: environment, control: runner.control)
@@ -61,8 +58,7 @@ final class UndoRun {
             // What went back keeps its place; its item on the other volume goes after the sync as well.
             if let failure = flush(), outcome.failure == nil { outcome.failure = failure }
         }
-        let remaining =
-            next == 0 ? nil : UndoEntry(action: entry.action, steps: Array(steps[..<next]), folderTrees: folderTrees)
+        let remaining = next == 0 ? nil : UndoEntry(action: entry.action, steps: Array(steps[..<next]))
         return (remaining, outcome)
     }
 
@@ -182,8 +178,6 @@ final class UndoRun {
             retry: environment.ownStepRetry(runner.control))
         guard case .staged(let staged) = staging else { throw FileFailure(url: now, reason: .changed) }
         runner.afterStaging?(staged.item.url)
-        let tree = folderTrees[Transfer.pathKey(originalPath)]
-        let walk = tree.map { _ in copiedFolders(staged.result, from: now.path) }
         do {
             try runner.control.checkpoint()  // a cancel before the final name leaves nothing behind
             try move(
@@ -195,12 +189,6 @@ final class UndoRun {
         }
         staged.finish(at: originalPath, environment.partials)
         outcome.placed.append(original)
-        // Copied back, a folder and the folders in it have new identities: older entries bound to the old ones
-        // follow them (R44), by the folder's line, not by its place.
-        if let tree, let walk {
-            folderTrees.removeValue(forKey: Transfer.pathKey(originalPath))
-            putBack(tree: tree, walk: walk, at: originalPath)
-        }
         let copy = ItemPath(path: originalPath, url: original)
         let device = FileChecks.info(originalPath)?.st_dev ?? FileChecks.folderDevice(folder.path) ?? -1
         pending.append(
@@ -281,54 +269,6 @@ final class UndoRun {
         }
     }
 
-    /// The folders of a tree being copied back, as they are on the other volume: by identity, their place in the
-    /// tree now. `hasUnreadable` when any identity could not be read: then a line not found may be that folder.
-    struct CopiedFolders {
-        var places: [FolderIdentity: String] = [:]
-        var hasUnreadable = false
-    }
-
-    /// Read where the tree still lies on the other volume, right after it was copied (one look per folder).
-    private func copiedFolders(_ result: CopyResult, from root: String) -> CopiedFolders {
-        var walk = CopiedFolders()
-        let prefix = Array(root.utf8)
-        for entry in result.entries where entry.isFolder {
-            let path = Array(entry.source.path.utf8)
-            guard path.starts(with: prefix) else { continue }
-            if let identity = environment.folderIdentity(entry.source.path) {
-                walk.places[identity] = String(decoding: path[prefix.count...], as: UTF8.self)
-            } else {
-                walk.hasUnreadable = true
-            }
-        }
-        return walk
-    }
-
-    /// Follows each folder of `tree` by its line: the folder copied back that still had the identity its copy got
-    /// at the move is the one that came from here, wherever it lies under `path` now. Its old identity maps to the
-    /// identity of the new copy (none where that cannot be read, lstat: never through a link). A line that cannot
-    /// be followed because an identity could not be read goes by path (R44). A line that did not come back (the
-    /// folder was replaced or removed there) maps nothing: the steps bound to it stay bound and are refused.
-    private func putBack(tree: [String: FolderLine], walk: CopiedFolders, at path: String) {
-        for (place, line) in tree {
-            let followed: FolderIdentity??
-            if let copy = line.copy, let now = walk.places[copy] {
-                let isFolder = FileChecks.info(path + now).map(FileChecks.isFolder) ?? false
-                followed = .some(isFolder ? environment.folderIdentity(path + now) : nil)
-            } else if line.copy == nil || walk.hasUnreadable {
-                followed = .some(nil)
-            } else {
-                followed = nil
-            }
-            guard let followed else { continue }
-            if let old = line.old {
-                outcome.foldersPutBack.identities[old] = followed
-            } else {
-                outcome.foldersPutBack.unboundPaths.insert(Transfer.pathKey(path + place))
-            }
-        }
-    }
-
     // MARK: - Items on the other volume
 
     /// Before a step: what waits is synced and removed when a second has passed, or when the step touches a
@@ -367,7 +307,7 @@ final class UndoRun {
         for case .original(let result, let source, let copy, let identity, _, _, let volume) in batch {
             let removal =
                 synced.contains(volume.device)
-                ? OriginalRemover.remove(result, source: source.url, copy: copy, identity: identity).removal : .none
+                ? OriginalRemover.remove(result, source: source.url, copy: copy, identity: identity) : .none
             if removal == .all {
                 outcome.moved.append((from: source.url, to: copy.url))
             } else {

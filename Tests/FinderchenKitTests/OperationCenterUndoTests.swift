@@ -71,226 +71,196 @@ final class OperationCenterUndoTests: XCTestCase {
         XCTAssertNil(f.center.undoAction)
     }
 
-    /// Ruling R44 (a): an undo that copies a folder back gives it a new identity; the older entries whose items go
-    /// back into it, or into a folder inside it, are bound to the new one.
-    func testAFolderCopiedBackByUndoTakesTheOlderEntriesAlong() async throws {
-        let f = try CenterFixture(isSameVolume: { _, _ in false })
-        try f.files.write("a", "src/Tree/a.txt")
-        try f.files.write("b", "src/Tree/Sub/b.txt")
-        try f.files.temp.folder("dst")
-        try f.files.temp.folder("dst2")
-        for (source, folder) in [("src/Tree/a.txt", "dst"), ("src/Tree/Sub/b.txt", "dst"), ("src/Tree", "dst2")] {
+    // MARK: - ⌘Z of a move follows no folder across volumes (R47)
+
+    /// Moves each source into its folder; the fixture says every move crosses volumes.
+    private func moveAcross(_ f: CenterFixture, _ moves: [(source: String, folder: String)]) async {
+        for (source, folder) in moves {
             let request = TransferRequest(kind: .move, sources: [f.url(source)], folder: f.url(folder))
             let moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
             XCTAssertNil(moved.failure, source)
         }
-        for expected in ["Tree", "b.txt", "a.txt"] {
-            let outcome = await within("undone") { await f.center.undo(decider: ScriptedDecider()) }
-            XCTAssertNil(try XCTUnwrap(outcome ?? nil).failure, expected)
-        }
-        XCTAssertEqual(f.files.text("src/Tree/a.txt"), "a")
-        XCTAssertEqual(f.files.text("src/Tree/Sub/b.txt"), "b")
-        XCTAssertNil(f.center.undoAction)
     }
 
-    /// Entry 1 moves a.txt out of src/Tree. The user renames that Tree away and makes a new one, which entry 2 moves
-    /// to another volume. Its undo copies the new Tree back; the undo of entry 1 must not put a.txt into it (R42):
-    /// only steps bound to the old identity of a folder that came back are rebound (R44).
-    func testAnOlderEntryIsNotReboundToAReplacedFolderOfTheSameName() async throws {
+    private func undo(_ f: CenterFixture, _ name: String) async throws -> OperationOutcome {
+        let outcome = await within(name) { await f.center.undo(decider: ScriptedDecider()) }
+        return try XCTUnwrap(outcome ?? nil, name)
+    }
+
+    private func assertUndone(_ f: CenterFixture, _ name: String, file: StaticString = #filePath, line: UInt = #line)
+        async throws
+    {
+        let outcome = try await undo(f, name)
+        XCTAssertNil(outcome.failure, name, file: file, line: line)
+    }
+
+    /// Refused by rule 2: the folder at the old place is not the one the item came from.
+    private func assertRefused(
+        _ outcome: OperationOutcome?, folder: String, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        XCTAssertEqual(outcome?.failure?.reason, .originChanged, "refused", file: file, line: line)
+        XCTAssertEqual(outcome?.failure?.url.lastPathComponent, folder, file: file, line: line)
+    }
+
+    /// Probe (a): entry 1 moves a.txt out of src/Tree, entry 2 moves Tree to another volume. ⌘Z brings Tree back as a
+    /// copy, which is a new folder; nothing follows it, so the ⌘Z of entry 1 is refused and a.txt stays in dst. The
+    /// entry stays for one more try, as every refused undo; refused the same way again, it is given up.
+    func testAStepWhoseFolderCameBackAsACopyIsRefused() async throws {
         let f = try CenterFixture(isSameVolume: { _, _ in false })
         try f.files.write("a", "src/Tree/a.txt")
         try f.files.temp.folder("dst")
         try f.files.temp.folder("dst2")
-        var request = TransferRequest(kind: .move, sources: [f.url("src/Tree/a.txt")], folder: f.url("dst"))
-        var moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
-        XCTAssertNil(moved.failure)
+        await moveAcross(f, [("src/Tree/a.txt", "dst"), ("src/Tree", "dst2")])
+        try await assertUndone(f, "undo 2")
+        XCTAssertTrue(f.files.exists("src/Tree"), "Tree is back")
+        let first = try await undo(f, "undo 1")
+        assertRefused(first, folder: "Tree")
+        XCTAssertFalse(first.undoGivenUp)
+        XCTAssertFalse(f.files.exists("src/Tree/a.txt"))
+        XCTAssertEqual(f.files.text("dst/a.txt"), "a", "the item stays where it lies")
+        XCTAssertEqual(f.center.undoAction, .move(1), "the entry stays")
+        let again = try await undo(f, "undo 1 again")
+        assertRefused(again, folder: "Tree")
+        XCTAssertTrue(again.undoGivenUp)
+        XCTAssertNil(f.center.undoAction)
+        XCTAssertEqual(f.files.text("dst/a.txt"), "a")
+    }
+
+    /// Entry 1 moves a.txt out of src/Tree. The user renames that Tree away and makes a new one, which entry 2 moves
+    /// to another volume. Its undo copies the new Tree back; the undo of entry 1 must not put a.txt into it (R42).
+    func testAnOlderEntryIsNotUndoneIntoAReplacedFolderOfTheSameName() async throws {
+        let f = try CenterFixture(isSameVolume: { _, _ in false })
+        try f.files.write("a", "src/Tree/a.txt")
+        try f.files.temp.folder("dst")
+        try f.files.temp.folder("dst2")
+        await moveAcross(f, [("src/Tree/a.txt", "dst")])
         XCTAssertEqual(rename(f.url("src/Tree").path, f.url("src/TreeOld").path), 0)
         try f.files.write("n", "src/Tree/new.txt")
-        request = TransferRequest(kind: .move, sources: [f.url("src/Tree")], folder: f.url("dst2"))
-        moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
-        XCTAssertNil(moved.failure)
-        let second = await within("undo 2") { await f.center.undo(decider: ScriptedDecider()) }
-        XCTAssertNil(try XCTUnwrap(second ?? nil).failure)
+        await moveAcross(f, [("src/Tree", "dst2")])
+        try await assertUndone(f, "undo 2")
         XCTAssertEqual(f.files.text("src/Tree/new.txt"), "n", "the new Tree is back")
-        let first = await within("undo 1") { await f.center.undo(decider: ScriptedDecider()) }
-        XCTAssertEqual(try XCTUnwrap(first ?? nil).failure?.reason, .originChanged, "R42: refused")
+        assertRefused(try await undo(f, "undo 1"), folder: "Tree")
         XCTAssertFalse(f.files.exists("src/Tree/a.txt"), "not put into another folder of the same name")
         XCTAssertEqual(f.files.text("dst/a.txt"), "a")
     }
 
-    /// ⌘Z twice in a row: the second undo takes entry 1 at the call, while the first still copies Tree back. The
-    /// rebind after the copy back reaches the entry the waiting undo holds, so both go through.
-    func testASecondQuickUndoGetsTheRebindOfTheFirst() async throws {
+    /// Probe (d): ⌘Z twice in a row. The second undo takes entry 1 at the call while the first is held before it runs;
+    /// it checks its folder only when it starts, after the first copied Tree back, and is refused by rule 2. It never
+    /// goes into the copy, and its text is the same true one.
+    func testASecondQuickUndoIsRefusedWhenTheFirstCopiedItsFolderBack() async throws {
         let f = try CenterFixture(isSameVolume: { _, _ in false })
         try f.files.write("a", "src/Tree/a.txt")
         try f.files.temp.folder("dst")
         try f.files.temp.folder("dst2")
-        for (source, folder) in [("src/Tree/a.txt", "dst"), ("src/Tree", "dst2")] {
-            let request = TransferRequest(kind: .move, sources: [f.url(source)], folder: f.url(folder))
-            let moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
-            XCTAssertNil(moved.failure, source)
-        }
+        await moveAcross(f, [("src/Tree/a.txt", "dst"), ("src/Tree", "dst2")])
         let hold = Hold(expectation(description: "first undo runs"))
         f.center.hooks.beforeRun = { _ in hold.wait() }
-        let second = Task.immediate { await f.center.undo(decider: ScriptedDecider()) }
+        let first = Task.immediate { await f.center.undo(decider: ScriptedDecider()) }
         await fulfillment(of: [hold.reached], timeout: 30)
         f.center.hooks.beforeRun = nil
-        let first = Task.immediate { await f.center.undo(decider: ScriptedDecider()) }
+        let second = Task.immediate { await f.center.undo(decider: ScriptedDecider()) }
         XCTAssertNil(f.center.undoAction, "the second undo holds entry 1 already")
         hold.release()
-        let outcomes = await within("both undone") { [await second.value, await first.value] }
-        XCTAssertEqual(outcomes?.map { $0?.failure?.reason }, [nil, nil], "both undos go through")
-        XCTAssertEqual(f.files.text("src/Tree/a.txt"), "a")
-    }
-
-    /// Copied back, the folder's new identity cannot be read: the older step bound to its old identity is unbound
-    /// (by path, R44), not left to be refused later with "nicht mehr der Ordner" once the identity reads again.
-    func testAFolderPutBackWhoseIdentityCannotBeReadUnbindsTheOlderSteps() async throws {
-        let blind = Flag()
-        let f = try CenterFixture(isSameVolume: { _, _ in false }, folderIdentity: { path in
-            blind.isSet && path.hasSuffix("/src/Tree") ? nil : FolderIdentity.read(folder: path)
-        })
-        try f.files.write("a", "src/Tree/a.txt")
-        try f.files.temp.folder("dst")
-        try f.files.temp.folder("dst2")
-        for (source, folder) in [("src/Tree/a.txt", "dst"), ("src/Tree", "dst2")] {
-            let request = TransferRequest(kind: .move, sources: [f.url(source)], folder: f.url(folder))
-            let moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
-            XCTAssertNil(moved.failure, source)
-        }
-        blind.isSet = true
-        let second = await within("undo 2") { await f.center.undo(decider: ScriptedDecider()) }
-        XCTAssertNil(try XCTUnwrap(second ?? nil).failure)
-        blind.isSet = false
-        let first = await within("undo 1") { await f.center.undo(decider: ScriptedDecider()) }
-        XCTAssertNil(try XCTUnwrap(first ?? nil).failure, "the same folder: not refused")
-        XCTAssertEqual(f.files.text("src/Tree/a.txt"), "a")
+        let outcomes = await within("both ended") { [await first.value, await second.value] }
+        XCTAssertNil(try XCTUnwrap(outcomes?[0]).failure, "Tree is back")
+        assertRefused(outcomes?[1] ?? nil, folder: "Tree")
+        XCTAssertFalse(f.files.exists("src/Tree/a.txt"))
+        XCTAssertEqual(f.files.text("dst/a.txt"), "a")
     }
 
     /// Entry 1 moves b.txt out of src/Tree/Sub, entry 2 moves src/Tree to another volume. There the user renames
-    /// Sub to SubOld and makes a new Sub. ⌘Z, ⌘Z: b.txt goes only into the folder it came from (by its line, now
-    /// SubOld), never into the new Sub that took the name (R42). Its undo goes to src/Tree/Sub, so it is refused.
-    func testTheLineOfASubfolderIsFollowedThroughTheOtherVolume() async throws {
+    /// Sub to SubOld and makes a new Sub. ⌘Z, ⌘Z: b.txt never goes into the new Sub that took the name (R42).
+    func testARenamedAndReplacedSubfolderOnTheOtherVolumeTakesNothing() async throws {
         let f = try CenterFixture(isSameVolume: { _, _ in false })
         try f.files.write("a", "src/Tree/a.txt")
         try f.files.write("b", "src/Tree/Sub/b.txt")
         try f.files.temp.folder("dst")
         try f.files.temp.folder("dst2")
-        for (source, folder) in [("src/Tree/Sub/b.txt", "dst"), ("src/Tree", "dst2")] {
-            let request = TransferRequest(kind: .move, sources: [f.url(source)], folder: f.url(folder))
-            let moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
-            XCTAssertNil(moved.failure, source)
-        }
+        await moveAcross(f, [("src/Tree/Sub/b.txt", "dst"), ("src/Tree", "dst2")])
         XCTAssertEqual(rename(f.url("dst2/Tree/Sub").path, f.url("dst2/Tree/SubOld").path), 0)
         try f.files.write("n", "dst2/Tree/Sub/new.txt")
-        let second = await within("undo 2") { await f.center.undo(decider: ScriptedDecider()) }
-        XCTAssertNil(try XCTUnwrap(second ?? nil).failure)
+        try await assertUndone(f, "undo 2")
         XCTAssertEqual(f.files.text("src/Tree/Sub/new.txt"), "n", "the new Sub is back")
         XCTAssertTrue(f.files.exists("src/Tree/SubOld"))
-        let first = await within("undo 1") { await f.center.undo(decider: ScriptedDecider()) }
-        XCTAssertEqual(try XCTUnwrap(first ?? nil).failure?.reason, .originChanged, "R42: refused")
+        assertRefused(try await undo(f, "undo 1"), folder: "Sub")
         XCTAssertFalse(f.files.exists("src/Tree/Sub/b.txt"), "not put into the folder that took the name")
         XCTAssertEqual(f.files.text("dst/b.txt"), "b")
     }
 
-    /// On the other volume Sub is replaced: the old one goes, a new one takes its name. The folder b.txt came from
-    /// did not come back, so its step stays bound to it and is refused, with a true text: the Sub at its place now
-    /// is not the folder it came from.
-    func testAStepWhoseFolderDidNotComeBackIsRefused() async throws {
+    /// Probe (b): on the other volume Sub is replaced (the old one goes, a new one takes its name). ⌘Z, ⌘Z: refused,
+    /// b.txt is never put into the replacement.
+    func testASubfolderReplacedOnTheOtherVolumeTakesNothing() async throws {
         let f = try CenterFixture(isSameVolume: { _, _ in false })
         try f.files.write("b", "src/Tree/Sub/b.txt")
         try f.files.temp.folder("dst")
         try f.files.temp.folder("dst2")
-        for (source, folder) in [("src/Tree/Sub/b.txt", "dst"), ("src/Tree", "dst2")] {
-            let request = TransferRequest(kind: .move, sources: [f.url(source)], folder: f.url(folder))
-            let moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
-            XCTAssertNil(moved.failure, source)
-        }
+        await moveAcross(f, [("src/Tree/Sub/b.txt", "dst"), ("src/Tree", "dst2")])
         XCTAssertEqual(rename(f.url("dst2/Tree/Sub").path, f.url("dst2/Tree/SubOld").path), 0)
         try f.files.write("n", "dst2/Tree/Sub/new.txt")
         XCTAssertEqual(rmdir(f.url("dst2/Tree/SubOld").path), 0)
-        let second = await within("undo 2") { await f.center.undo(decider: ScriptedDecider()) }
-        XCTAssertNil(try XCTUnwrap(second ?? nil).failure)
-        let first = await within("undo 1") { await f.center.undo(decider: ScriptedDecider()) }
-        let failure = try XCTUnwrap(first ?? nil).failure
-        XCTAssertEqual(failure?.reason, .originChanged, "R42: refused")
-        XCTAssertEqual(failure?.url.lastPathComponent, "Sub")
+        try await assertUndone(f, "undo 2")
+        assertRefused(try await undo(f, "undo 1"), folder: "Sub")
         XCTAssertFalse(f.files.exists("src/Tree/Sub/b.txt"), "not put into the replacement")
         XCTAssertEqual(f.files.text("dst/b.txt"), "b")
     }
 
-    /// The same, but the new Sub is gone again on the other volume before the copy back, and SubOld is named Sub
-    /// again: the folder b.txt came from is back at its place, so b.txt goes back.
-    func testASubfolderRenamedAndBackOnTheOtherVolumeStillTakesItsSteps() async throws {
+    /// Probe (c), Q3: three hops, no change by hand. b.txt out of src/Tree/Sub, Tree to a second volume, Sub on from
+    /// there to a third. ⌘Z ×3: Sub and Tree come back as copies, so the step of b.txt is refused, with the text
+    /// that says just that (not "another folder" as if the user had swapped it).
+    func testThreeHopsAreRefusedAtTheItemWhoseFolderCameBackAsACopy() async throws {
         let f = try CenterFixture(isSameVolume: { _, _ in false })
+        try f.files.write("b", "src/Tree/Sub/b.txt")
+        for folder in ["dst", "dst2", "dst3"] { try f.files.temp.folder(folder) }
+        await moveAcross(f, [("src/Tree/Sub/b.txt", "dst"), ("src/Tree", "dst2"), ("dst2/Tree/Sub", "dst3")])
+        try await assertUndone(f, "undo 3")
+        XCTAssertTrue(f.files.exists("dst2/Tree/Sub"))
+        try await assertUndone(f, "undo 2")
+        XCTAssertTrue(f.files.exists("src/Tree/Sub"))
+        assertRefused(try await undo(f, "undo 1"), folder: "Sub")
+        XCTAssertFalse(f.files.exists("src/Tree/Sub/b.txt"))
+        XCTAssertEqual(f.files.text("dst/b.txt"), "b")
+    }
+
+    /// Probe (e), Q2: the identity of src/Tree/Sub cannot be read while entry 1 records its step, so that step is
+    /// bound to no folder and goes by path (R44). On the other volume Sub is renamed and a new Sub made; ⌘Z, ⌘Z puts
+    /// b.txt into the new Sub. That is the accepted cost of a step without identity (R44, R47): a volume with
+    /// lasting ids has never been seen to fail this read.
+    func testAStepWithoutIdentityGoesByPathAlsoIntoAReplacement() async throws {
+        let blind = Flag()
+        let f = try CenterFixture(isSameVolume: { _, _ in false }, folderIdentity: { path in
+            blind.isSet && path.hasSuffix("/src/Tree/Sub") ? nil : FolderIdentity.read(folder: path)
+        })
         try f.files.write("b", "src/Tree/Sub/b.txt")
         try f.files.temp.folder("dst")
         try f.files.temp.folder("dst2")
-        for (source, folder) in [("src/Tree/Sub/b.txt", "dst"), ("src/Tree", "dst2")] {
-            let request = TransferRequest(kind: .move, sources: [f.url(source)], folder: f.url(folder))
-            let moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
-            XCTAssertNil(moved.failure, source)
-        }
-        XCTAssertEqual(rename(f.url("dst2/Tree/Sub").path, f.url("dst2/Tree/Other").path), 0)
-        try f.files.temp.folder("dst2/Tree/Sub")
-        XCTAssertEqual(rmdir(f.url("dst2/Tree/Sub").path), 0)
-        XCTAssertEqual(rename(f.url("dst2/Tree/Other").path, f.url("dst2/Tree/Sub").path), 0)
-        for name in ["undo 2", "undo 1"] {
-            let outcome = await within(name) { await f.center.undo(decider: ScriptedDecider()) }
-            XCTAssertNil(try XCTUnwrap(outcome ?? nil).failure, name)
-        }
-        XCTAssertEqual(f.files.text("src/Tree/Sub/b.txt"), "b")
-    }
-
-    /// A folder's identity cannot be read while the move to another volume records it (re-review 2, Minor 1): the
-    /// older steps bound to it cannot be followed by identity, so after the copy back they go by path (R44) and
-    /// are not refused with an untrue "nicht mehr der Ordner".
-    func testAFolderWhoseIdentityCannotBeReadAtTheMoveUnbindsTheOlderSteps() async throws {
-        let blind = Flag()
-        let f = try CenterFixture(isSameVolume: { _, _ in false }, folderIdentity: { path in
-            blind.isSet && path.hasSuffix("/src/Tree") ? nil : FolderIdentity.read(folder: path)
-        })
-        try f.files.write("a", "src/Tree/a.txt")
-        try f.files.temp.folder("dst")
-        try f.files.temp.folder("dst2")
-        var request = TransferRequest(kind: .move, sources: [f.url("src/Tree/a.txt")], folder: f.url("dst"))
-        var moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
-        XCTAssertNil(moved.failure)
         blind.isSet = true
-        request = TransferRequest(kind: .move, sources: [f.url("src/Tree")], folder: f.url("dst2"))
-        moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
-        XCTAssertNil(moved.failure)
+        await moveAcross(f, [("src/Tree/Sub/b.txt", "dst")])
         blind.isSet = false
-        for name in ["undo 2", "undo 1"] {
-            let outcome = await within(name) { await f.center.undo(decider: ScriptedDecider()) }
-            XCTAssertNil(try XCTUnwrap(outcome ?? nil).failure, name)
-        }
-        XCTAssertEqual(f.files.text("src/Tree/a.txt"), "a")
+        await moveAcross(f, [("src/Tree", "dst2")])
+        XCTAssertEqual(rename(f.url("dst2/Tree/Sub").path, f.url("dst2/Tree/SubOld").path), 0)
+        try f.files.write("n", "dst2/Tree/Sub/new.txt")
+        for name in ["undo 2", "undo 1"] { try await assertUndone(f, name) }
+        XCTAssertEqual(f.files.text("src/Tree/Sub/b.txt"), "b", "by path, into the folder now there")
+        XCTAssertEqual(f.files.text("src/Tree/Sub/new.txt"), "n")
     }
 
-    /// The other volume gives no identities (FAT, ExFAT): the line of a folder cannot be followed there, so after
-    /// the copy back the older steps bound to it go by path (R44) instead of being refused.
-    func testALineThatCannotBeFollowedOnTheOtherVolumeGoesByPath() async throws {
+    /// The other volume gives no identities (FAT, ExFAT): that changes nothing, the folder copied back from it is a
+    /// new folder on this side, and the older step is refused.
+    func testAFolderBackFromAVolumeWithoutIdentitiesIsRefusedToo() async throws {
         let f = try CenterFixture(isSameVolume: { _, _ in false }, folderIdentity: { path in
             path.contains("/dst2") ? nil : FolderIdentity.read(folder: path)
         })
         try f.files.write("b", "src/Tree/Sub/b.txt")
         try f.files.temp.folder("dst")
         try f.files.temp.folder("dst2")
-        for (source, folder) in [("src/Tree/Sub/b.txt", "dst"), ("src/Tree", "dst2")] {
-            let request = TransferRequest(kind: .move, sources: [f.url(source)], folder: f.url(folder))
-            let moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
-            XCTAssertNil(moved.failure, source)
-        }
-        for name in ["undo 2", "undo 1"] {
-            let outcome = await within(name) { await f.center.undo(decider: ScriptedDecider()) }
-            XCTAssertNil(try XCTUnwrap(outcome ?? nil).failure, name)
-        }
-        XCTAssertEqual(f.files.text("src/Tree/Sub/b.txt"), "b")
+        await moveAcross(f, [("src/Tree/Sub/b.txt", "dst"), ("src/Tree", "dst2")])
+        try await assertUndone(f, "undo 2")
+        assertRefused(try await undo(f, "undo 1"), folder: "Sub")
+        XCTAssertEqual(f.files.text("dst/b.txt"), "b")
     }
 
-    /// The same on a real second volume (FINDERCHEN_DISK_TESTS=1).
-    func testAFolderCopiedBackFromADriveTakesTheOlderEntriesAlong() async throws {
+    /// Probe (a) on a real second volume (FINDERCHEN_DISK_TESTS=1).
+    func testAStepWhoseFolderCameBackFromADriveIsRefused() async throws {
         try requireDiskTests()
         let image = try OwnImage(size: "50m", fileSystem: "APFS")
         defer { image.cleanup() }
@@ -304,11 +274,10 @@ final class OperationCenterUndoTests: XCTestCase {
             let moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
             XCTAssertNil(moved.failure, source.lastPathComponent)
         }
-        for name in ["Tree", "a.txt"] {
-            let outcome = await within("undone") { await f.center.undo(decider: ScriptedDecider()) }
-            XCTAssertNil(try XCTUnwrap(outcome ?? nil).failure, name)
-        }
-        XCTAssertEqual(f.files.text("src/Tree/a.txt"), "a")
+        try await assertUndone(f, "Tree")
+        assertRefused(try await undo(f, "a.txt"), folder: "Tree")
+        XCTAssertFalse(f.files.exists("src/Tree/a.txt"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: image.mountPoint.appendingPathComponent("a.txt").path))
     }
 
     func testANewFolderAndWhatWasMovedIntoItUndoTogether() async throws {
