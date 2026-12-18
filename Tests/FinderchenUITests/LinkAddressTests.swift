@@ -108,6 +108,49 @@ final class LinkAddressTests: XCTestCase {
         XCTAssertEqual(s.trasher.urls.last?.hasDirectoryPath, true)
     }
 
+    // MARK: - Pasteboard and drag
+
+    private func written(_ s: Setup) -> [String] {
+        (s.services.pasteboard.pasteboardItems ?? []).compactMap { $0.string(forType: .fileURL) }
+    }
+
+    func testCopyAndCutWriteEachLinkWithoutASlash() throws {
+        let s = try setup()
+        let items = (Self.links + ["target"]).compactMap(s.item)
+        XCTAssertEqual(items.count, 4)
+        for cut in [false, true] {
+            s.window.copyToClipboard(items, in: s.folder, cut: cut)
+            waitUntil { self.written(s).count == 4 }
+            let urls = written(s).compactMap(URL.init(string:))
+            for name in Self.links { assertNoSlash(urls.first { $0.lastPathComponent == name }, name) }
+            XCTAssertEqual(urls.first { $0.lastPathComponent == "target" }?.hasDirectoryPath, true)
+            // Read back as another program reads file URLs.
+            let read = s.services.pasteboard.readObjects(
+                forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
+            XCTAssertEqual(read?.filter { !$0.hasDirectoryPath }.map(\.lastPathComponent).sorted(), Self.links.sorted())
+            s.services.pasteboard.clearContents()
+        }
+        assertTargetsUntouched(s)
+    }
+
+    func testADragWritesEachLinkWithoutASlash() throws {
+        let s = try setup()
+        let list = s.window.list
+        for name in Self.links + ["target", "file.txt"] {
+            let row = try XCTUnwrap(list.items.firstIndex { $0.name == name }, name)
+            let written = try XCTUnwrap(list.tableView(list.table, pasteboardWriterForRow: row) as? NSURL) as URL
+            let item = try XCTUnwrap(s.item(name))
+            if name == "target" {
+                XCTAssertTrue(written.hasDirectoryPath)
+            } else {
+                assertNoSlash(written, name)
+            }
+            XCTAssertEqual(written.path, s.folder.path + "/" + name)
+            // The window's own address for a drag, also under a new name.
+            XCTAssertEqual(s.window.dragURL(of: item, in: s.folder), written)
+        }
+    }
+
     // MARK: - Quick Look
 
     func testQuickLookGetsTheLinkByItsOwnAddress() throws {
