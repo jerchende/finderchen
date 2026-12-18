@@ -140,6 +140,24 @@ extension BrowserWindowController {
 
     enum Direction { case back, forward }
 
+    /// The back and forward buttons of the mouse and the swipe: exactly the menu commands, and only when the
+    /// command could run, so that a press without history leaves an open field alone.
+    func navigate(_ direction: Direction) {
+        switch direction {
+        case .back: if history.canGoBack { goBack(nil) }
+        case .forward: if history.canGoForward { goForward(nil) }
+        }
+    }
+
+    /// A swipe to the right goes back, as in Safari and the Finder.
+    func swiped(deltaX: CGFloat) {
+        if deltaX > 0 {
+            navigate(.back)
+        } else if deltaX < 0 {
+            navigate(.forward)
+        }
+    }
+
     /// Presses are counted: each one goes one step, one after the other, every time from the
     /// history as it is then.
     func step(_ direction: Direction) {

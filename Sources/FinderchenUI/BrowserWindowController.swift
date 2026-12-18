@@ -163,6 +163,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         super.init(window: window)
         window.delegate = self
         window.onUserAction = { [weak self] in self?.list.statusBar.userActed() }
+        window.onMouseStep = { [weak self] direction in self?.navigate(direction) }
+        window.onSwipe = { [weak self] deltaX in self?.swiped(deltaX: deltaX) }
         sidebarWidth = Self.standardSidebarWidth
         splitObserver = NotificationCenter.default.addObserver(
             forName: NSSplitView.didResizeSubviewsNotification, object: split.splitView, queue: .main
