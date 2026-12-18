@@ -437,6 +437,9 @@ public final class FolderModel {
         report(since: before)
     }
 
+    /// Whether the loaded folder has an item of this name that the rows would show without the filter.
+    public func holds(_ name: String) -> Bool { prepared.items.contains { $0.name == name } }
+
     /// Rows from the prepared names; names that are gone or hidden by the filter leave the selection.
     private func refilter() {
         totalCount = prepared.items.count

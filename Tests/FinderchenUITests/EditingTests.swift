@@ -167,6 +167,37 @@ final class EditingTests: XCTestCase {
         XCTAssertTrue(s.exists("Neuer Ordner 2"))
     }
 
+    /// A volume that says "taken" to every name: after the last try the failure is shown, not nothing.
+    func testANewFolderThatFindsNoFreeNameSaysSo() throws {
+        let s = try setup(files: ["x.txt"])
+        // Taken on disk before the list knows: the command starts with "Neuer Ordner" and tries the next ones.
+        for number in 1...100 {
+            try FileManager.default.createDirectory(
+                at: s.url(number == 1 ? "Neuer Ordner" : "Neuer Ordner \(number)"), withIntermediateDirectories: false)
+        }
+        XCTAssertTrue(perform(newFolderItem, in: s.window))
+        waitUntil { !s.dialogs.shown.isEmpty }
+        XCTAssertEqual(s.dialogs.shown.map(\.content.title), ["Der neue Ordner wurde nicht angelegt."])
+        XCTAssertEqual(s.dialogs.shown.first?.content.detail?.contains("„Neuer Ordner 100“ gibt es hier schon."), true)
+        XCTAssertNil(s.window.renameSession)
+    }
+
+    /// The filter typed before the new folder is shown hides its row: the field is given up instead of opening
+    /// whenever the filter is cleared; the folder is selected and shown then.
+    func testANewFolderHiddenByTheFilterGetsNoFieldLater() throws {
+        let s = try setup(files: ["x.txt", "y.txt"])
+        XCTAssertTrue(perform(newFolderItem, in: s.window))
+        s.window.model.filter = "x"
+        // The first load that holds the folder shows no row for it: the field is given up there.
+        waitUntil { s.window.pendingNewFolder?.opensField == false }
+        XCTAssertEqual(s.window.model.totalCount, 3)
+        XCTAssertNil(s.window.renameSession)
+        s.window.model.filter = ""
+        drainMainQueue()
+        XCTAssertNil(s.window.renameSession, "no field minutes later")
+        XCTAssertEqual(s.window.model.selection, ["Neuer Ordner"])
+    }
+
     func testANewFolderKeepsItsNameAfterEscAndUndoTakesBackTheNameFirst() throws {
         let s = try setup(files: ["x.txt"])
         s.window.newFolder(nil)

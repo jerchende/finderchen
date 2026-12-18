@@ -338,6 +338,7 @@ extension BrowserWindowController {
         let center = services.operations
         Task { @MainActor [weak self] in
             var name = first
+            var lastFailure: FileFailure?
             // A name taken meanwhile tries the next; the limit only guards against a volume that says "taken" to all.
             for _ in 0..<100 {
                 if let self, self.isShowing(folder) { self.model.select(whenShown: [name]) }
@@ -347,6 +348,7 @@ extension BrowserWindowController {
                     self?.newFolderCreated(url.lastPathComponent, in: folder)
                     return
                 case let .failure(failure) where failure.reason == .taken:
+                    lastFailure = failure
                     name = FileNames.numberedName(of: name, isFolder: true) { _ in false }
                 case let .failure(failure):
                     if let self, self.isShowing(folder) { self.model.select(whenShown: []) }
@@ -354,6 +356,10 @@ extension BrowserWindowController {
                     return
                 }
             }
+            // Every name was taken: the last refusal says so.
+            guard let lastFailure else { return }
+            if let self, self.isShowing(folder) { self.model.select(whenShown: []) }
+            self?.showEnd(JobEnd(.newFolder, requested: [], outcome: Self.failed(lastFailure)))
         }
     }
 
@@ -369,20 +375,32 @@ extension BrowserWindowController {
 
     private func newFolderCreated(_ name: String, in folder: URL) {
         guard isShowing(folder) else { return }
-        pendingNewFolder = (folder, name)
+        pendingNewFolder = (folder, name, true)
         openNewFolderField()
     }
 
-    /// After every change of the list: the field opens on the new folder once its row is there. A change of
-    /// folder gives it up.
+    /// After every change of the list: the field opens on the new folder once its row is there. When the first
+    /// load that holds the folder does not show its row (the filter hides it), the field is given up: the folder is
+    /// only selected and shown once its row appears, never a field minutes later. A change of folder gives it up.
     func openNewFolderField() {
-        guard let pending = pendingNewFolder else { return }
+        guard var pending = pendingNewFolder else { return }
         guard isShowing(pending.folder) else {
             if !model.requestedFolder.isSamePlace(as: pending.folder) { pendingNewFolder = nil }
             return
         }
-        guard model.state == .loaded, let row = list.items.first(where: { $0.name == pending.name }) else { return }
+        guard model.state == .loaded else { return }
+        guard let row = list.items.first(where: { $0.name == pending.name }) else {
+            if pending.opensField, model.holds(pending.name), !model.rows.contains(where: { $0.name == pending.name }) {
+                pending.opensField = false
+                pendingNewFolder = pending
+            }
+            return
+        }
         pendingNewFolder = nil
+        guard pending.opensField else {
+            list.showSelection([row.name])
+            return
+        }
         if let open = renameSession, open.phase != .editing { return }
         // The field opens by itself: refused without a beep while the app quits.
         beginRename(of: row, chain: nil, byUser: false)

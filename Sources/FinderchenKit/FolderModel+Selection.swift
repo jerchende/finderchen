@@ -16,6 +16,7 @@ extension FolderModel {
     /// Grows with every load whose rows are committed: rows shown under a larger number were read later.
     public var shownLoad: Int { committingLoad }
 
+
     /// After a load of the current folder has committed its rows.
     func applyPendingSelection(raw: [FileItem]) {
         guard let (names, after) = pendingSelection else { return }

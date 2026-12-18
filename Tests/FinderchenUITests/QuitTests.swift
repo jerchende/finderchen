@@ -362,7 +362,7 @@ final class QuitTests: XCTestCase {
         var beeps = 0
         s.window.beep = { beeps += 1 }
         copyThatAsks(s)
-        s.window.pendingNewFolder = (s.url("ziel"), "neu")
+        s.window.pendingNewFolder = (s.url("ziel"), "neu", true)
         XCTAssertEqual(s.quitter.shouldTerminate(), .terminateLater)
         try s.scratch.folder("ziel/neu")
         s.window.reload()

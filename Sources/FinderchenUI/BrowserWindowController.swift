@@ -75,7 +75,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// The dialogs of the job started last here, for tests.
     weak var lastDialogs: OperationDialogs?
     /// A new folder whose field opens as soon as the list shows its row.
-    var pendingNewFolder: (folder: URL, name: String)?
+    /// A new folder waiting for its row: the field opens on it while `opensField`, else it is only selected.
+    var pendingNewFolder: (folder: URL, name: String, opensField: Bool)?
     /// Paths of rows whose trash has not ended: ⌘⌫ again never selects them, so it never trashes them twice.
     var trashing: [String: Int] = [:]
     /// The drops on the list, the path bar and the sidebar of this window.
