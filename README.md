@@ -16,7 +16,7 @@ Stufe 1 (ansehen) und Stufe 2 (Dateien ändern) sind gebaut. Die Tests laufen. D
 
 Das geht jetzt:
 
-- Ordner in mehreren Fenstern ansehen, die Fenster kommen beim nächsten Start zurück
+- Ordner in mehreren Fenstern ansehen. Beim Start öffnet ein Fenster im Ordner „Downloads“ (gibt es ihn nicht, im Benutzerordner), so groß und an der Stelle des zuletzt benutzten Fensters; ohne Fenster öffnen ⌘N und das Dock-Symbol ebenfalls dort
 - Seitenleiste mit Favoriten (Ordner hineinziehen, umsortieren, entfernen) und eingehängten Laufwerken, Auswerfen per Symbol oder Tastenkürzel
 - Pfadleiste mit Klick auf ein Segment, oder Pfad eintippen
 - Sortieren per Klick auf den Spaltenkopf, gemerkt je Ordner

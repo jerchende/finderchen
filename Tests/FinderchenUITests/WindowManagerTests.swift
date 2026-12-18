@@ -22,50 +22,78 @@ final class WindowManagerTests: XCTestCase {
         XCTAssertNotEqual(first.window?.frame.origin, second.window?.frame.origin)
     }
 
-    func testRestoreSkipsMissingFolders() throws {
-        let scratch = try Scratch()
-        let a = try scratch.folder("a")
-        let services = try testServices(scratch)
-        let missing = a.appendingPathComponent("gone/deeper", isDirectory: true)
-        services.windows.value = [
-            SavedWindow(folder: missing, frame: ""),
-            SavedWindow(folder: scratch.url, frame: ""),
-        ]
-        let manager = WindowManager(services: services, showsWindows: false)
-        manager.restore()
-        XCTAssertEqual(manager.controllers.count, 2)
-        // The missing folder becomes the nearest one that exists.
-        waitUntil { manager.controllers[0].model.folder.isSamePlace(as: a) && manager.controllers[0].model.state == .loaded }
-        manager.controllers[1].waitForRows(of: scratch.url)
-    }
+    // MARK: - Start
 
-    func testRestoredWindowWithMissingFolderUsesTheSortOrderOfTheNearestFolder() throws {
+    func testStartOpensOneWindowInTheStartFolderWithTheFrameOfTheWindowUsedLast() throws {
         let scratch = try Scratch()
         let a = try scratch.folder("a")
-        try scratch.file("a/small.txt", size: 10)
-        try scratch.file("a/large.txt", size: 9000)
+        let b = try scratch.folder("b")
+        let start = try scratch.folder("start")
         let services = try testServices(scratch)
-        let bySize = SortOrder(key: .size, ascending: false)
-        services.sorts.value.set(bySize, for: a)
-        services.windows.value = [SavedWindow(folder: a.appendingPathComponent("gone", isDirectory: true), frame: "")]
-        let manager = WindowManager(services: services, showsWindows: false)
+        let source = WindowManager(services: services, showsWindows: false)
+        let first = source.newWindow(at: a, frame: NSRect(x: 60, y: 80, width: 700, height: 420))
+        let second = source.newWindow(at: b, frame: NSRect(x: 100, y: 120, width: 800, height: 500))
+        first.sidebarWidth = 250
+        second.sidebarWidth = 180
+        first.waitForRows(of: a)
+        second.waitForRows(of: b)
+        // The first one was in front last, though the second is newer.
+        first.onBecomeKey?(first)
+        source.saveState()
+        services.windows.flush()
+
+        let again = try testServices(scratch)
+        again.view.value.newWindowFolder = start
+        let manager = WindowManager(services: again, showsWindows: false)
         manager.restore()
+        XCTAssertEqual(manager.controllers.count, 1, "one window, not the windows of the last run")
         let window = manager.controllers[0]
-        waitUntil { window.model.folder.isSamePlace(as: a) && window.model.state == .loaded }
-        XCTAssertEqual(window.model.sort, bySize)
-        XCTAssertEqual(window.model.rows.map(\.name), ["large.txt", "small.txt"])
+        window.waitForRows(of: start)
+        window.window?.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(window.sidebarWidth, 250)
+        let screens = NSScreen.screens.map(\.visibleFrame)
+        if !screens.isEmpty {
+            XCTAssertEqual(window.window?.frame.size, WindowManager.fit(NSRect(x: 60, y: 80, width: 700, height: 420), onto: screens).size)
+        }
     }
 
-    func testRestoreWithoutSavedWindowsOpensHome() throws {
+    func testTheStartFolderIsDownloadsUnlessSet() throws {
         let scratch = try Scratch()
         let services = try testServices(scratch)
+        let downloads = try scratch.folder("home/Downloads")
+        XCTAssertNil(services.view.value.newWindowFolder)
         let manager = WindowManager(services: services, showsWindows: false)
         manager.restore()
         XCTAssertEqual(manager.controllers.count, 1)
-        XCTAssertTrue(manager.controllers[0].model.requestedFolder.isSamePlace(as: services.home))
+        manager.controllers[0].waitForRows(of: downloads)
     }
 
-    func testRestoredFramesKeepOrderAndSize() throws {
+    func testAStartFolderThatIsGoneOpensHome() throws {
+        let scratch = try Scratch()
+        let services = try testServices(scratch)
+        // The folder above exists, so the usual way up would end there and not at home.
+        services.view.value.newWindowFolder = try scratch.folder("other").appendingPathComponent("gone", isDirectory: true)
+        let manager = WindowManager(services: services, showsWindows: false)
+        manager.restore()
+        let window = manager.controllers[0]
+        window.waitForRows(of: services.home)
+        XCTAssertTrue(window.model.requestedFolder.isSamePlace(as: services.home))
+    }
+
+    func testWithoutAWindowNewWindowsOpenInTheStartFolder() throws {
+        let scratch = try Scratch()
+        let start = try scratch.folder("start")
+        let services = try testServices(scratch)
+        services.view.value.newWindowFolder = start
+        let manager = WindowManager(services: services, showsWindows: false)
+        manager.newStartWindow().waitForRows(of: start)
+        manager.controllers[0].close()
+        XCTAssertTrue(manager.handleReopen(), "a click on the Dock icon without a window")
+        XCTAssertEqual(manager.controllers.count, 1)
+        manager.controllers[0].waitForRows(of: start)
+    }
+
+    func testTheWindowUsedLastIsSavedAndKeptWhenAllClose() throws {
         let scratch = try Scratch()
         let a = try scratch.folder("a")
         let b = try scratch.folder("b")
@@ -75,19 +103,20 @@ final class WindowManagerTests: XCTestCase {
         let second = source.newWindow(at: b, frame: NSRect(x: 100, y: 120, width: 800, height: 500))
         first.waitForRows(of: a)
         second.waitForRows(of: b)
+        first.sidebarWidth = 230
+        first.onBecomeKey?(first)
         source.saveState()
+        XCTAssertEqual(services.windows.value.count, 1)
+        let saved = try XCTUnwrap(first.window?.frameDescriptor)
+        XCTAssertEqual(services.windows.value.first?.frame, saved)
+        XCTAssertEqual(services.windows.value.first?.sidebarWidth, 230)
+        second.close()
+        first.close()
+        XCTAssertTrue(source.controllers.isEmpty)
         services.windows.flush()
-
         let again = try testServices(scratch)
-        XCTAssertEqual(again.windows.value.map(\.folder.lastPathComponent), ["a", "b"])
-        let restored = WindowManager(services: again, showsWindows: false)
-        restored.restore()
-        XCTAssertEqual(restored.controllers.map { $0.model.requestedFolder.lastPathComponent }, ["a", "b"])
-        let screens = NSScreen.screens.map(\.visibleFrame)
-        if !screens.isEmpty {
-            let expected = WindowManager.fit(NSRect(x: 60, y: 80, width: 700, height: 420), onto: screens)
-            XCTAssertEqual(restored.controllers[0].window?.frame.size, expected.size)
-        }
+        XCTAssertEqual(again.windows.value.first?.frame, saved)
+        XCTAssertEqual(again.windows.value.first?.sidebarWidth, 230, "the last window closed by hand is still the one used last")
     }
 
     func testFramesOutsideAllScreensMoveOntoOne() {
@@ -105,19 +134,19 @@ final class WindowManagerTests: XCTestCase {
         XCTAssertEqual(WindowManager.fit(away, onto: []), away)
     }
 
-    func testSavedWindowsSurviveQuitting() throws {
+    func testSavedWindowSurvivesQuitting() throws {
         let scratch = try Scratch()
         let a = try scratch.folder("a")
         let b = try scratch.folder("b")
         let services = try testServices(scratch)
         let manager = WindowManager(services: services, showsWindows: false)
         manager.newWindow(at: a).waitForRows(of: a)
-        manager.newWindow(at: b).waitForRows(of: b)
+        manager.newWindow(at: b, frame: NSRect(x: 100, y: 120, width: 800, height: 500)).waitForRows(of: b)
         manager.prepareForQuit()
         for controller in manager.controllers { controller.close() }
         XCTAssertTrue(manager.controllers.isEmpty)
         let again = try testServices(scratch)
-        XCTAssertEqual(again.windows.value.map(\.folder.lastPathComponent), ["a", "b"])
+        XCTAssertEqual(again.windows.value.map(\.folder.lastPathComponent), ["b"])
     }
 
     func testPrepareForQuitWritesAllFourStores() throws {
@@ -143,19 +172,6 @@ final class WindowManagerTests: XCTestCase {
         XCTAssertTrue(text("view.json").contains("true"), "view")
         XCTAssertTrue(text("sorts.json").contains("size"), "sorts")
         XCTAssertTrue(text("favorites.json").contains("fav"), "favorites")
-    }
-
-    func testClosingWindowsByHandForgetsThem() throws {
-        let scratch = try Scratch()
-        let a = try scratch.folder("a")
-        let b = try scratch.folder("b")
-        let services = try testServices(scratch)
-        let manager = WindowManager(services: services, showsWindows: false)
-        manager.newWindow(at: a)
-        let second = manager.newWindow(at: b)
-        second.close()
-        services.windows.flush()
-        XCTAssertEqual(services.windows.value.map(\.folder.lastPathComponent), ["a"])
     }
 
     func testClosingReleasesEverything() throws {

@@ -239,9 +239,10 @@ final class WindowManager {
 
     @discardableResult
     func newWindow(
-        at folder: URL, select: Set<String> = [], frame: NSRect? = nil, sidebarWidth: Double? = nil
+        at folder: URL, select: Set<String> = [], frame: NSRect? = nil, sidebarWidth: Double? = nil, orElse fallback: URL? = nil
     ) -> BrowserWindowController {
-        let controller = BrowserWindowController(folder: folder, select: select, services: services, sidebar: sidebar)
+        let controller = BrowserWindowController(
+            folder: folder, select: select, services: services, sidebar: sidebar, orElse: fallback)
         if let sidebarWidth { controller.sidebarWidth = sidebarWidth }
         controller.renameTracker = { [weak self] session in self?.track(session) }
         controller.onStateChange = { [weak self] _ in self?.saveState() }
@@ -296,35 +297,38 @@ final class WindowManager {
 
     // MARK: - Restoring and saving
 
-    /// Opens the windows of the last run; none saved means one window with the home folder.
-    /// Folders that are gone open as the nearest one above that exists (the model does that).
+    /// The window at start: one, in the start folder (home when that is gone), with the size, position and
+    /// sidebar width of the window used last, fitted onto the screens of now.
     func restore() {
-        let saved = services.windows.value
+        let last = services.windows.value.last
         isRestoring = true
         defer {
             isRestoring = false
             saveState()
         }
-        guard !saved.isEmpty else {
-            newWindow(at: services.home)
-            return
-        }
-        for entry in saved {
-            let controller = newWindow(at: entry.folder, sidebarWidth: entry.sidebarWidth)
-            if let window = controller.window {
-                window.setFrame(from: entry.frame)
-                window.setFrame(Self.fit(window.frame, onto: Self.screenFrames()), display: false)
-            }
+        let controller = newStartWindow(sidebarWidth: last?.sidebarWidth)
+        if let last, !last.frame.isEmpty, let window = controller.window {
+            window.setFrame(from: last.frame)
+            window.setFrame(Self.fit(window.frame, onto: Self.screenFrames()), display: false)
         }
     }
 
+    /// A window in the start folder: at start, and for ⌘N or the Dock icon without a window.
+    @discardableResult
+    func newStartWindow(sidebarWidth: Double? = nil) -> BrowserWindowController {
+        newWindow(at: services.startFolder, sidebarWidth: sidebarWidth, orElse: services.home)
+    }
+
+    /// Keeps the window used last (the one last in front, else the newest) for the next start. With no window
+    /// left the saved one stays: it is still the one used last.
     func saveState() {
         guard !isRestoring, !isQuitting else { return }
-        services.windows.value = controllers.compactMap { controller in
-            guard let window = controller.window else { return nil }
-            return SavedWindow(
-                folder: controller.model.requestedFolder, frame: window.frameDescriptor, sidebarWidth: controller.sidebarWidth)
-        }
+        guard let controller = recent.last(where: { controllers.contains($0) }) ?? controllers.last,
+            let window = controller.window
+        else { return }
+        services.windows.value = [
+            SavedWindow(folder: controller.model.requestedFolder, frame: window.frameDescriptor, sidebarWidth: controller.sidebarWidth)
+        ]
     }
 
     /// Writes the state and keeps it: windows that close from now on belong to quitting. Every question of a job
@@ -393,7 +397,7 @@ final class WindowManager {
         controller.showWindow(nil)
     }
 
-    /// A click on the Dock icon. Without any browser window a new one opens at home. With windows
+    /// A click on the Dock icon. Without any browser window a new one opens in the start folder. With windows
     /// but none on screen (all minimized) the one used last comes back, and no new window opens.
     /// With a window on screen the system does its usual. Returns true when this was dealt with
     /// here, so the system must not do more.
@@ -403,7 +407,7 @@ final class WindowManager {
         if let last = recent.last(where: { controllers.contains($0) }) ?? controllers.last {
             bringBack(last)
         } else {
-            newWindow(at: services.home)
+            newStartWindow()
         }
         return true
     }

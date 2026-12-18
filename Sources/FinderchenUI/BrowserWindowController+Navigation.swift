@@ -37,7 +37,9 @@ extension BrowserWindowController {
         return rest.reduce(new.standardizedFileURL) { $0.appendingPathComponent($1, isDirectory: true) }
     }
 
-    func begin(_ folder: URL, kind: Pending.Kind, select: Set<String>, scrollY: Double?, keepingField: Bool = false) {
+    func begin(
+        _ folder: URL, kind: Pending.Kind, select: Set<String>, scrollY: Double?, keepingField: Bool = false, orElse fallback: URL? = nil
+    ) {
         if kind != .step {
             // A new destination of the user replaces Back and Forward presses that wait.
             stepQueue.removeAll()
@@ -63,7 +65,7 @@ extension BrowserWindowController {
         var next = Pending(kind: kind, folder: folder, select: select, scrollY: scrollY, leaving: leavingEntry())
         next.awaitsFirstChange = kind == .initial && folder.isSamePlace(as: model.folder)
         pending = next
-        model.open(folder, sort: services.sorts.value.order(for: folder))
+        model.open(folder, sort: services.sorts.value.order(for: folder), orElse: fallback)
         if kind != .initial, folder.isSamePlace(as: model.folder) {
             // The rows of this folder are on screen already: nothing will be reported.
             arrive()

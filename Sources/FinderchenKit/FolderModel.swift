@@ -25,6 +25,8 @@ public final class FolderModel {
 
     public private(set) var folder: URL
     public private(set) var requestedFolder: URL
+    /// See `open(_:sort:orElse:)`.
+    private var openFallback: URL?
     public private(set) var state: State = .loaded
     public private(set) var rows: [FileItem] = []
     /// Entries of the folder under the current hidden setting, ignoring the filter.
@@ -209,9 +211,11 @@ public final class FolderModel {
     // MARK: - Commands
 
     /// The old rows stay until the new ones arrive (or loading takes longer than the delay).
-    /// `sort` applies to the new rows only.
-    public func open(_ target: URL, sort newSort: SortOrder? = nil) {
+    /// `sort` applies to the new rows only. `fallback` is opened instead of the nearest folder above when `target`
+    /// turns out to be gone on this opening (the window at start goes home then); later it plays no part.
+    public func open(_ target: URL, sort newSort: SortOrder? = nil, orElse fallback: URL? = nil) {
         requestedFolder = target
+        openFallback = fallback
         isOpening = true
         if let newSort { sort = newSort }
         filter = ""
@@ -286,15 +290,20 @@ public final class FolderModel {
                 return
             }
             committingLoad = token
+            openFallback = nil
             finishLoad {
                 commit(folder: target, raw: raw, prepared: prepared, state: .loaded, device: device)
             }
         case let .failed(error):
+            openFallback = nil
             finishLoad {
                 commit(folder: target, raw: [], prepared: Prepared(sort: sort, showHidden: showHidden), state: .failed(error))
             }
         case let .vanished(nearest):
-            if nearest.isSamePlace(as: target) {
+            if let fallback = openFallback, !fallback.isSamePlace(as: target) {
+                isLoading = false
+                open(fallback, sort: sortFor?(fallback))
+            } else if nearest.isSamePlace(as: target) {
                 finishLoad {
                     commit(folder: target, raw: [], prepared: Prepared(sort: sort, showHidden: showHidden), state: .failed(.notFound))
                 }

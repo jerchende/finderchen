@@ -412,6 +412,31 @@ final class FolderModelTests: XCTestCase {
         XCTAssertEqual(names(model), ["keep.txt"])
     }
 
+    func testOpeningAMissingFolderWithAFallbackOpensTheFallbackOnce() throws {
+        let temp = try TempFolder()
+        let other = try temp.folder("other")
+        try temp.file("other/here.txt")
+        let fallbackChild = try temp.folder("other/child")
+        let (model, probe) = makeRealModel()
+        model.open(temp.url.appendingPathComponent("gone/deeper", isDirectory: true), orElse: fallbackChild)
+        wait(probe) { self.samePath(model.folder, fallbackChild) && model.state == .loaded }
+        // Only for that one opening: a folder that vanishes later goes up as always.
+        try FileManager.default.removeItem(at: fallbackChild)
+        wait(probe, for: "went up") { self.samePath(model.folder, other) && model.state == .loaded }
+        XCTAssertEqual(names(model), ["here.txt"])
+    }
+
+    func testAFallbackIsNotUsedWhenTheFolderIsThere() throws {
+        let temp = try TempFolder()
+        let there = try temp.folder("there")
+        let elsewhere = try temp.folder("elsewhere")
+        let (model, probe) = makeRealModel()
+        model.open(there, orElse: elsewhere)
+        wait(probe) { self.samePath(model.folder, there) && model.state == .loaded }
+        model.open(temp.url.appendingPathComponent("gone", isDirectory: true))
+        wait(probe, for: "went up") { self.samePath(model.folder, temp.url) && model.state == .loaded }
+    }
+
     func testVanishedFolderOpensTheParentWithTheSortOrderOfTheParent() throws {
         let temp = try TempFolder()
         try temp.file("a.txt", size: 10)

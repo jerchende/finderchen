@@ -119,6 +119,16 @@ final class JSONStoreTests: XCTestCase {
         let old = Data(#"[{"folder":"file:///tmp/demo/","frame":"1 2 3 4"}]"#.utf8)
         XCTAssertNil(try JSONDecoder().decode([SavedWindow].self, from: old).first?.sidebarWidth)
     }
+
+    func testTheFolderForNewWindowsIsKeptAndOldFilesHaveNone() throws {
+        let folder = URL(fileURLWithPath: "/tmp/demo", isDirectory: true)
+        let settings = ViewSettings(showHidden: true, newWindowFolder: folder)
+        let back = try JSONDecoder().decode(ViewSettings.self, from: try JSONEncoder().encode(settings))
+        XCTAssertEqual(back.newWindowFolder, folder)
+        let old = try JSONDecoder().decode(ViewSettings.self, from: Data(#"{"showHidden":true,"accessHintDismissed":true}"#.utf8))
+        XCTAssertNil(old.newWindowFolder, "none set: the default, Downloads")
+        XCTAssertTrue(old.showHidden && old.accessHintDismissed)
+    }
 }
 
 final class FolderSortsTests: XCTestCase {

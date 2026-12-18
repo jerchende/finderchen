@@ -52,9 +52,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         manager?.prepareForQuit()
     }
 
-    /// ⌘N without a browser window in front.
+    /// ⌘N without a browser window in front: a window in the start folder.
     @objc func newBrowserWindow(_ sender: Any?) {
-        openHomeWindow()
+        manager?.newStartWindow()
     }
 
     /// "Über finderchen" in the app menu.
@@ -66,10 +66,5 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// "Festplattenvollzugriff …" in the app menu.
     @objc func showDiskAccessHint(_ sender: Any?) {
         accessHint?.showOnRequest()
-    }
-
-    private func openHomeWindow() {
-        guard let services, let manager else { return }
-        manager.newWindow(at: services.home)
     }
 }

@@ -124,8 +124,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     static let standardSidebarWidth: Double = 200
     static let sidebarWidths: ClosedRange<Double> = 140...320
 
-    /// `sidebar` is the source all windows share; a window made on its own gets a private one.
-    init(folder: URL, select: Set<String>, services: Services, sidebar shared: SidebarSource? = nil) {
+    /// `sidebar` is the source all windows share; a window made on its own gets a private one. `fallback` is opened
+    /// when `folder` is gone at the first opening, instead of the nearest folder above it.
+    init(folder: URL, select: Set<String>, services: Services, sidebar shared: SidebarSource? = nil, orElse fallback: URL? = nil) {
         self.services = services
         let source = shared ?? SidebarSource(services: services)
         sidebarSource = source
@@ -199,7 +200,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         window.title = services.names.names(for: [folder], slot: nameSlots.title, resolved: { [weak self] names in
             if let self, self.titleFolder == nil { self.window?.title = names[0] }
         })[0]
-        begin(folder, kind: .initial, select: select, scrollY: nil)
+        begin(folder, kind: .initial, select: select, scrollY: nil, orElse: fallback)
     }
 
     @available(*, unavailable)

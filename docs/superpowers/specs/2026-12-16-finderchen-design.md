@@ -48,7 +48,7 @@ Messung auf einem M1 Ultra, Cache warm, Median: Der Systemaufruf `getattrlistbul
 
 Kompakte Zeilen (24 pt), Pfadleiste oben in der Titelzeile, Statusleiste unten. Hell und Dunkel folgen dem System, Auswahl in der Akzentfarbe. Keine Werkzeugleiste außer Vor, Zurück und Suche.
 
-- **Mehrere Fenster statt Tabs.** ⌘N öffnet ein Fenster mit dem aktuellen Ordner, ⌘-Doppelklick einen Ordner in einem neuen Fenster. Drag & Drop geht zwischen Fenstern und zu anderen Programmen. Beim Start kommen die letzten Fenster zurück (Entwurf).
+- **Mehrere Fenster statt Tabs.** ⌘N öffnet ein Fenster mit dem aktuellen Ordner, ⌘-Doppelklick einen Ordner in einem neuen Fenster. Drag & Drop geht zwischen Fenstern und zu anderen Programmen. Beim Start öffnet finderchen ein Fenster im Ordner für neue Fenster (Standard: Downloads; gibt es ihn nicht, der Benutzerordner), mit Größe, Lage und Seitenleistenbreite des zuletzt benutzten Fensters. Ohne Fenster öffnen ⌘N und ein Klick auf das Dock-Symbol ebenfalls dort.
 - **Pfadleiste:** Ein Klick auf ein Segment öffnet es, Dateien lassen sich darauf ablegen. ⌘L oder ein Klick auf die freie Fläche macht daraus ein Textfeld. Es versteht `~`; ein Pfad zu einer Datei öffnet ihren Ordner und markiert sie. Ist das Fenster zu schmal, verschwinden zuerst die mittleren Segmente.
 - **Favoriten:** Ordner hineinziehen, umsortieren, per Kontextmenü entfernen. Anfangs Downloads, Dokumente und Programme. Ein Favorit, dessen Ziel fehlt, erscheint ausgegraut.
 - **Geräte:** alle eingehängten Laufwerke, Images und Netzlaufwerke, die auch der Finder zeigt. Auswerfen per Symbol oder ⌘E. Fenster auf diesem Laufwerk wechseln vorher in den Benutzerordner. Klappt es nicht, nennt die Meldung das blockierende Programm, sofern macOS es verrät. Hat ein Gerät mehrere Volumes, werden alle ausgeworfen, und die Meldung sagt das.
@@ -131,7 +131,7 @@ Cloud-Ordner wie Google Drive sind für finderchen normale Ordner. Anzeigen, Sor
 
 ### Einstellungen
 
-Wenige: Standard-Dateimanager, versteckte Dateien, Ordner für neue Fenster. Favoriten, Sortierungen und Fenster liegen nur lokal unter `~/Library/Application Support/finderchen/`.
+Wenige: Standard-Dateimanager, versteckte Dateien, Ordner für neue Fenster (bis Stufe 4 ohne eigene Bedienung, Standard Downloads). Favoriten, Sortierungen und Fenster liegen nur lokal unter `~/Library/Application Support/finderchen/`.
 
 ## Geschwindigkeit
 

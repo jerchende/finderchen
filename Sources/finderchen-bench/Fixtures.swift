@@ -44,8 +44,9 @@ enum Fixtures {
             }
         }
         try fill(renameFolder(base, count: 10_000), count: 10_000)
-        // A window and its settings for each start of the app; the files of the window tool come
-        // from its own settings folder, which `MeasuredBrowser` fills.
+        // The window and its settings for each start of the app: the start folder is the folder for new windows,
+        // size and position come from the saved window. The files of the window tool come from its own settings
+        // folder, which `MeasuredBrowser` fills.
         let support = supportDirectory(base, name: "support-app")
         try manager.createDirectory(at: support, withIntermediateDirectories: true)
         JSONStore(file: support.appendingPathComponent("windows.json"), default: [SavedWindow]()).setAndFlush([
@@ -61,7 +62,7 @@ enum Fixtures {
         JSONStore(file: support.appendingPathComponent("favorites.json"), default: Favorites(folders: [])).setAndFlush(
             Favorites(folders: favorites))
         JSONStore(file: support.appendingPathComponent("view.json"), default: ViewSettings()).setAndFlush(
-            ViewSettings(showHidden: false, accessHintDismissed: true))
+            ViewSettings(showHidden: false, accessHintDismissed: true, newWindowFolder: folder(base, count: 700, second: false)))
     }
 
     /// Mostly files of a few kinds, one folder in 50, a few names with umlauts.

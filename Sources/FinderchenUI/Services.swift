@@ -19,6 +19,11 @@ struct Services {
     var clipboard: FileClipboard
     var names = DisplayNames()
     var home = FileManager.default.homeDirectoryForCurrentUser
+    /// Where a window opens at start, and with ⌘N or the Dock icon without a window: the setting "Ordner für
+    /// neue Fenster", by default Downloads. When it is gone, the window goes home.
+    var startFolder: URL {
+        view.value.newWindowFolder ?? home.appendingPathComponent("Downloads", isDirectory: true)
+    }
     var pasteboard: NSPasteboard { clipboard.pasteboard }
     /// Opens a file or package with its application.
     var opener: (URL) -> Void = Opener.open
