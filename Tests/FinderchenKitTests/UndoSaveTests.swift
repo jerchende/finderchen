@@ -44,7 +44,7 @@ final class UndoSaveTests: XCTestCase {
                 if across { f.isSameVolume = { _, _ in false } }
                 try f.write("a", "src/A.txt")
                 try f.temp.folder("dst")
-                // Finer than a millisecond for sure: about one real creation date in a thousand is not.
+                // Finer than a millisecond for sure: about one real creation date in a million is not.
                 setBirthTime(f.url("src/A.txt"), timespec(tv_sec: 1_700_000_000, tv_nsec: 123_456_789))
                 let entry = try f.entry(.move, ["src/A.txt"], to: "dst")
                 let inode = try FileStamp.read(f.url("dst/A.txt")).inode

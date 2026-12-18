@@ -25,16 +25,18 @@ Das geht jetzt:
 - Änderungen von außen erscheinen von selbst
 - Hinweis auf den Festplattenvollzugriff beim ersten Start
 - Umbenennen in der Liste: Das Feld liegt über der Zeile, markiert ist der Name ohne Endung. Tab und ⇧Tab gehen zur nächsten und zur vorigen Zeile. Gibt es den Namen schon, bleibt das Feld offen und sagt es. Ein „/“ im Namen gilt wie im Finder, ein „:“ wird abgelehnt.
-- Neuer Ordner mit dem Namen gleich im Bearbeiten
+- Neuer Ordner mit dem Namen gleich im Bearbeiten. Versteckt der Filter den neuen Ordner, öffnet sich kein Feld; der Ordner wird markiert, sobald er zu sehen ist.
 - Kopieren, Ausschneiden und Einfügen, auch zum und vom Finder und anderen Programmen. Ausgeschnittenes erscheint blass und bleibt liegen, bis es eingefügt ist. Einfügen im selben Ordner macht „Name Kopie“, ⌥⌘V verschiebt das Kopierte hierher.
 - Ziehen zwischen Fenstern, in die Pfadleiste, auf Favoriten und Geräte, in andere Programme (auch in eine Mail), aus anderen Programmen und auf den Papierkorb im Dock. Auf demselben Laufwerk wird verschoben, auf ein anderes kopiert; ⌥ erzwingt Kopieren, ⌘ Verschieben. Zwischen zwei Favoriten legt das Ablegen einen Favoriten an.
-- In den Papierkorb ohne Rückfrage; hat ein Laufwerk keinen, fragt finderchen vor dem endgültigen Löschen.
-- Rückgängig (⌘Z) für Umbenennen, Verschieben, Kopieren, Papierkorb und neuen Ordner, für alle Fenster gemeinsam, bis zum Beenden. Kopien wandern dabei in den Papierkorb.
+- In den Papierkorb ohne Rückfrage; hat ein Laufwerk keinen, fragt finderchen vor dem endgültigen Löschen. Gesperrtes entsperrt finderchen dafür nie.
+- Rückgängig (⌘Z) für Umbenennen, Verschieben, Kopieren, Papierkorb und neuen Ordner, für alle Fenster gemeinsam, bis zum Beenden. Kopien wandern dabei in den Papierkorb. Wird ein Schritt zweimal aus demselben Grund abgelehnt, ohne dass etwas zurückgenommen wurde, gibt ⌘Z ihn auf, sagt das und macht beim nächsten Mal mit dem davor weiter.
 - Kopieren und Verschieben über Laufwerke laufen als Aufträge im Hintergrund, nacheinander, eine Schlange für alle Fenster. Die Statusleiste zeigt Fortschritt, Pause und Abbrechen. Kopieren auf demselben APFS-Laufwerk klont und startet sofort.
 - Bei einem Namenskonflikt fragt ein Dialog: beide behalten (der neue heißt „Name 2“), ersetzen, überspringen oder abbrechen, bei zwei Ordnern auch zusammenführen. „Für alle weiteren“ gilt je Art: Dateien, Ordner, gemischt.
 - Beenden mit laufendem Auftrag fragt nach; vorgewählt ist „Weiter kopieren“, solange nur kopiert wird, sonst „Weitermachen“. „Abbrechen und beenden“ legt vorher noch ab, was schon von anderen Programmen angekommen ist.
 - Ein Laufwerk, das ein Auftrag noch benutzt, wird nicht ausgeworfen; die Meldung sagt, wofür es benutzt wird („zum Kopieren“, „zum Verschieben“ und so weiter).
 - Dateien aus anderen Programmen (Mail, Fotos) landen im Zielordner, wenn alle angekommen sind oder wenn du das Empfangen mit ✕ beendest; bis dahin zeigt die Statusleiste das Empfangen. Was nicht abgelegt werden kann, bleibt im Zielordner im Ordner „Empfangene Dateien“; was du beim Ablegen abbrichst oder überspringst, kommt in den Papierkorb.
+- Eine Meldung am Ende eines Auftrags, die etwas Abgebrochenes, Übersprungenes, Verschwundenes, Liegengebliebenes oder nicht Angekommenes nennt, bleibt in der Statusleiste, bis du in diesem Fenster eine Taste drückst oder klickst, und mindestens fünf Sekunden, nachdem das Fenster vorn war. Reine Erfolgsmeldungen gehen nach fünf Sekunden.
+- Kopieren und Verschieben bleiben bei dem Zielordner, der beim Start geprüft wurde: Wird er inzwischen umbenannt, ersetzt oder gegen einen Verweis getauscht, hört der Auftrag dort auf und sagt es.
 - Lässt sich eine Einstellungsdatei nicht schreiben, sagt die Statusleiste es einmal je Datei und Start. Die Änderung gilt dann nur bis zum Beenden.
 
 Das ist geplant:
@@ -47,7 +49,7 @@ Der ganze Entwurf steht in `docs/superpowers/specs/2026-12-16-finderchen-design.
 ## Was finderchen mit Dateien nie tut
 
 - Es überschreibt nichts, ohne zu fragen. Umbenennen, Verschieben und Kopieren legen nie über eine vorhandene Datei. Gibt es den Namen, kommt die Frage.
-- Es löscht nichts endgültig außer dreierlei: eigene vorläufige Dateien, Originale, die beim Verschieben auf ein anderes Laufwerk schon vollständig kopiert sind, und was du in einem Dialog ausdrücklich endgültig löschen lässt (auch das alte Original beim Ersetzen auf einem Laufwerk ohne Papierkorb, siehe unten).
+- Es löscht nichts endgültig außer dreierlei: eigene vorläufige Dateien, Originale, die beim Verschieben auf ein anderes Laufwerk schon vollständig kopiert sind, und was du in einem Dialog ausdrücklich endgültig löschen lässt (auch das alte Original beim Ersetzen auf einem Laufwerk ohne Papierkorb, siehe unten; ist darin etwas gesperrt, bleibt es liegen). Was von anderen Programmen angekommen ist, gehört nie dazu, auch nicht, wenn du das Ablegen abbrichst.
 - Kopiert wird unter einem vorläufigen Namen im Zielordner und erst am Ende umbenannt. Bricht etwas ab, bleibt keine halbe Datei mit dem richtigen Namen. Halbe Kopien eines Absturzes räumt finderchen nach dem nächsten Start beim Öffnen des Ordners weg.
 - Wird beim Verschieben auf ein anderes Laufwerk etwas übersprungen oder schlägt es fehl, bleibt das betroffene Original liegen, und die Meldung sagt das.
 - Löschen heißt Papierkorb. Ersetzen legt die alte Datei oder den alten Ordner in den Papierkorb, auf Laufwerken mit Papierkorb. Auf Laufwerken ohne Papierkorb fragt finderchen, ob das Alte endgültig gelöscht werden soll; bei „Nein“ wird übersprungen. Bei „Ja“ wartet das Alte unter einem sichtbaren, nummerierten Namen, bis das Neue an seinem Platz liegt, und wird dann endgültig gelöscht. Scheitert das Ablegen, kommt das Alte an seinen Namen zurück. Nur wenn das nicht geht oder es sich inzwischen verändert hat, bleibt es unter dem nummerierten Namen liegen, und die Meldung sagt wo.
@@ -63,6 +65,11 @@ Der ganze Entwurf steht in `docs/superpowers/specs/2026-12-16-finderchen-design.
 - ⌘Z für eine Umbenennung zwischen zwei Schreibweisen desselben Namens (Unicode-Formen) tut nichts und meldet trotzdem Erfolg; beide Namen sehen gleich aus, nichts geht verloren. ⌘Z für einen neuen Ordner kann eine Datei mitnehmen, die genau zwischen Prüfung und Papierkorb hineingelegt wurde; sie liegt dann mit dem Ordner im Papierkorb.
 - Beim Beenden mit einem Laufwerk, das länger als fünf Sekunden nicht antwortet, bleibt eine Datei, die gerade von einem anderen Programm angekommen ist, in einem versteckten Ordner im Zielordner liegen. Sichtbar wird sie erst nach dem nächsten Start, wenn finderchen den Ordner öffnet; dasselbe gilt, wenn sich der Empfangsordner nicht umbenennen ließ.
 - Auf Netzlaufwerken erscheinen Änderungen anderer Rechner erst, wenn das Fenster nach vorn kommt oder du ⌘R drückst.
+- Objekte, für die dir die Rechte fehlen, lassen sich noch nicht löschen; eine Freigabe per Touch ID ist geplant (Task 14).
+- ⌘Z piept nur, solange der Auftrag, zu dem der Schritt gehört, noch wartet, pausiert oder fragt.
+- Meldest du dich ab, während die Frage vor dem Beenden offen ist, übergeht macOS das Abmelden.
+- Auf Netzlaufwerken, die zwei Unicode-Schreibweisen eines Namens unterscheiden, kann ein Verschieben als erledigt gemeldet werden, obwohl das Original liegen bleibt.
+- Beim Ablegen von Dateien aus anderen Programmen legt finderchen einen Ordner auf dem Hauptthread an; antwortet das Laufwerk in diesem Moment nicht, wartet finderchen so lange.
 
 ## Bauen
 

@@ -53,7 +53,7 @@ run_tool() {
     return "$status"
 }
 
-echo "Lege Messordner an (700, 10.000 und 100.000 leere Dateien, je zweimal) …"
+echo "Lege Messordner an (700, 10.000 und 100.000 leere Dateien, je zweimal, dazu ein Ordner mit 10.000 Dateien zum Umbenennen) …"
 run_tool prepare "$base" || { echo "Vorbereiten fehlgeschlagen." >&2; exit 3; }
 status=0
 run_tool run "$base" "$(pwd)/build/finderchen.app" "${MEASURE_RUNS:-20}" || status=$?
