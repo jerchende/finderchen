@@ -75,8 +75,8 @@ final class TransferDeletionTests: XCTestCase {
         let outcome = transfer.run()
 
         XCTAssertEqual(
-            decider.failures, [FileFailure(url: f.url("dst/A 2.txt"), reason: .taken, heldAs: f.url("dst/A 2.txt"), newIsPlaced: false)],
-            "the failure names the held item and that the new one is not placed")
+            decider.failures, [FileFailure(url: f.url("dst/A.txt"), reason: .taken, heldAs: f.url("dst/A 2.txt"), newIsPlaced: false)],
+            "the failure names the item the user knows, where the old one is held, and that the new one is not placed")
         XCTAssertEqual(decider.conflicts.count, 1, "agreed once")
         XCTAssertEqual(f.text("dst/A.txt"), "new")
         XCTAssertEqual(names(f, "dst"), ["A.txt"], "the held old item went as agreed")
@@ -98,7 +98,8 @@ final class TransferDeletionTests: XCTestCase {
 
         _ = transfer.run()
 
-        XCTAssertEqual(decider.failures.map(\.url), [f.url("dst/A 2.txt")])
+        XCTAssertEqual(decider.failures.map(\.url), [f.url("dst/A.txt")], "the item the user knows")
+        XCTAssertEqual(decider.failures.map(\.heldAs), [f.url("dst/A 2.txt")])
         XCTAssertEqual(f.text("dst/A.txt"), "new")
         XCTAssertEqual(f.text("dst/A 2.txt"), "changed", "it stays under its visible name")
         XCTAssertEqual(names(f, "dst"), ["A.txt", "A 2.txt"])
@@ -185,7 +186,8 @@ final class TransferDeletionTests: XCTestCase {
         let outcome = transfer.run()
 
         XCTAssertEqual(calls, 2, "the held replacement was tried again")
-        XCTAssertEqual(decider.failures.map(\.url), [f.url("dst/A 2.txt")])
+        XCTAssertEqual(decider.failures.map(\.url), [f.url("dst/A.txt")], "the item the user knows")
+        XCTAssertEqual(decider.failures.map(\.heldAs), [f.url("dst/A 2.txt")])
         assertNothingTaken(f, decider, outcome)
     }
 }

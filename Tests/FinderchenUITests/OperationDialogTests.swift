@@ -141,8 +141,11 @@ final class OperationDialogTests: XCTestCase {
         XCTAssertEqual(beforeNew.buttons.map(\.title), ["Nochmal", "Überspringen", "Abbrechen"], "a retry places the new item")
 
         // Another reason before the new item stands: no word about "beside the new one".
-        let taken = FileFailure(url: held, reason: .taken, heldAs: held, newIsPlaced: false)
-        XCTAssertEqual(Strings.message(for: taken), "„A 2.txt“ gibt es hier schon.")
+        // The item the user knows is named, then where the old one lies now.
+        let taken = FileFailure(url: URL(fileURLWithPath: "/demo/A.txt"), reason: .taken, heldAs: held, newIsPlaced: false)
+        XCTAssertEqual(
+            Strings.message(for: taken),
+            "„A.txt“ gibt es hier schon. Was am Ziel lag, liegt jetzt als „A 2.txt“ daneben; das Neue ist noch nicht abgelegt.")
     }
 
     func testDeletingForGoodNamesWhatAndHasCancelOnEnterAndEsc() {

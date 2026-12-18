@@ -249,7 +249,8 @@ final class TransferSafetyTests: XCTestCase {
 
         XCTAssertEqual(f.text("dst/A.txt"), "foreign")
         XCTAssertEqual(f.text("dst/A 2.txt"), "old", "the old item lies beside it under a visible name")
-        XCTAssertEqual(decider.failures.map(\.url), [f.url("dst/A 2.txt")], "the failure says where")
+        XCTAssertEqual(decider.failures.map(\.url), [f.url("dst/A.txt")], "the item the user knows")
+        XCTAssertEqual(decider.failures.map(\.heldAs), [f.url("dst/A 2.txt")], "the failure says where")
         XCTAssertEqual(names(f, "dst"), ["A.txt", "A 2.txt"])
         XCTAssertEqual(f.partialLeftovers, [])
         XCTAssertEqual(outcome.skipped, [f.url("src/A.txt")])

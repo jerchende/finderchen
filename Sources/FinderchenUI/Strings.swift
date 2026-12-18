@@ -240,7 +240,10 @@ extension Strings {
                 ? "\(name) hat sich verändert, seit du dem Löschen zugestimmt hast. Es wurde darum nicht gelöscht und liegt neben dem neuen."
                 : "Beim Ersetzen hat sich etwas verändert. Was am Ziel lag, liegt jetzt als \(name) daneben; das Neue ist noch nicht abgelegt."
         }
-        guard failure.newIsPlaced else { return text }
+        // Before the new item stands, the reason names the item the user knows; where the old one lies follows.
+        guard failure.newIsPlaced else {
+            return "\(text) Was am Ziel lag, liegt jetzt als \(name) daneben; das Neue ist noch nicht abgelegt."
+        }
         return "\(text) Das alte Objekt bleibt darum als \(name) neben dem neuen liegen."
     }
 
