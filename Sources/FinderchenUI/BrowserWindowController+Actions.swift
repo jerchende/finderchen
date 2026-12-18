@@ -9,7 +9,7 @@ extension BrowserWindowController {
     /// that is not the one shown any more (a menu that was built earlier).
     func open(_ items: [FileItem], newWindow: Bool, in folder: URL? = nil) {
         // Something that is being renamed opens once the rename is answered, under the name it then has.
-        afterRenames(of: items) { [weak self] items in self?.openNow(items, newWindow: newWindow, in: folder) }
+        afterRenames(of: items, in: folder ?? model.folder) { [weak self] items in self?.openNow(items, newWindow: newWindow, in: folder) }
     }
 
     private func openNow(_ items: [FileItem], newWindow: Bool, in folder: URL?) {
@@ -48,7 +48,7 @@ extension BrowserWindowController {
         }
         actions.rename = { [weak self] folder, items in self?.renameFromMenu(items, in: folder) }
         actions.preview = { [weak self] folder, items in
-            self?.afterRenames(of: items) { items in
+            self?.afterRenames(of: items, in: folder) { items in
                 // The window has to be key and main, or the system hands the panel to another window.
                 if let self { (self.bringToFront ?? { self.window?.makeKeyAndOrderFront(nil) })() }
                 self?.preview.show(items, in: folder)
@@ -156,7 +156,7 @@ extension BrowserWindowController {
 
     @objc func togglePreview(_ sender: Any?) {
         let selected = list.selectedItems
-        afterRenames(of: selected) { [weak self] _ in self?.preview.toggle() }
+        afterRenames(of: selected, in: model.folder) { [weak self] _ in self?.preview.toggle() }
     }
 
     @objc func toggleHiddenFiles(_ sender: Any?) {

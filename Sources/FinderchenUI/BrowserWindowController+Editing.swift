@@ -9,6 +9,37 @@ struct RenameStop: Equatable {
     func matches(_ item: FileItem) -> Bool { item.name == name && item.fileID == fileID }
 }
 
+/// A rename that was answered, for the moment until the list shows it: a row the caller still holds under the old
+/// name goes by the new one. Rows of a load committed after the answer show the folder as it is, so the entry goes
+/// with the first such load; an entry left longer would send a later action to whatever has the new name by then.
+struct AnsweredRename {
+    var folder: URL
+    var fileID: UInt64
+    var old: String
+    var new: String
+    /// `FolderModel.shownLoad` when the answer came.
+    var shownLoad: Int
+
+    func covers(_ item: FileItem, in itemFolder: URL) -> Bool {
+        renameCovers(folder: folder, name: old, fileID: fileID, item: item, in: itemFolder)
+    }
+}
+
+/// The one rule by which a rename, waiting or answered, stands for a row: the same folder and the same name, and
+/// where both know their file identity, the same one. The name counts also with an identity, because two hard links
+/// in one folder share it.
+func renameCovers(folder: URL, name: String, fileID: UInt64, item: FileItem, in itemFolder: URL) -> Bool {
+    guard item.name == name, folder.isSamePlace(as: itemFolder) else { return false }
+    return fileID == 0 || item.fileID == 0 || fileID == item.fileID
+}
+
+extension RenameSession {
+    /// Whether this rename, while not ended, stands for `item` of `itemFolder`.
+    func covers(_ item: FileItem, in itemFolder: URL) -> Bool {
+        phase != .ended && renameCovers(folder: folder, name: self.item.name, fileID: self.item.fileID, item: item, in: itemFolder)
+    }
+}
+
 extension BrowserWindowController {
     // MARK: - Renaming
 
@@ -41,8 +72,12 @@ extension BrowserWindowController {
         let session = RenameSession(list: list, item: item, operations: services.operations)
         session.report = renameReporter(for: session)
         session.renamed = { [weak self, weak session] name in
-            if let old = session?.committed { self?.recentRenames[old.fileID] = (old.name, name) }
-            self?.showWhereRenamedItemWent(name)
+            guard let self else { return }
+            if let session, let old = session.committed {
+                self.answeredRenames.append(AnsweredRename(
+                    folder: session.folder, fileID: old.fileID, old: old.name, new: name, shownLoad: self.model.shownLoad))
+            }
+            self.showWhereRenamedItemWent(name)
         }
         session.neighbor = { [weak self] item, next in self?.neighbor(of: item, next) }
         session.onEnd = { [weak self, weak session] in self?.renameEnded(session) }
@@ -112,17 +147,11 @@ extension BrowserWindowController {
         }
     }
 
-    /// Before something else acts on rows: a field that is open commits, and an action on the item that is being
-    /// renamed waits for the answer and then acts on the item under its new name. If the rename fails, the action
-    /// does not run and the failure is shown. An action on other rows runs at once.
-    func afterRenames(of items: [FileItem], _ action: @escaping ([FileItem]) -> Void) {
-        func covers(_ target: (fileID: UInt64, name: String), _ item: FileItem) -> Bool {
-            if item.fileID == 0 || target.fileID == 0 { return item.name == target.name }
-            return item.fileID == target.fileID
-        }
-        let sessions = allRenames.filter { session in
-            session.phase != .ended && items.contains { covers((session.item.fileID, session.item.name), $0) }
-        }
+    /// Before something else acts on rows of `folder`: a field that is open commits, and an action on the item that
+    /// is being renamed waits for the answer and then acts on the item under its new name. If the rename fails, the
+    /// action does not run and the failure is shown. An action on other rows runs at once.
+    func afterRenames(of items: [FileItem], in folder: URL, _ action: @escaping ([FileItem]) -> Void) {
+        let sessions = allRenames.filter { session in items.contains { session.covers($0, in: folder) } }
         let names = RenamedNames()
         var waiting = 0
         for session in sessions {
@@ -135,20 +164,19 @@ extension BrowserWindowController {
         }
         let remaining = Counter(waiting)
         // What the stored blocks need, as plain values: no session and no window is held while they wait.
-        let targets = sessions.map { (id: ObjectIdentifier($0), fileID: $0.item.fileID, name: $0.item.name) }
-        let recent = recentRenames
+        let targets = sessions.map { (id: ObjectIdentifier($0), folder: $0.folder, fileID: $0.item.fileID, name: $0.item.name) }
+        let answered = answeredRenames
         func fire() {
             guard !remaining.fired else { return }
             remaining.fired = true
             action(items.map { item in
-                if let target = targets.first(where: { covers(($0.fileID, $0.name), item) }),
-                    let name = names.byID[target.id] {
+                if let target = targets.first(where: {
+                    renameCovers(folder: $0.folder, name: $0.name, fileID: $0.fileID, item: item, in: folder)
+                }), let name = names.byID[target.id] {
                     return item.renamed(to: name)
                 }
                 // Renamed a moment ago: the row the caller holds may still carry the old name.
-                if item.fileID != 0, let known = recent[item.fileID], known.old == item.name {
-                    return item.renamed(to: known.new)
-                }
+                if let known = answered.last(where: { $0.covers(item, in: folder) }) { return item.renamed(to: known.new) }
                 return item
             })
         }
@@ -164,6 +192,19 @@ extension BrowserWindowController {
         // A field that only waits for the list to settle goes on to the next row.
         if renameSession?.phase != .settling { renameSession?.commitAndDetach() }
         if remaining.count == 0 { fire() }
+    }
+
+    /// The name a row of `folder` goes by now: `nil` while its rename is not answered, the new name when it was
+    /// answered and the list does not show that yet.
+    func currentName(of item: FileItem, in folder: URL) -> String? {
+        if let session = allRenames.first(where: { $0.covers(item, in: folder) }) { return session.settledName }
+        return answeredRenames.last { $0.covers(item, in: folder) }?.new ?? item.name
+    }
+
+    /// At every change of the list: answered renames go once a load committed after their answer is shown.
+    func forgetShownRenames() {
+        let shown = model.shownLoad
+        answeredRenames.removeAll { $0.shownLoad != shown }
     }
 
     /// The list reported a change of the model.
@@ -255,6 +296,9 @@ extension BrowserWindowController {
             beep()
             return
         }
+        // An undo may give a renamed item its old name back before the list shows either: from now on the rows
+        // the list shows are taken as they are.
+        answeredRenames = []
         let folder = model.folder
         run(.undo, requested: [], in: folder, start: { center, dialogs in await center.undo(decider: dialogs) })
     }
@@ -387,9 +431,9 @@ extension BrowserWindowController {
         }
         if fromDrag {
             // Promised to the Trash in the Dock: the window is held until the job starts.
-            afterRenames(of: items) { [self] items in startTrash(items, in: folder, rows: leavingRows, selected: moved) }
+            afterRenames(of: items, in: folder) { [self] items in startTrash(items, in: folder, rows: leavingRows, selected: moved) }
         } else {
-            afterRenames(of: items) { [weak self] items in
+            afterRenames(of: items, in: folder) { [weak self] items in
                 self?.startTrash(items, in: folder, rows: leavingRows, selected: moved)
             }
         }

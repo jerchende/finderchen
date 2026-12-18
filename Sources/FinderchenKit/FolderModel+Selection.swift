@@ -13,6 +13,9 @@ extension FolderModel {
     /// Whether a wish of `select(whenShown:)` is still waiting for the load that holds its names.
     public var hasSelectionWish: Bool { pendingSelection != nil }
 
+    /// Grows with every load whose rows are committed: rows shown under a larger number were read later.
+    public var shownLoad: Int { committingLoad }
+
     /// After a load of the current folder has committed its rows.
     func applyPendingSelection(raw: [FileItem]) {
         guard let (names, after) = pendingSelection else { return }

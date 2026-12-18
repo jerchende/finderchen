@@ -26,7 +26,7 @@ extension BrowserWindowController {
             beep()
             return
         }
-        afterRenames(of: items) { [weak self] items in
+        afterRenames(of: items, in: folder) { [weak self] items in
             guard let clipboard = self?.services.clipboard else { return }
             let urls = items.map { folder.appendingPathComponent($0.name, isDirectory: $0.kind != .file) }
             if cut { clipboard.cut(urls) } else { clipboard.copy(urls) }

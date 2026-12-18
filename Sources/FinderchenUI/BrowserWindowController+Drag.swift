@@ -41,18 +41,7 @@ extension BrowserWindowController {
     /// The address a row is dragged with: nil while its rename is not answered, the new name when it was renamed a
     /// moment ago and the list does not show that yet.
     func dragURL(of item: FileItem, in folder: URL) -> URL? {
-        func covers(_ session: RenameSession) -> Bool {
-            guard session.phase != .ended, session.folder.isSamePlace(as: folder) else { return false }
-            if item.fileID == 0 || session.item.fileID == 0 { return session.item.name == item.name }
-            return session.item.fileID == item.fileID
-        }
-        var name = item.name
-        if let session = allRenames.first(where: covers) {
-            guard let settled = session.settledName else { return nil }
-            name = settled
-        } else if item.fileID != 0, let known = recentRenames[item.fileID], known.old == item.name {
-            name = known.new
-        }
+        guard let name = currentName(of: item, in: folder) else { return nil }
         return folder.appendingPathComponent(name, isDirectory: item.kind != .file)
     }
 }

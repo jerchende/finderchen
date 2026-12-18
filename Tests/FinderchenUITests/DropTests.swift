@@ -806,7 +806,8 @@ final class DropTests: XCTestCase {
 
         // Renamed a moment ago, and the list does not show it yet.
         let item = list.items[x]
-        s.a.recentRenames[item.fileID] = (old: "x.txt", new: "neu.txt")
+        s.a.answeredRenames.append(AnsweredRename(
+            folder: s.url("a"), fileID: item.fileID, old: "x.txt", new: "neu.txt", shownLoad: s.a.model.shownLoad))
         let renamed = try XCTUnwrap(list.tableView(list.table, pasteboardWriterForRow: x) as? NSURL)
         XCTAssertEqual(renamed as URL, s.url("a/neu.txt"))
     }

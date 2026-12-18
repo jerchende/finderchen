@@ -53,7 +53,7 @@ extension BrowserWindowController {
             keptMessage = nil
             list.statusBar.clearMessage()
         }
-        recentRenames = [:]
+        answeredRenames = []
         folderChanges += 1
         // A change of folder commits what is typed; the rename runs to its end in the old folder. A window that
         // only follows its renamed folder keeps the field.
@@ -86,6 +86,7 @@ extension BrowserWindowController {
     }
 
     func modelChanged(_ change: FolderModel.Change) {
+        forgetShownRenames()
         preview.selectionChanged()
         renameSessionSees(change)
         let first = pending?.awaitsFirstChange == true
