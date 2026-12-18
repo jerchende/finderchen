@@ -191,4 +191,141 @@ final class DropAheadTests: XCTestCase {
         recorder.release()
         waitUntil { !s.manager.sidebar.isEjecting(ejecting) }
     }
+    // MARK: - Width, order, time-outs (fix round 1, F3)
+
+    /// Lookups of the held targets wait until it opens; counts how many run at once.
+    final class Valve: @unchecked Sendable {
+        private let condition = NSCondition()
+        private var isOpen = false
+        private var running = 0
+        private(set) var mostAtOnce = 0
+        let holds: @Sendable (URL) -> Bool
+
+        init(holds: @escaping @Sendable (URL) -> Bool) { self.holds = holds }
+
+        func pass(_ folder: URL) {
+            condition.lock()
+            running += 1
+            mostAtOnce = max(mostAtOnce, running)
+            while !isOpen && holds(folder) { condition.wait() }
+            running -= 1
+            condition.unlock()
+        }
+
+        func open() {
+            condition.lock()
+            isOpen = true
+            condition.broadcast()
+            condition.unlock()
+        }
+
+        var most: Int {
+            condition.lock()
+            defer { condition.unlock() }
+            return mostAtOnce
+        }
+    }
+
+    private func valveSetup(_ valve: Valve, timeout: TimeInterval = 30, favorites: [String] = ["c"]) throws -> Setup {
+        try setup(favorites: favorites) { services in
+            services.checkTimeout = timeout
+            services.sameVolume = { item, folder in
+                valve.pass(folder)
+                return OperationEnvironment.sameDevice(item, folder)
+            }
+        }
+    }
+
+    /// A tall window on a folder with more folder rows in sight than the cap.
+    private func many(_ s: Setup, count: Int = 80) throws -> URL {
+        let many = try s.scratch.folder("many")
+        for index in 0..<count { try s.scratch.folder(String(format: "many/f%03d", index)) }
+        s.window.window?.setContentSize(NSSize(width: 900, height: 3_000))
+        s.window.go(to: many)
+        s.window.waitForRows(of: many)
+        s.window.window?.contentView?.layoutSubtreeIfNeeded()
+        return many
+    }
+
+    func testNoMoreThanTheWidthRunAtOnceAndTheCapHolds() throws {
+        let valve = Valve { _ in true }
+        defer { valve.open() }
+        let s = try valveSetup(valve)
+        let many = try many(s)
+        XCTAssertGreaterThan(s.window.list.rowDropTargets.count, DropCoordinator.aheadLimit, "more in sight than the cap")
+        let drag = s.drag(["a/x.txt"])
+        _ = hover(s, drag, row: -1)
+        waitUntil { s.window.drops.runningAhead(drag) == DropCoordinator.aheadWidth }
+        drainMainQueue()
+        XCTAssertEqual(s.window.drops.runningAhead(drag), DropCoordinator.aheadWidth)
+        valve.open()
+        waitUntil { !s.window.drops.isAskingAny(drag) }
+        XCTAssertLessThanOrEqual(valve.most, DropCoordinator.aheadWidth + 1, "the width, and the pointer's own ask")
+        XCTAssertEqual(s.window.drops.aheadOrder(drag).count, DropCoordinator.aheadLimit, "the cap")
+        XCTAssertEqual(s.window.drops.askedTargets(drag).count, DropCoordinator.aheadLimit)
+        _ = many
+    }
+
+    func testTheShownFolderThenSidebarAndPathThenRowsFromThePointerOut() throws {
+        let s = try setup()
+        let many = try many(s, count: 60)
+        let drag = s.drag(["a/x.txt"])
+        _ = hover(s, drag, row: 30)
+        waitUntil { !s.window.drops.isAskingAny(drag) }
+        let order = s.window.drops.aheadOrder(drag)
+        let head = [many] + s.window.sidebar.dropTargets + s.window.pathBar.dropTargets.filter { !$0.isSamePlace(as: many) }
+        XCTAssertEqual(Array(order.prefix(head.count)), head.map { $0.standardizedFileURL.path })
+        let rows = order.dropFirst(head.count).map { ($0 as NSString).lastPathComponent }
+        XCTAssertEqual(Array(rows.prefix(3)), ["f030", "f031", "f029"], "from the row under the pointer outwards")
+    }
+
+    func testThePointersTargetIsAnsweredWhileAsksAheadAreHeld() throws {
+        let sub = "a/sub"
+        let valve = Valve { !$0.standardizedFileURL.path.hasSuffix(sub) }
+        defer { valve.open() }
+        // The folder shown and three favourites fill the width before the rows: the row "sub" waits in the queue.
+        let s = try valveSetup(valve, favorites: ["c", "b", "b/inner"])
+        let drag = s.drag(["a/x.txt"])
+        _ = hover(s, drag, row: row("x.txt", in: s.window))
+        waitUntil { s.window.drops.runningAhead(drag) == DropCoordinator.aheadWidth }
+        XCTAssertFalse(s.window.drops.aheadOrder(drag).prefix(DropCoordinator.aheadWidth).contains(s.url("a/sub").standardizedFileURL.path))
+        waitUntil { self.hover(s, drag, row: self.row("sub", in: s.window)) == .move }
+        valve.open()
+        waitUntil { !s.window.drops.isAskingAny(drag) }
+    }
+
+    func testAnAskAheadThatRanOutIsAskedAgainUnderThePointer() throws {
+        let valve = Valve { $0.standardizedFileURL.path.hasSuffix("a/sub") }
+        defer { valve.open() }
+        let s = try valveSetup(valve, timeout: 0.2)
+        let drag = s.drag(["b/inner"])
+        _ = hover(s, drag, row: row("x.txt", in: s.window))
+        let sub = s.url("a/sub").standardizedFileURL.path
+        waitUntil { s.window.drops.aheadOrder(drag).contains(sub) && !s.window.drops.isAskingAny(drag) }
+        XCTAssertFalse(s.window.drops.askedTargets(drag).contains(sub), "ran out ahead: not taken as the answer")
+        valve.open()
+        waitUntil { self.hover(s, drag, row: self.row("sub", in: s.window)) == .move }
+    }
+
+    func testAnEndedDragAsksNothing() throws {
+        let s = try setup()
+        var clock: TimeInterval = 100
+        s.window.drops.now = { clock }
+        let drag = s.drag(["a/x.txt"])
+        _ = hover(s, drag, row: row("sub", in: s.window))
+        waitUntil { !s.window.drops.isAskingAny(drag) }
+        // No update for a while: the drag ended or left the window, while the button is down for something else.
+        clock += 5
+        let before = s.window.drops.askedTargets(drag)
+        s.window.go(to: s.url("b"))
+        s.window.waitForRows(of: s.url("b"))
+        drainMainQueue()
+        XCTAssertEqual(s.window.drops.askedTargets(drag), before)
+        // A drop ends the drag: it is forgotten.
+        _ = hover(s, drag, row: row("inner", in: s.window))
+        waitUntil { self.hover(s, drag, row: self.row("inner", in: s.window)) == .move }
+        XCTAssertTrue(s.window.list.tableView(s.window.list.table, acceptDrop: drag, row: row("inner", in: s.window), dropOperation: .on))
+        XCTAssertEqual(s.window.drops.askedTargets(drag), [])
+        waitUntil { s.services.isSettled }
+    }
 }

@@ -71,9 +71,20 @@ final class DropCoordinator {
         let promises: Int
         /// The answers by target path; `.some(nil)` when the items could not be resolved in time.
         var facts: [String: Facts?] = [:]
+        /// Targets with a lookup started for this drag, ahead or under the pointer, and not given up.
         var asked: Set<String> = []
-        /// How many targets were asked ahead, against `aheadLimit`.
+        /// How many targets were taken for asking ahead, against `aheadLimit`.
         var askedAhead = 0
+        /// Asks ahead waiting for a free place, in order; at most `aheadWidth` run at once.
+        var pendingAhead: [URL] = []
+        var runningAhead: Set<String> = []
+        /// Targets the pointer asked about: their answer, a time-out too, is the answer for the drag.
+        var pointerAsked: Set<String> = []
+        /// The order targets were taken for asking ahead; for tests.
+        var aheadOrder: [String] = []
+        /// When the last update of this drag came: AppKit sends them over and over while the drag is over the
+        /// window. Long after the last one the drag has ended or left, and nothing is asked ahead for it.
+        var lastUpdate: TimeInterval = 0
         /// What the last update offered: the target path and `.move` or `.copy`.
         var offer: (target: String, operation: NSDragOperation)?
         var cancels: [() -> Void] = []
@@ -96,6 +107,13 @@ final class DropCoordinator {
     var isDragGoingOn: () -> Bool = { NSEvent.pressedMouseButtons & 1 != 0 }
     /// At most this many targets are asked ahead per drag; the one under the pointer is always asked.
     static let aheadLimit = 64
+    /// At most this many asks ahead run at once: many at once compete for the disk and each runs out of time
+    /// (a drag of 3000 files lost a quarter of its targets with 64 at once).
+    static let aheadWidth = 4
+    /// After this long without an update the drag counts as ended or gone from the window.
+    var updateGap: TimeInterval = 1
+    /// The clock of `updateGap`; tests replace it.
+    var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     /// The promises of a drop, read from its pasteboard at the drop; tests give fakes.
     var promisedFiles: (NSDraggingInfo) -> [PromisedFile] = { info in
@@ -118,6 +136,7 @@ final class DropCoordinator {
     /// What a drop on `target` would do now; also what a drop will do until the next update of this drag.
     func update(_ info: NSDraggingInfo, target: URL) -> NSDragOperation {
         let drag = current(info)
+        drag.lastUpdate = now()
         let mask = info.draggingSourceOperationMask
         let operation = decide(drag, mask: mask, target: target)
         drag.offer = operation.isEmpty ? nil : (Self.key(target), operation)
@@ -126,22 +145,38 @@ final class DropCoordinator {
 
     /// The mouse is over something that takes no drop of this kind: nothing is offered any more.
     func withdraw(_ info: NSDraggingInfo) {
-        current(info).offer = nil
+        let drag = current(info)
+        drag.lastUpdate = now()
+        drag.offer = nil
     }
 
     /// The targets in reach changed (the list opened another folder, rows scrolled in): a drag that goes on asks
     /// ahead for the new ones.
     func targetsChanged() {
-        guard let drag, isDragGoingOn() else { return }
+        guard let drag, isDragGoingOn(), now() - drag.lastUpdate <= updateGap else { return }
         askAhead(drag)
     }
 
+    /// Queues the targets in reach not asked yet, in the order given, up to the cap, and starts what fits.
     private func askAhead(_ drag: Drag) {
         guard isUsable(drag) else { return }
         for target in reachableTargets() where drag.askedAhead < Self.aheadLimit {
-            guard !drag.asked.contains(Self.key(target)), !isEjecting(target) else { continue }
+            let key = Self.key(target)
+            guard !drag.asked.contains(key), !drag.pendingAhead.contains(where: { Self.key($0) == key }), !isEjecting(target)
+            else { continue }
             drag.askedAhead += 1
-            ask(drag, target: target)
+            drag.aheadOrder.append(key)
+            drag.pendingAhead.append(target)
+        }
+        pumpAhead(drag)
+    }
+
+    /// Starts queued asks ahead while fewer than `aheadWidth` run; their time limit counts from here.
+    private func pumpAhead(_ drag: Drag) {
+        while drag.runningAhead.count < Self.aheadWidth, !drag.pendingAhead.isEmpty {
+            let target = drag.pendingAhead.removeFirst()
+            guard !drag.asked.contains(Self.key(target)), !isEjecting(target) else { continue }
+            ask(drag, target: target, ahead: true)
         }
     }
 
@@ -153,13 +188,25 @@ final class DropCoordinator {
     /// The targets this drag asked about, ahead or under the pointer; for tests.
     func askedTargets(_ info: NSDraggingInfo) -> Set<String> {
         guard let drag, drag.sequence == info.draggingSequenceNumber else { return [] }
-        return drag.asked
+        return drag.asked.union(drag.pendingAhead.map(Self.key))
     }
 
-    /// Whether an answer for this drag is still on its way; tests wait for it.
+    /// The targets this drag took for asking ahead, in order; for tests.
+    func aheadOrder(_ info: NSDraggingInfo) -> [String] {
+        guard let drag, drag.sequence == info.draggingSequenceNumber else { return [] }
+        return drag.aheadOrder
+    }
+
+    /// How many asks ahead of this drag run now; for tests.
+    func runningAhead(_ info: NSDraggingInfo) -> Int {
+        guard let drag, drag.sequence == info.draggingSequenceNumber else { return 0 }
+        return drag.runningAhead.count
+    }
+
+    /// Whether an answer for this drag is still on its way or queued; tests wait for it.
     func isAskingAny(_ info: NSDraggingInfo) -> Bool {
         guard let drag, drag.sequence == info.draggingSequenceNumber else { return false }
-        return drag.asked.contains { drag.facts[$0] == nil }
+        return !drag.pendingAhead.isEmpty || drag.asked.contains { drag.facts[$0] == nil }
     }
 
     /// The drag of `info`, read from its pasteboard the first time it is seen.
@@ -179,6 +226,7 @@ final class DropCoordinator {
             }
         }
         let fresh = Drag(sequence: sequence, addresses: addresses, promises: promises)
+        fresh.lastUpdate = now()
         drag = fresh
         // The drag has just reached this window: the facts of what it can reach here are asked now, so that they
         // are in by the time the pointer gets there.
@@ -191,7 +239,8 @@ final class DropCoordinator {
         guard isUsable(drag), !isEjecting(target) else { return [] }
         let key = Self.key(target)
         guard let known = drag.facts[key] else {
-            ask(drag, target: target)
+            // Asked at once, never behind the asks ahead; joins one for this target that is running.
+            ask(drag, target: target, ahead: false)
             return []
         }
         guard let facts = known else { return [] }
@@ -206,10 +255,19 @@ final class DropCoordinator {
 
     private func isEjecting(_ url: URL) -> Bool { sidebar.ejectionRefusal(for: url) != nil }
 
-    /// Starts the lookup for `target` once per drag; the answer comes back to the main thread.
-    private func ask(_ drag: Drag, target: URL) {
+    /// Starts the lookup for `target`: ahead once per drag until it is answered, under the pointer once per drag.
+    /// A time-out of an ask ahead is no answer: the target is asked again when the pointer gets there. A time-out
+    /// under the pointer is kept for the drag, as always. The answer comes back to the main thread.
+    private func ask(_ drag: Drag, target: URL, ahead: Bool) {
         let key = Self.key(target)
-        guard drag.asked.insert(key).inserted else { return }
+        if ahead {
+            guard drag.asked.insert(key).inserted else { return }
+            drag.runningAhead.insert(key)
+        } else {
+            guard drag.pointerAsked.insert(key).inserted else { return }
+            drag.asked.insert(key)
+            drag.pendingAhead.removeAll { Self.key($0) == key }
+        }
         let addresses = drag.addresses
         let sameVolume = services.sameVolume
         let isFolder = services.folderExists
@@ -221,13 +279,19 @@ final class DropCoordinator {
                 if promised { return isFolder(target) ? Facts(sources: [], sameVolume: true, targetIsInside: false) : nil }
                 return Self.facts(of: addresses, target: target, sameVolume: sameVolume)
             }
-        ) { [weak drag] outcome in
+        ) { [weak self, weak drag] outcome in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let drag else { return }
                     switch outcome {
                     case let .value(facts): drag.facts[key] = .some(facts)
+                    case .timedOut where ahead:
+                        if !drag.pointerAsked.contains(key) { drag.asked.remove(key) }
                     case .timedOut: drag.facts[key] = .some(nil)
+                    }
+                    if ahead {
+                        drag.runningAhead.remove(key)
+                        self?.pumpAhead(drag)
                     }
                 }
             }
@@ -330,6 +394,9 @@ final class DropCoordinator {
             !facts.sources.contains(where: { isEjecting($0.url) })
         else { return false }
         drag.offer = nil
+        // The drop ends the drag: it is forgotten, and nothing more is asked for it.
+        self.drag = nil
+        for cancel in drag.cancels { cancel() }
         if drag.promises > 0 {
             guard window.canChangeFiles(in: target) else {
                 window.beep()

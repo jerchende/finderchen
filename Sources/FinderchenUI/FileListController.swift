@@ -691,15 +691,31 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     /// The folders a drop in the list can go into now: the folder shown and the folder rows in sight, for the facts
     /// a drag asks ahead. Nothing while the list cannot take a drop.
-    var dropTargets: [URL] {
-        guard model.state == .loaded, model.requestedFolder.isSamePlace(as: model.folder) else { return [] }
+    var dropTargets: [URL] { shownDropTarget.map { [$0] + rowDropTargets } ?? [] }
+
+    /// The folder shown, when it takes drops now.
+    var shownDropTarget: URL? {
+        guard model.state == .loaded, model.requestedFolder.isSamePlace(as: model.folder) else { return nil }
+        return model.folder
+    }
+
+    /// The folder rows in sight, from the row a drag last hovered outwards (from the top when it hovered none in
+    /// sight), so that what the pointer reaches next is asked first.
+    var rowDropTargets: [URL] {
+        guard shownDropTarget != nil else { return [] }
         let visible = table.rows(in: table.visibleRect)
         let rows = visible.location..<min(visible.location + visible.length, items.count)
-        return [model.folder] + rows.compactMap { row in
+        guard !rows.isEmpty else { return [] }
+        let center = min(max(lastDropRow ?? rows.lowerBound, rows.lowerBound), rows.upperBound - 1)
+        let ordered = rows.sorted { abs($0 - center) == abs($1 - center) ? $0 > $1 : abs($0 - center) < abs($1 - center) }
+        return ordered.compactMap { row in
             let item = items[row]
             return item.kind == .folder && !item.isSymlink ? model.folder.appendingPathComponent(item.name, isDirectory: true) : nil
         }
     }
+
+    /// The row a drag hovered last, for the order of `rowDropTargets`.
+    private(set) var lastDropRow: Int?
 
     /// The rows in sight changed by scrolling; a drag going on asks ahead for the folders that came in.
     var onVisibleRowsChange: (() -> Void)?
@@ -719,6 +735,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         _ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
         proposedDropOperation dropOperation: NSTableView.DropOperation
     ) -> NSDragOperation {
+        lastDropRow = row >= 0 ? row : nil
         guard let target = dropTarget(row: row, operation: dropOperation) else {
             onDropWithdraw?(info)
             return []

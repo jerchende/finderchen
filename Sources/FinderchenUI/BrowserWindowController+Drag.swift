@@ -22,8 +22,10 @@ extension BrowserWindowController {
         }
         drops.reachableTargets = { [weak self] in
             guard let self else { return [] }
-            // Under the pointer first in the usual order of a drag: the list, then the sidebar, then the path.
-            return self.list.dropTargets + self.sidebar.dropTargets + self.pathBar.dropTargets
+            // The folder shown, then the few rows of the sidebar and the path bar, then the rows in sight from
+            // the pointer outwards: in a tall window the rows alone would use up the cap.
+            return (self.list.shownDropTarget.map { [$0] } ?? []) + self.sidebar.dropTargets + self.pathBar.dropTargets
+                + self.list.rowDropTargets
         }
         list.onVisibleRowsChange = { [weak self] in self?.drops.targetsChanged() }
         list.onDropUpdate = update
