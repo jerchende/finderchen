@@ -256,9 +256,12 @@ final class FileListTests: XCTestCase {
     func testCommandKeysDoNotType() {
         let h = Harness(sample())
         h.open(waitingFor: 5)
+        // Without the menu, nobody takes them: one beep each through the app's sound seam, counted, not heard.
+        let beeps = ExpectedBeeps(self)
         h.key("c", code: 8, modifiers: .command)
         h.key("a", code: 0, modifiers: .control)
         XCTAssertEqual(h.model.filter, "")
+        XCTAssertEqual(beeps.count, 2)
     }
 
     func testSpace() {
