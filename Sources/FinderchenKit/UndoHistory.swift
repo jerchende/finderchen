@@ -47,6 +47,20 @@ public struct UndoHistory: Sendable {
 
     public var last: UndoEntry? { entries.last?.entry }
 
+    /// After an undo put folders back by copying (R44): the steps whose items go back into one of them are bound to
+    /// its new identity, as `UndoRun` does within an entry for a folder it creates again.
+    mutating func rebind(_ folders: [String: FolderIdentity]) {
+        guard !folders.isEmpty else { return }
+        for index in entries.indices {
+            entries[index].entry.steps = entries[index].entry.steps.map { step in
+                guard case .moveBack(let now, let original, let originalPath, let stamp, _) = step,
+                    let folder = folders[Transfer.pathKey(UndoCheck.folder(of: originalPath))]
+                else { return step }
+                return .moveBack(now: now, original: original, originalPath: originalPath, stamp: stamp, folder: folder)
+            }
+        }
+    }
+
     /// The place of the newest entry; jobs with a higher id were started after it.
     var newestOrder: Int? { entries.last?.order }
 

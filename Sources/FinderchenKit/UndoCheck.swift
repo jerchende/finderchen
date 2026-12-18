@@ -69,8 +69,8 @@ struct UndoCheck {
         let folderURL = original.deletingLastPathComponent()
         let folderOnDisk = try requireFolder(folderPath, naming: folderURL)
         // A folder on disk must be the one the item came from; one that undo creates again is its own.
-        if folderOnDisk, case .disk(let info) = place(folderPath, follow: true) {
-            try Self.requireOrigin(info, folder, naming: folderURL)
+        if folderOnDisk, case .disk = place(folderPath, follow: true) {
+            try Self.requireOrigin(folder, now: environment.folderIdentity(folderPath), naming: folderURL)
         }
         switch place(originalPath, follow: false) {
         case .free:
@@ -155,10 +155,10 @@ struct UndoCheck {
         planned[key] = (identity, isFolder)
     }
 
-    /// Ruling R42: nothing goes back into another folder at the old path. A step without a known folder (made
-    /// before the folder was looked at, or when it could not be) is not bound.
-    static func requireOrigin(_ info: stat, _ folder: FolderIdentity?, naming url: URL) throws {
-        guard let folder, FolderIdentity(info) != folder else { return }
+    /// Ruling R42: nothing goes back into another folder at the old path. Refused only when both identities were
+    /// read and differ (R44): a step without one, or a folder whose identity cannot be read now, goes by path.
+    static func requireOrigin(_ folder: FolderIdentity?, now: FolderIdentity?, naming url: URL) throws {
+        guard let folder, let now, now != folder else { return }
         throw FileFailure(url: url, reason: .originChanged)
     }
 

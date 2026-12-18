@@ -197,6 +197,7 @@ extension OperationCenter {
                 var report = JobReport(
                     entry: remaining, order: taken.order, lastFailure: taken.lastFailure, moves: outcome.moved,
                     folders: JobReport.folders(of: outcome, steps: undone))
+                report.foldersPutBack = outcome.foldersPutBack
                 Self.count(&report, &outcome, undone: undone.count)
                 let final = outcome
                 return (report, { continuation.resume(returning: final) })
@@ -358,6 +359,7 @@ extension OperationCenter {
         if let entry = report.entry {
             history.push(entry, at: report.order ?? record.id, lastFailure: report.lastFailure)
         }
+        history.rebind(report.foldersPutBack)
         if record.kind != .undo { bindUndos(waitingFor: record, order: report.order ?? record.id) }
         // Fixed before any callback: an undo asked for from one of them is not waiting behind this one.
         let behind = record.kind == .undo ? undosBehind(record) : []

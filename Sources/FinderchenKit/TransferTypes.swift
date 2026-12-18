@@ -76,16 +76,25 @@ public struct OperationEnvironment: Sendable {
     public var isSameVolume: @Sendable (URL, URL) -> Bool
     /// Whether copying the item (first) into the folder (second) clones, so it can start at once.
     public var canClone: @Sendable (URL, URL) -> Bool
+    /// The lasting identity of the folder at a path, which binds an undo step to it; tests replace it.
+    public var folderIdentity: @Sendable (String) -> FolderIdentity?
 
     public init(
         trasher: any Trasher, partials: PartialNames,
         isSameVolume: @escaping @Sendable (URL, URL) -> Bool = { sameDevice($0, $1) },
-        canClone: @escaping @Sendable (URL, URL) -> Bool = { clonable($0, $1) }
+        canClone: @escaping @Sendable (URL, URL) -> Bool = { clonable($0, $1) },
+        folderIdentity: @escaping @Sendable (String) -> FolderIdentity? = { FolderIdentity.read(folder: $0) }
     ) {
         self.trasher = trasher
         self.partials = partials
         self.isSameVolume = isSameVolume
         self.canClone = canClone
+        self.folderIdentity = folderIdentity
+    }
+
+    /// The folder that holds `path`, by `folderIdentity`.
+    func identity(ofFolderOf path: String) -> FolderIdentity? {
+        folderIdentity(UndoCheck.folder(of: path))
     }
 
     /// Same device, and the folder's volume clones files.
@@ -134,6 +143,8 @@ public struct ConflictSkip: Equatable, Sendable {
 }
 
 public struct OperationOutcome: Sendable {
+    /// Undo only: folders put back by copying, by `Transfer.pathKey`, with their new identities.
+    var foldersPutBack: [String: FolderIdentity] = [:]
     /// In the order things happened; undo runs them backwards.
     public var undo: [UndoStep] = []
     /// Top-level items as they lie in the target folder now.

@@ -102,7 +102,7 @@ extension Transfer {
                     undoGroups[group].append(
                         .moveBack(
                             now: final.url, original: item.source.url, originalPath: item.storedSource.path, stamp: stamp,
-                            folder: FolderIdentity(folderOf: item.storedSource.path)))
+                            folder: environment.identity(ofFolderOf: item.storedSource.path)))
                 }
                 outcome.moved.append((from: item.source.url, to: final.url))
             }
@@ -202,7 +202,7 @@ extension Transfer {
                     undoGroups[group].append(
                         .moveBack(
                             now: copy.url, original: source.url, originalPath: source.path, stamp: stamp,
-                            folder: FolderIdentity(folderOf: source.path)))
+                            folder: environment.identity(ofFolderOf: source.path)))
                 }
                 outcome.moved.append((from: source.url, to: copy.url))
             }

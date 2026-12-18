@@ -94,6 +94,7 @@ final class TransferFixture {
     let trash: URL
     let partials = PartialNames(installation: "0badc0de")
     var isSameVolume: @Sendable (URL, URL) -> Bool = { OperationEnvironment.sameDevice($0, $1) }
+    var folderIdentity: @Sendable (String) -> FolderIdentity? = { FolderIdentity.read(folder: $0) }
     var trasher: (any Trasher)?
     let control = OperationControl()
     private(set) var progress: [TransferProgress] = []
@@ -121,7 +122,9 @@ final class TransferFixture {
     func exists(_ relative: String) -> Bool { FileChecks.info(url(relative)) != nil }
 
     var environment: OperationEnvironment {
-        OperationEnvironment(trasher: trasher ?? FakeTrasher(folder: trash), partials: partials, isSameVolume: isSameVolume)
+        OperationEnvironment(
+            trasher: trasher ?? FakeTrasher(folder: trash), partials: partials, isSameVolume: isSameVolume,
+            folderIdentity: folderIdentity)
     }
 
     func transfer(_ kind: TransferRequest.Kind, _ sources: [String], to folder: String, decider: ScriptedDecider) -> Transfer {

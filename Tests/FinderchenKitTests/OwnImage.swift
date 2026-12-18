@@ -95,6 +95,24 @@ final class OwnImage {
         return nil
     }
 
+    /// Ejects the image and mounts it again at the same place, as a disk that is unplugged and plugged in again:
+    /// the volume gets a new device number.
+    func remount() throws {
+        guard let current = currentDevice() else { throw OwnImageError.unidentified("not attached") }
+        _ = try OwnImage.hdiutil(["detach", current])
+        guard currentDevice() == nil else { throw OwnImageError.unidentified("still attached") }
+        // Another own image takes the number that was just freed, so that this one comes back under a new one.
+        let placeholder = try OwnImage()
+        defer { placeholder.cleanup() }
+        let plist = try OwnImage.hdiutil(["attach", imageURL.path, "-nobrowse", "-mountpoint", mountPoint.path, "-plist"])
+        let parsed = try PropertyListSerialization.propertyList(from: plist, format: nil) as? [String: Any]
+        let entries = (parsed?["system-entities"] as? [[String: Any]] ?? []).compactMap { $0["dev-entry"] as? String }
+        guard let entry = entries.first, OwnImage.isWholeDisk(entry) else {
+            throw OwnImageError.unidentified("attach reported \(entries)")
+        }
+        device = String(entry.dropFirst("/dev/".count))
+    }
+
     /// Detaches only the device currently listed for this image's path, looked up again before every attempt.
     /// Does nothing when the image is not listed. Deletes the temporary folder only once the image is gone.
     func cleanup() {

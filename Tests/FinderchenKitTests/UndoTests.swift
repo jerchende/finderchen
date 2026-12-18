@@ -99,6 +99,51 @@ final class UndoTests: XCTestCase {
         XCTAssertTrue(f.exists("other/B.txt"), "the step before went back")
     }
 
+    /// Ruling R44 (b): the bind survives a remount, which changes `st_dev`: it is the volume's UUID with the file id.
+    func testTheBindIsTheVolumeAndTheFileIDNotTheDevice() throws {
+        let f = try TransferFixture()
+        try f.temp.folder("dir")
+        let identity = try XCTUnwrap(FolderIdentity.read(folder: f.url("dir").path), "the test volume gives one")
+        var info = stat()
+        XCTAssertEqual(stat(f.url("dir").path, &info), 0)
+        XCTAssertEqual(identity.fileID, UInt64(info.st_ino))
+        let uuid = try f.url("dir").resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
+        XCTAssertEqual(identity.volume, uuid)
+    }
+
+    /// A volume that gives no lasting identity binds nothing: the undo goes by path, as before.
+    func testAVolumeWithoutIdentityIsNotBound() throws {
+        let f = try TransferFixture()
+        f.folderIdentity = { _ in nil }
+        try f.write("a", "src/A.txt")
+        try f.temp.folder("dst")
+        let entry = try f.entry(.move, ["src/A.txt"], to: "dst")
+        guard case .moveBack(_, _, _, _, let folder) = try XCTUnwrap(entry.steps.first) else { return XCTFail() }
+        XCTAssertNil(folder)
+        try FileMover.move(path: f.url("src").path, to: f.url("renamed").path)
+        try f.temp.folder("src")
+
+        let (remaining, outcome) = f.undo(entry)
+
+        XCTAssertNil(remaining)
+        XCTAssertNil(outcome.failure)
+        XCTAssertEqual(f.text("src/A.txt"), "a")
+    }
+
+    /// Refused only when both identities were read and differ: one that cannot be read now refuses nothing.
+    func testAnIdentityThatCannotBeReadNowRefusesNothing() throws {
+        let f = try TransferFixture()
+        try f.write("a", "src/A.txt")
+        try f.temp.folder("dst")
+        let entry = try f.entry(.move, ["src/A.txt"], to: "dst")
+        f.folderIdentity = { _ in nil }
+
+        let (remaining, outcome) = f.undo(entry)
+
+        XCTAssertNil(remaining)
+        XCTAssertNil(outcome.failure)
+    }
+
     /// A folder that undo creates again is the folder of the steps that go into it.
     func testMoveGoesBackIntoAFolderUndoCreatesAgain() throws {
         let f = try TransferFixture()

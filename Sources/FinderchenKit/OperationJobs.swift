@@ -207,6 +207,8 @@ struct JobReport: @unchecked Sendable {
     var failed = false
     var moves: [(from: URL, to: URL)] = []
     var folders: [URL] = []
+    /// Undo only: see `OperationOutcome.foldersPutBack`.
+    var foldersPutBack: [String: FolderIdentity] = [:]
 
     /// Parents of everything an outcome placed, moved or will take back, without doubles.
     static func folders(of outcome: OperationOutcome, steps: [UndoStep], also extra: [URL] = []) -> [URL] {

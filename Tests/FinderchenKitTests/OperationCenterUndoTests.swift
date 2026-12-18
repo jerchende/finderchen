@@ -71,6 +71,50 @@ final class OperationCenterUndoTests: XCTestCase {
         XCTAssertNil(f.center.undoAction)
     }
 
+    /// Ruling R44 (a): an undo that copies a folder back gives it a new identity; the older entries whose items go
+    /// back into it, or into a folder inside it, are bound to the new one.
+    func testAFolderCopiedBackByUndoTakesTheOlderEntriesAlong() async throws {
+        let f = try CenterFixture(isSameVolume: { _, _ in false })
+        try f.files.write("a", "src/Tree/a.txt")
+        try f.files.write("b", "src/Tree/Sub/b.txt")
+        try f.files.temp.folder("dst")
+        try f.files.temp.folder("dst2")
+        for (source, folder) in [("src/Tree/a.txt", "dst"), ("src/Tree/Sub/b.txt", "dst"), ("src/Tree", "dst2")] {
+            let request = TransferRequest(kind: .move, sources: [f.url(source)], folder: f.url(folder))
+            let moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
+            XCTAssertNil(moved.failure, source)
+        }
+        for expected in ["Tree", "b.txt", "a.txt"] {
+            let outcome = await within("undone") { await f.center.undo(decider: ScriptedDecider()) }
+            XCTAssertNil(try XCTUnwrap(outcome ?? nil).failure, expected)
+        }
+        XCTAssertEqual(f.files.text("src/Tree/a.txt"), "a")
+        XCTAssertEqual(f.files.text("src/Tree/Sub/b.txt"), "b")
+        XCTAssertNil(f.center.undoAction)
+    }
+
+    /// The same on a real second volume (FINDERCHEN_DISK_TESTS=1).
+    func testAFolderCopiedBackFromADriveTakesTheOlderEntriesAlong() async throws {
+        try requireDiskTests()
+        let image = try OwnImage(size: "50m", fileSystem: "APFS")
+        defer { image.cleanup() }
+        try image.assertOwn(try image.volume())
+        let f = try CenterFixture()
+        try f.files.write("a", "src/Tree/a.txt")
+        let other = image.mountPoint.appendingPathComponent("dst2")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+        for (source, folder) in [(f.url("src/Tree/a.txt"), image.mountPoint), (f.url("src/Tree"), other)] {
+            let request = TransferRequest(kind: .move, sources: [source], folder: folder)
+            let moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
+            XCTAssertNil(moved.failure, source.lastPathComponent)
+        }
+        for name in ["Tree", "a.txt"] {
+            let outcome = await within("undone") { await f.center.undo(decider: ScriptedDecider()) }
+            XCTAssertNil(try XCTUnwrap(outcome ?? nil).failure, name)
+        }
+        XCTAssertEqual(f.files.text("src/Tree/a.txt"), "a")
+    }
+
     func testANewFolderAndWhatWasMovedIntoItUndoTogether() async throws {
         let f = try CenterFixture()
         try f.files.write("x", "x")

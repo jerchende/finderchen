@@ -15,20 +15,34 @@ public enum UndoStep: Equatable, Sendable {
     case recreateFolder(URL, path: String)
 }
 
-/// A folder by identity, so that a folder renamed and replaced by another of the same name is told apart.
+/// A folder by identity, so that a folder renamed and replaced by another of the same name is told apart (ruling
+/// R42). Ruling R44: the identity outlives a remount, which gives the volume a new `st_dev`: it is the volume's
+/// UUID with the file id, read only where the volume has a UUID and ids that last. Elsewhere there is none, and
+/// the step is not bound.
 public struct FolderIdentity: Equatable, Sendable {
-    let device: Int32
-    let inode: UInt64
+    let volume: String
+    let fileID: UInt64
 
-    init(_ info: stat) {
-        device = info.st_dev
-        inode = UInt64(info.st_ino)
+    init(volume: String, fileID: UInt64) {
+        self.volume = volume
+        self.fileID = fileID
     }
 
-    /// The folder that holds `path` now, followed through a link as moving into it is.
-    init?(folderOf path: String) {
+    /// The folder at `path` now, followed through a link as moving into it is; `nil` where the volume gives no
+    /// lasting identity, or nothing is there.
+    public static func read(folder path: String) -> FolderIdentity? {
         var info = stat()
-        guard stat(UndoCheck.folder(of: path), &info) == 0 else { return nil }
-        self.init(info)
+        guard stat(path, &info) == 0 else { return nil }
+        let keys: Set<URLResourceKey> = [.volumeUUIDStringKey, .volumeSupportsPersistentIDsKey]
+        guard let values = try? URL(fileURLWithPath: path).resourceValues(forKeys: keys),
+            values.volumeSupportsPersistentIDs == true, let uuid = values.volumeUUIDString
+        else { return nil }
+        return FolderIdentity(volume: uuid, fileID: UInt64(info.st_ino))
+    }
+
+    /// The folder that holds `path` now.
+    init?(folderOf path: String) {
+        guard let found = Self.read(folder: UndoCheck.folder(of: path)) else { return nil }
+        self = found
     }
 }

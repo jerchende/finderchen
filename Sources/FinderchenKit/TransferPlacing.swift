@@ -247,7 +247,7 @@ extension Transfer {
                 undoGroups[group].append(
                     .moveBack(
                         now: trashed, original: old.url, originalPath: old.path, stamp: oldStamp,
-                        folder: FolderIdentity(folderOf: old.path)))
+                        folder: environment.identity(ofFolderOf: old.path)))
             }
             throw error
         }
@@ -255,7 +255,7 @@ extension Transfer {
             undoGroups[group].append(
                 .moveBack(
                     now: trashed, original: old.url, originalPath: old.path, stamp: oldStamp,
-                    folder: FolderIdentity(folderOf: old.path)))
+                    folder: environment.identity(ofFolderOf: old.path)))
         }
         return .placed(old)
     }

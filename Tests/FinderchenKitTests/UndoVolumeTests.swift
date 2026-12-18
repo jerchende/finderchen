@@ -244,6 +244,47 @@ final class UndoVolumeTests: XCTestCase {
         }
     }
 
+    /// R44 (b): a move out of a folder on a drive is undone after the drive was ejected and mounted again, where
+    /// the volume gives a lasting identity; where it gives none, the step goes by path.
+    func testUndoAfterTheDriveWasMountedAgain() throws {
+        try requireDiskTests()
+        for fileSystem in ["APFS", "HFS+", "ExFAT"] {
+            let f = try TransferFixture()
+            try f.temp.folder("here")
+            try OwnImage.with(size: "50m", fileSystem: fileSystem) { image in
+                try image.assertOwn(try image.volume())
+                let folder = image.mountPoint.appendingPathComponent("Ordner")
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                try Data("a".utf8).write(to: folder.appendingPathComponent("a.txt"))
+                let real = OperationEnvironment(trasher: FakeTrasher(folder: f.trash), partials: f.partials)
+                let request = TransferRequest(
+                    kind: .move, sources: [folder.appendingPathComponent("a.txt")], folder: f.url("here"))
+                let transfer = Transfer(request, environment: real, control: OperationControl(), decider: ScriptedDecider()) { _ in }
+                try transfer.prepare()
+                let done = transfer.run()
+                XCTAssertEqual(done.moved.count, 1, fileSystem)
+                guard case .moveBack(_, _, _, _, let bind) = try XCTUnwrap(done.undo.first, fileSystem) else {
+                    return XCTFail(fileSystem)
+                }
+                XCTAssertEqual(bind != nil, fileSystem != "ExFAT", "\(fileSystem): bound where the volume gives ids that last")
+                var before = stat()
+                XCTAssertEqual(stat(image.mountPoint.path, &before), 0)
+
+                try image.remount()
+                try image.assertOwn(try image.volume())
+                var after = stat()
+                XCTAssertEqual(stat(image.mountPoint.path, &after), 0)
+                XCTAssertNotEqual(after.st_dev, before.st_dev, "\(fileSystem): mounted under a new device")
+
+                let runner = UndoRunner(environment: real, control: OperationControl(), decider: ScriptedDecider()) { _ in }
+                let (remaining, outcome) = runner.run(UndoEntry(action: .move(1), steps: done.undo))
+                XCTAssertNil(remaining, fileSystem)
+                XCTAssertNil(outcome.failure, fileSystem)
+                XCTAssertEqual(try? String(contentsOf: folder.appendingPathComponent("a.txt"), encoding: .utf8), "a", fileSystem)
+            }
+        }
+    }
+
     func testUndoCopyOnExFATAfterTagging() throws {
         try requireDiskTests()
         let f = try TransferFixture()

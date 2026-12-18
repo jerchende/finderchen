@@ -141,7 +141,7 @@ final class TrashRun: @unchecked Sendable {
                 outcome.undo.append(
                     .moveBack(
                         now: place, original: item.path.url, originalPath: item.storedPath, stamp: stamp,
-                        folder: FolderIdentity(folderOf: item.storedPath)))
+                        folder: environment.identity(ofFolderOf: item.storedPath)))
             }
             return true
         }

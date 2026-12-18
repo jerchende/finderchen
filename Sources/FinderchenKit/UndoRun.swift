@@ -116,7 +116,8 @@ final class UndoRun {
         guard stat(folderPath, &folderInfo) == 0, FileChecks.isFolder(folderInfo) else {
             throw FileFailure(url: original.deletingLastPathComponent(), reason: .gone)
         }
-        try UndoCheck.requireOrigin(folderInfo, folder, naming: original.deletingLastPathComponent())
+        try UndoCheck.requireOrigin(
+            folder, now: environment.folderIdentity(folderPath), naming: original.deletingLastPathComponent())
         if let there = FileChecks.info(originalPath), Identity(there) != expected {
             throw FileFailure(url: original, reason: .taken)
         }
@@ -175,6 +176,8 @@ final class UndoRun {
         }
         staged.finish(at: originalPath, environment.partials)
         outcome.placed.append(original)
+        // Copied back, a folder and the folders in it have new identities: older entries are bound to them (R44).
+        collectFolders(below: originalPath)
         let copy = ItemPath(path: originalPath, url: original)
         let device = FileChecks.info(originalPath)?.st_dev ?? FileChecks.folderDevice(folder.path) ?? -1
         pending.append(
@@ -245,13 +248,23 @@ final class UndoRun {
     /// A folder created again is the folder of the steps that go back into it, not the one that was removed:
     /// the steps not undone yet are bound to it, also in an entry that stays after a failure.
     private func rebind(below path: String, before group: Int) {
-        guard let folder = FolderIdentity(folderOf: path + "/x") else { return }
+        guard let folder = environment.folderIdentity(path) else { return }
         let key = Transfer.pathKey(path)
         for index in 0..<group {
             guard case .moveBack(let now, let original, let originalPath, let stamp, _) = steps[index],
                 Transfer.pathKey(UndoCheck.folder(of: originalPath)) == key
             else { continue }
             steps[index] = .moveBack(now: now, original: original, originalPath: originalPath, stamp: stamp, folder: folder)
+        }
+    }
+
+    /// The folders at and below `path`, by `Transfer.pathKey`, with their identities now; never through a link.
+    private func collectFolders(below path: String) {
+        var pending = [path]
+        while let next = pending.popLast() {
+            guard let info = FileChecks.info(next), FileChecks.isFolder(info) else { continue }
+            if let identity = environment.folderIdentity(next) { outcome.foldersPutBack[Transfer.pathKey(next)] = identity }
+            for name in FileChecks.names(atPath: next) ?? [] { pending.append(next + "/" + name) }
         }
     }
 
