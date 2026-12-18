@@ -77,9 +77,24 @@ final class ReceivingFolderKeepTests: XCTestCase {
         try write("shot.png", in: folder)
         chmod(folder.url.path, 0)
         defer { chmod(folder.url.path, 0o700) }
-        XCTAssertEqual(finish(folder), .unreadable)
+        XCTAssertEqual(finish(folder), .unreadable(trashed: []))
         chmod(folder.url.path, 0o700)
         XCTAssertEqual(names(folder.url), ["shot.png"], "left as it is")
+    }
+
+    /// The folder can no longer be read after something went to the Trash: what went is still named as trashed,
+    /// not as left in the folder.
+    func testAFolderThatTurnsUnreadableAfterTheTrashStillNamesWhatWent() throws {
+        let (_, folder) = try make()
+        try write("given-up.png", in: folder)
+        try write("kept.png", in: folder)
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+        let trasher = LockingTrasher(inner: FakeTrasher(folder: trash), locks: folder.url.path)
+        defer { chmod(folder.url.path, 0o700) }
+        let ending = folder.finish(giveUp: { $0 == "given-up.png" }, as: keptName, trasher: trasher)
+        XCTAssertEqual(ending, .unreadable(trashed: ["given-up.png"]))
+        chmod(folder.url.path, 0o700)
+        XCTAssertEqual(names(folder.url), ["kept.png"], "left as it is")
     }
 
     func testAFolderThatWasNeverBoundIsLeftAloneAndOnlyAMissingOneIsMoved() throws {
@@ -89,7 +104,7 @@ final class ReceivingFolderKeepTests: XCTestCase {
         let partials = PartialNames(installation: "0badc0de")
         let unbound = try ReceivingFolder.create(in: target, partials: partials).get()
         try write("shot.png", in: unbound)
-        XCTAssertEqual(finish(unbound), .unreadable, "there, but not known to be ours")
+        XCTAssertEqual(finish(unbound), .unreadable(trashed: []), "there, but not known to be ours")
         XCTAssertEqual(names(unbound.url), ["shot.png"])
         let missing = try ReceivingFolder.create(in: target, partials: partials).get()
         XCTAssertEqual(rmdir(missing.url.path), 0)
@@ -207,5 +222,17 @@ final class ReceivingFolderKeepTests: XCTestCase {
         XCTAssertTrue(PartialNames.matches(name))
         XCTAssertTrue(PartialNames.isReceiving(name))
         XCTAssertFalse(PartialNames.isReceiving(PartialNames(installation: "0badc0de").make()))
+    }
+}
+
+/// Trashes through `inner`, then takes all rights from `locks`: the folder turns unreadable right after the Trash.
+private struct LockingTrasher: Trasher {
+    let inner: FakeTrasher
+    let locks: String
+
+    func trash(_ url: URL) throws -> URL {
+        let landed = try inner.trash(url)
+        chmod(locks, 0)
+        return landed
     }
 }

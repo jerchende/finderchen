@@ -91,8 +91,9 @@ public final class ReceivingFolder: @unchecked Sendable {
         /// it went along.
         case moved
         /// Our folder is there but could not be read, or what stands at its place was never known as ours (it could
-        /// not be looked at after `create`): it is left as it is, hidden, in the target.
-        case unreadable
+        /// not be looked at after `create`): it is left as it is, hidden, in the target. `trashed` went to the Trash
+        /// before the folder could no longer be read; it is not in the folder any more.
+        case unreadable(trashed: [String])
     }
 
     /// Where a file that another app reports after the end of the reception lies.
@@ -140,10 +141,10 @@ public final class ReceivingFolder: @unchecked Sendable {
         finished = true
         guard let identity else {
             // Never learned what our folder is: whatever stands there now is left alone.
-            return Identity(path: url.path) == nil ? .moved : .unreadable
+            return Identity(path: url.path) == nil ? .moved : .unreadable(trashed: [])
         }
         guard Identity(path: url.path) == identity else { return .moved }
-        guard let present = OwnTree.names(in: url.path) else { return .unreadable }
+        guard let present = OwnTree.names(in: url.path) else { return .unreadable(trashed: []) }
         var trashed: [String] = []
         var notTrashed: [String] = []
         for item in present.sorted() where giveUp(item) {
@@ -156,7 +157,7 @@ public final class ReceivingFolder: @unchecked Sendable {
             // Gone by itself (the other app took it back): neither in the Trash nor kept, so it is not named.
         }
         guard Identity(path: url.path) == identity else { return .moved }
-        guard let left = OwnTree.names(in: url.path)?.sorted() else { return .unreadable }
+        guard let left = OwnTree.names(in: url.path)?.sorted() else { return .unreadable(trashed: trashed) }
         // Only an empty folder goes: rmdir never takes what lies in it.
         if left.isEmpty, rmdir(url.path) == 0 {
             partials.release(self.name)

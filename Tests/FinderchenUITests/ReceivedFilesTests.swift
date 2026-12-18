@@ -92,6 +92,18 @@ final class ReceivedFilesTests: XCTestCase {
     // MARK: - Kept
 
     /// The hand-off meets an eject mark (as during the eject's device await): kept and named, not lost.
+    /// Our folder turned unreadable after something went to the Trash: the message names those as in the Trash and
+    /// only the rest as left in the hidden folder.
+    func testAnUnreadableEndingTellsTrashedFilesFromTheRest() {
+        let parts = Strings.receivedUnreadable(["a.png", "b.png"], trashed: ["a.png"], in: "ziel")
+        XCTAssertEqual(parts, [Strings.receivedInTrash(["a.png"]), Strings.receivedUnreadable(["b.png"], in: "ziel")])
+        XCTAssertEqual(
+            Strings.receivedUnreadable(["a.png"], trashed: ["a.png"], in: "ziel"), [Strings.receivedInTrash(["a.png"])],
+            "nothing left to call hidden")
+        XCTAssertEqual(
+            Strings.receivedUnreadable(["a.png"], trashed: [], in: "ziel"), [Strings.receivedUnreadable(["a.png"], in: "ziel")])
+    }
+
     func testAHandOffRefusedByAnEjectMarkKeepsTheFile() throws {
         let s = try setup()
         let gate = Gate()

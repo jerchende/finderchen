@@ -542,6 +542,14 @@ extension Strings {
         return what + " noch in einem versteckten Ordner in \(quoted(target)), den finderchen nicht lesen konnte; er bleibt, wie er ist."
     }
 
+    /// The same, when some of `waiting` went to the Trash before the folder could no longer be read: those are named
+    /// as in the Trash, the rest as left in the folder.
+    static func receivedUnreadable(_ waiting: [String], trashed: [String], in target: String) -> [String] {
+        guard !trashed.isEmpty else { return [receivedUnreadable(waiting, in: target)] }
+        let rest = waiting.filter { !trashed.contains($0) }
+        return [receivedInTrash(trashed)] + (rest.isEmpty ? [] : [receivedUnreadable(rest, in: target)])
+    }
+
     static func receivedMoved(_ names: [String]) -> String {
         names.count == 1
             ? "\(given(FileNames.shown(names[0]))) ist angekommen, aber der versteckte Ordner, in dem es lag, wurde von außerhalb verschoben."
