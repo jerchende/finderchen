@@ -23,14 +23,15 @@ final class CenterFixture {
     init(
         trasher: (any Trasher)? = nil, isAlive: @escaping @Sendable (Int32) -> Bool = Leftovers.isAlive,
         progressInterval: TimeInterval = ProgressGate.interval,
-        isSameVolume: @escaping @Sendable (URL, URL) -> Bool = { OperationEnvironment.sameDevice($0, $1) }
+        isSameVolume: @escaping @Sendable (URL, URL) -> Bool = { OperationEnvironment.sameDevice($0, $1) },
+        folderIdentity: @escaping @Sendable (String) -> FolderIdentity? = { FolderIdentity.read(folder: $0) }
     ) throws {
         files = try TransferFixture()
         let environment = OperationEnvironment(
             trasher: trasher ?? FakeTrasher(folder: files.trash), partials: files.partials, isSameVolume: isSameVolume,
             canClone: { source, folder in
                 !source.lastPathComponent.hasPrefix("slow") && OperationEnvironment.clonable(source, folder)
-            })
+            }, folderIdentity: folderIdentity)
         center = OperationCenter(
             environment: environment, isAlive: isAlive, now: { ProcessInfo.processInfo.systemUptime },
             progressInterval: progressInterval)
@@ -236,5 +237,16 @@ extension TransferFixture {
     /// Names in a folder as stored.
     func storedNames(_ relative: String) -> [String] {
         (OwnTree.names(in: url(relative).path) ?? []).sorted()
+    }
+}
+
+/// A switch a test flips while worker threads read it.
+final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    var isSet: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return value }
+        set { lock.lock(); value = newValue; lock.unlock() }
     }
 }

@@ -269,7 +269,7 @@ final class UndoRun {
         for (place, old) in tree ?? [:] {
             let now = path + place
             let isFolder = FileChecks.info(now).map(FileChecks.isFolder) ?? false
-            // `.some`: a nil value would remove the key, and "cannot be read" must stay to unbind (R44).
+            // Kept also when the new identity cannot be read: then the older steps are unbound (by path, R44).
             outcome.foldersPutBack[old] = .some(isFolder ? environment.folderIdentity(now) : nil)
         }
     }

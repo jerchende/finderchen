@@ -143,6 +143,30 @@ final class OperationCenterUndoTests: XCTestCase {
         XCTAssertEqual(f.files.text("src/Tree/a.txt"), "a")
     }
 
+    /// Copied back, the folder's new identity cannot be read: the older step bound to its old identity is unbound
+    /// (by path, R44), not left to be refused later with "nicht mehr der Ordner" once the identity reads again.
+    func testAFolderPutBackWhoseIdentityCannotBeReadUnbindsTheOlderSteps() async throws {
+        let blind = Flag()
+        let f = try CenterFixture(isSameVolume: { _, _ in false }, folderIdentity: { path in
+            blind.isSet && path.hasSuffix("/src/Tree") ? nil : FolderIdentity.read(folder: path)
+        })
+        try f.files.write("a", "src/Tree/a.txt")
+        try f.files.temp.folder("dst")
+        try f.files.temp.folder("dst2")
+        for (source, folder) in [("src/Tree/a.txt", "dst"), ("src/Tree", "dst2")] {
+            let request = TransferRequest(kind: .move, sources: [f.url(source)], folder: f.url(folder))
+            let moved = await f.center.transfer(request, decider: ScriptedDecider(), prepared: {})
+            XCTAssertNil(moved.failure, source)
+        }
+        blind.isSet = true
+        let second = await within("undo 2") { await f.center.undo(decider: ScriptedDecider()) }
+        XCTAssertNil(try XCTUnwrap(second ?? nil).failure)
+        blind.isSet = false
+        let first = await within("undo 1") { await f.center.undo(decider: ScriptedDecider()) }
+        XCTAssertNil(try XCTUnwrap(first ?? nil).failure, "the same folder: not refused")
+        XCTAssertEqual(f.files.text("src/Tree/a.txt"), "a")
+    }
+
     /// The same on a real second volume (FINDERCHEN_DISK_TESTS=1).
     func testAFolderCopiedBackFromADriveTakesTheOlderEntriesAlong() async throws {
         try requireDiskTests()
