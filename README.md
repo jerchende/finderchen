@@ -32,9 +32,9 @@ Das geht jetzt:
 - Rückgängig (⌘Z) für Umbenennen, Verschieben, Kopieren, Papierkorb und neuen Ordner, für alle Fenster gemeinsam, bis zum Beenden. Kopien wandern dabei in den Papierkorb.
 - Kopieren und Verschieben über Laufwerke laufen als Aufträge im Hintergrund, nacheinander, eine Schlange für alle Fenster. Die Statusleiste zeigt Fortschritt, Pause und Abbrechen. Kopieren auf demselben APFS-Laufwerk klont und startet sofort.
 - Bei einem Namenskonflikt fragt ein Dialog: beide behalten (der neue heißt „Name 2“), ersetzen, überspringen oder abbrechen, bei zwei Ordnern auch zusammenführen. „Für alle weiteren“ gilt je Art: Dateien, Ordner, gemischt.
-- Beenden mit laufendem Auftrag fragt nach; vorgewählt ist „Weiter kopieren“. „Abbrechen und beenden“ legt vorher noch ab, was schon von anderen Programmen angekommen ist.
+- Beenden mit laufendem Auftrag fragt nach; vorgewählt ist „Weiter kopieren“, solange nur kopiert wird, sonst „Weitermachen“. „Abbrechen und beenden“ legt vorher noch ab, was schon von anderen Programmen angekommen ist.
 - Ein Laufwerk, das ein Auftrag noch benutzt, wird nicht ausgeworfen; die Meldung sagt, wofür es benutzt wird („zum Kopieren“, „zum Verschieben“ und so weiter).
-- Dateien aus anderen Programmen (Mail, Fotos) landen im Zielordner, sobald sie ankommen; die Statusleiste zeigt das Empfangen. Was nicht abgelegt werden kann, bleibt im Zielordner im Ordner „Empfangene Dateien“.
+- Dateien aus anderen Programmen (Mail, Fotos) landen im Zielordner, wenn alle angekommen sind oder wenn du das Empfangen mit ✕ beendest; bis dahin zeigt die Statusleiste das Empfangen. Was nicht abgelegt werden kann, bleibt im Zielordner im Ordner „Empfangene Dateien“.
 - Lässt sich eine Einstellungsdatei nicht schreiben, sagt die Statusleiste es einmal je Datei und Start. Die Änderung gilt dann nur bis zum Beenden.
 
 Das ist geplant:
@@ -47,10 +47,10 @@ Der ganze Entwurf steht in `docs/superpowers/specs/2026-12-16-finderchen-design.
 ## Was finderchen mit Dateien nie tut
 
 - Es überschreibt nichts, ohne zu fragen. Umbenennen, Verschieben und Kopieren legen nie über eine vorhandene Datei. Gibt es den Namen, kommt die Frage.
-- Es löscht nichts endgültig außer dreierlei: eigene vorläufige Dateien, Originale, die beim Verschieben auf ein anderes Laufwerk schon vollständig kopiert sind, und was du in einem Dialog ausdrücklich endgültig löschen lässt.
+- Es löscht nichts endgültig außer dreierlei: eigene vorläufige Dateien, Originale, die beim Verschieben auf ein anderes Laufwerk schon vollständig kopiert sind, und was du in einem Dialog ausdrücklich endgültig löschen lässt (auch das alte Original beim Ersetzen auf einem Laufwerk ohne Papierkorb, siehe unten).
 - Kopiert wird unter einem vorläufigen Namen im Zielordner und erst am Ende umbenannt. Bricht etwas ab, bleibt keine halbe Datei mit dem richtigen Namen. Reste eines Absturzes räumt finderchen beim nächsten Öffnen des Ordners weg.
 - Wird beim Verschieben auf ein anderes Laufwerk etwas übersprungen oder schlägt es fehl, bleibt das betroffene Original liegen, und die Meldung sagt das.
-- Löschen heißt Papierkorb. Ersetzen legt die alte Datei oder den alten Ordner in den Papierkorb, auf Laufwerken mit Papierkorb. Auf anderen wartet das Alte unter einem sichtbaren, nummerierten Namen neben dem Neuen.
+- Löschen heißt Papierkorb. Ersetzen legt die alte Datei oder den alten Ordner in den Papierkorb, auf Laufwerken mit Papierkorb. Auf Laufwerken ohne Papierkorb fragt finderchen, ob das Alte endgültig gelöscht werden soll; bei „Nein“ wird übersprungen. Bei „Ja“ wartet das Alte unter einem sichtbaren, nummerierten Namen, bis das Neue an seinem Platz liegt, und wird dann endgültig gelöscht. Nur wenn das Ablegen scheitert, bleibt es unter diesem Namen liegen, und die Meldung sagt wo.
 - Was von anderen Programmen angekommen ist, wird nur entfernt, wenn du es selbst abbrichst oder überspringst. Was nicht abgelegt werden kann, bleibt im Zielordner im Ordner „Empfangene Dateien“.
 - ⌘Z nimmt nur zurück, was finderchen selbst getan hat, und nur, solange es sich nicht verändert hat. Ist etwas inzwischen verändert worden oder der Platz belegt, bricht finderchen ab und sagt warum, statt zu überschreiben. Der Verlauf gilt bis zum Beenden. Wiederholen gibt es nicht. ⌘Z in einem Textfeld bearbeitet nur den Text.
 - Ändern ist ausgeschaltet, solange ein Ordner noch öffnet, damit nichts im falschen Ordner landet. Ausgenommen ist ⌘Z.
