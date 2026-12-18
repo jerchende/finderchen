@@ -34,8 +34,12 @@ final class OwnStepRetryTests: XCTestCase {
         return f
     }
 
+    /// A right taken is given back in tear-down too, so that a test that fails before its own callback gives it back
+    /// leaves no folder behind that cannot be written.
     private func setWritable(_ f: TransferFixture, _ relative: String, _ writable: Bool) {
-        XCTAssertEqual(chmod(f.url(relative).path, writable ? 0o755 : 0o555), 0)
+        let path = f.url(relative).path
+        XCTAssertEqual(chmod(path, writable ? 0o755 : 0o555), 0)
+        if !writable { addTeardownBlock { chmod(path, 0o755) } }
     }
 
     private func assertNamesTheUsersItem(_ failure: FileFailure?, _ name: String, file: StaticString = #filePath, line: UInt = #line) {
