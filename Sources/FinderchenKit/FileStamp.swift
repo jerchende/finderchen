@@ -19,9 +19,11 @@ public struct FileStamp: Equatable, Sendable {
         Date(timeIntervalSince1970: TimeInterval(modifiedSeconds) + TimeInterval(modifiedNanoseconds) / 1_000_000_000)
     }
 
+    /// Not logged when it fails: every caller can do without a stamp (it then records no undo step, or counts the
+    /// item as changed), so the failure is none to the user.
     public static func read(_ url: URL) throws -> FileStamp {
         var info = stat()
-        guard lstat(url.path, &info) == 0 else { throw FileFailure(url: url, errno: errno) }
+        guard lstat(url.path, &info) == 0 else { throw FileFailure(url: url, reason: .init(errno: errno)) }
         return FileStamp(info)
     }
 
@@ -67,9 +69,10 @@ public struct TreeStamp: Equatable, Sendable {
     public var rootInode: UInt64
     public var digest: Data
 
+    /// Not logged when it fails, as `FileStamp.read`.
     public static func read(_ url: URL) throws -> TreeStamp {
         var info = stat()
-        guard lstat(url.path, &info) == 0 else { throw FileFailure(url: url, errno: errno) }
+        guard lstat(url.path, &info) == 0 else { throw FileFailure(url: url, reason: .init(errno: errno)) }
         var entries: [Entry] = []
         if info.st_mode & S_IFMT == S_IFDIR {
             try collect(url, relativeTo: "", into: &entries)
@@ -112,7 +115,7 @@ public struct TreeStamp: Equatable, Sendable {
     }
 
     private static func collect(_ folder: URL, relativeTo prefix: String, into entries: inout [Entry]) throws {
-        guard let directory = opendir(folder.path) else { throw FileFailure(url: folder, errno: errno) }
+        guard let directory = opendir(folder.path) else { throw FileFailure(url: folder, reason: .init(errno: errno)) }
         var closed = false
         defer { if !closed { closedir(directory) } }
         var subfolders: [(URL, String)] = []
@@ -128,7 +131,7 @@ public struct TreeStamp: Equatable, Sendable {
         let readError = errno
         closedir(directory)  // before walking down, so open descriptors do not grow with depth
         closed = true
-        if readError != 0 { throw FileFailure(url: folder, errno: readError) }
+        if readError != 0 { throw FileFailure(url: folder, reason: .init(errno: readError)) }
         // ExFAT, FAT and SMB keep tags and other attributes in "._name" beside the file: tagging or opening a
         // file rewrites only that companion. Only a real one counts as such.
         let present = Set(names)
@@ -138,7 +141,7 @@ public struct TreeStamp: Equatable, Sendable {
         {
             let url = folder.appendingPathComponent(name)
             var info = stat()
-            guard lstat(url.path, &info) == 0 else { throw FileFailure(url: url, errno: errno) }
+            guard lstat(url.path, &info) == 0 else { throw FileFailure(url: url, reason: .init(errno: errno)) }
             let relative = prefix.isEmpty ? name : prefix + "/" + name
             let isFolder = info.st_mode & S_IFMT == S_IFDIR
             entries.append(

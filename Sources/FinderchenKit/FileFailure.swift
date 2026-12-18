@@ -37,17 +37,23 @@ public struct FileFailure: Error, Equatable, Sendable {
     /// code: the call site from the default arguments.
     public init(url: URL, errno code: Int32, file: StaticString = #fileID, line: UInt = #line) {
         FailureLog.failed(file, line, errno: code, path: url.path)
-        self.url = url
+        self.init(url: url, reason: Reason(errno: code))
+    }
+}
+
+extension FileFailure.Reason {
+    /// Maps a POSIX error code without logging it, for reads whose failure is no failure to the user.
+    init(errno code: Int32) {
         switch code {
-        case EEXIST, ENOTEMPTY: reason = .taken
-        case ENOENT: reason = .gone
-        case EACCES, EPERM: reason = .noPermission
-        case EROFS: reason = .readOnlyVolume
-        case ENOSPC, EDQUOT: reason = .volumeFull
-        case EFBIG: reason = .tooLargeForVolume
-        case ENAMETOOLONG: reason = .nameTooLong
-        case EINVAL, EILSEQ: reason = .invalidName
-        default: reason = .other(code)
+        case EEXIST, ENOTEMPTY: self = .taken
+        case ENOENT: self = .gone
+        case EACCES, EPERM: self = .noPermission
+        case EROFS: self = .readOnlyVolume
+        case ENOSPC, EDQUOT: self = .volumeFull
+        case EFBIG: self = .tooLargeForVolume
+        case ENAMETOOLONG: self = .nameTooLong
+        case EINVAL, EILSEQ: self = .invalidName
+        default: self = .other(code)
         }
     }
 }
