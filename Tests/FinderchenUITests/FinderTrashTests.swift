@@ -139,6 +139,18 @@ final class FinderTrashTests: XCTestCase {
             "„a“, „b“, „c“ und 1 weiteres wurden nicht gelöscht: Dir fehlen die Rechte, und auch der Finder konnte sie nicht in den Papierkorb legen.")
         XCTAssertEqual(status(FinderHandOver(reply: nil, stayed: one)), "„Root.app“ wurde nicht gelöscht: Dir fehlen die Rechte dafür.")
         XCTAssertEqual(
+            status(FinderHandOver(reply: .timedOut, stayed: one)),
+            "„Root.app“ wurde bisher nicht gelöscht: Der Finder hat nicht innerhalb von 5 Minuten geantwortet. "
+                + "Vielleicht fragt er noch nach deiner Freigabe.")
+        XCTAssertEqual(
+            status(FinderHandOver(reply: .timedOut, trashed: [four[0]], stayed: [four[1]])),
+            "„a“ in den Papierkorb gelegt. ⌘Z holt es nicht zurück, dafür fehlen dir die Rechte. „b“ wurde bisher nicht gelöscht: "
+                + "Der Finder hat nicht innerhalb von 5 Minuten geantwortet. Vielleicht fragt er noch nach deiner Freigabe.",
+            "what lies where is read from the disk")
+        XCTAssertEqual(
+            status(FinderHandOver(reply: .notRunning, stayed: four)),
+            "„a“, „b“, „c“ und 1 weiteres wurden nicht gelöscht: Dir fehlen die Rechte, und der Finder läuft gerade nicht.")
+        XCTAssertEqual(
             status(FinderHandOver(reply: .done, replaced: one)),
             "„Root.app“ wurde inzwischen verändert: An seiner Stelle liegt jetzt etwas anderes. Ob der Finder es in den Papierkorb gelegt hat, ist nicht sicher.")
         XCTAssertEqual(

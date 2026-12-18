@@ -390,6 +390,19 @@ extension Strings {
         return text + " Der Finder sagt: \u{201E}\(reason)\u{201C}"
     }
 
+    /// No answer within the time limit: its prompt may still be open, so what stays is "not yet".
+    static func finderTimedOut(_ urls: [URL]) -> String {
+        let minutes = Int(SystemFinder.timeLimit / 60)
+        return someNames(urls) + (urls.count == 1 ? " wurde" : " wurden")
+            + " bisher nicht gelöscht: Der Finder hat nicht innerhalb von \(minutes) Minuten geantwortet. "
+            + "Vielleicht fragt er noch nach deiner Freigabe."
+    }
+
+    /// The Finder does not run, so it never looked at the items.
+    static func finderNotRunning(_ urls: [URL]) -> String {
+        "\(notDeleted(urls)): Dir fehlen die Rechte, und der Finder läuft gerade nicht."
+    }
+
     /// Refused for missing rights, and the Finder was not asked: the job was cancelled or the app quits.
     static func notHandedToFinder(_ urls: [URL]) -> String {
         "\(notDeleted(urls)): Dir fehlen die Rechte dafür."

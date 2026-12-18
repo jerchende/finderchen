@@ -9,8 +9,11 @@ public enum FinderReply: Equatable, Sendable {
     case cancelled
     /// finderchen may not control the Finder (-1743), or the consent could not be asked for (-1744).
     case notAllowed
-    /// Anything else (protected by the system, time limit, Finder not running): the code, and the Finder's own text
-    /// when it gave one.
+    /// No answer within the time limit (-1712): the Finder's prompt may still be open.
+    case timedOut
+    /// The Finder does not run (-600): it never looked at the items.
+    case notRunning
+    /// Anything else (protected by the system, for example): the code, and the Finder's own text when it gave one.
     case failed(code: Int, text: String?)
 }
 
@@ -30,7 +33,7 @@ public struct SystemFinder: FinderTrasher {
     /// The request waits while a person reads the system's prompts and lays a finger on the sensor, perhaps after
     /// fetching the keyboard: five minutes, not the two of AppleScript's default. Longer would hold the Trash of the
     /// volume for nothing when the prompt was overlooked; the items are looked at afterwards in any case.
-    static let timeLimit: TimeInterval = 300
+    public static let timeLimit: TimeInterval = 300
 
     static let isUnderTests = NSClassFromString("XCTestCase") != nil
     private static let reached = ReachCounter()
@@ -100,6 +103,8 @@ public struct SystemFinder: FinderTrasher {
         switch code {
         case userCanceledErr: return .cancelled
         case Int(errAEEventNotPermitted), Int(errAEEventWouldRequireUserConsent): return .notAllowed
+        case Int(errAETimeout): return .timedOut
+        case Int(procNotFound): return .notRunning
         default:
             let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines)
             return .failed(code: code, text: trimmed?.isEmpty == false ? trimmed : nil)

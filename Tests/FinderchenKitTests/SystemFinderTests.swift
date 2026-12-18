@@ -77,8 +77,9 @@ final class SystemFinderTests: XCTestCase {
         XCTAssertEqual(thrown(-128), .cancelled)
         XCTAssertEqual(thrown(-1743), .notAllowed)
         XCTAssertEqual(thrown(-1744), .notAllowed)
-        XCTAssertEqual(thrown(-1712), .failed(code: -1712, text: nil))
-        XCTAssertEqual(thrown(-600), .failed(code: -600, text: nil))
+        XCTAssertEqual(thrown(-1712), .timedOut)
+        XCTAssertEqual(thrown(-600), .notRunning)
+        XCTAssertEqual(thrown(-10000), .failed(code: -10000, text: nil))
     }
 
     func testAReplyWithAnErrorSaysItAndKeepsTheFindersText() {
@@ -100,7 +101,7 @@ final class SystemFinderTests: XCTestCase {
 
     /// The person at the system's prompt gets minutes, not the two of the default.
     func testTheTimeLimitIsLongEnoughForAPersonAtThePrompt() {
-        XCTAssertGreaterThanOrEqual(SystemFinder.timeLimit, 180)
+        XCTAssertEqual(SystemFinder.timeLimit, 300, "five minutes, as the message says")
     }
 
     func testUnderTestsTheRealFinderIsNeverAskedAndTheGuardSeesIt() {

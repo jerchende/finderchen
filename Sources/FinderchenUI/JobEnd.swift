@@ -69,6 +69,8 @@ struct JobEnd {
             case nil: parts.append(Strings.notHandedToFinder(handOver.stayed))
             case .cancelled: parts.append(Strings.releaseCancelled(handOver.stayed))
             case .notAllowed: parts.append(Strings.finderNotAllowed(handOver.stayed))
+            case .timedOut: parts.append(Strings.finderTimedOut(handOver.stayed))
+            case .notRunning: parts.append(Strings.finderNotRunning(handOver.stayed))
             case .done: parts.append(Strings.finderFailed(handOver.stayed, reason: nil))
             case let .failed(_, text): parts.append(Strings.finderFailed(handOver.stayed, reason: text))
             }
