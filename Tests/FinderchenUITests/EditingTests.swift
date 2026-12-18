@@ -430,12 +430,12 @@ final class EditingTests: XCTestCase {
         XCTAssertFalse(s.window.model.selection.contains("a.txt"), "other windows only reload")
         XCTAssertEqual(other.list.statusBar.messageText, "2 Objekte aus dem Papierkorb zurückgeholt.")
         XCTAssertTrue(s.dialogs.shown.isEmpty)
-        // Nothing left: beeps.
-        other.undoOperation(nil)
+        // Nothing left: beeps, each time.
         let beeps = Beeps()
         other.beep = { beeps.count += 1 }
         other.undoOperation(nil)
-        XCTAssertEqual(beeps.count, 1)
+        other.undoOperation(nil)
+        XCTAssertEqual(beeps.count, 2)
     }
 
     func testTheUndoMessageCountsWhatTheEntryHolds() throws {

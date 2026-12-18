@@ -73,7 +73,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     var bringToFront: (() -> Void)?
     let preview = PreviewController()
     /// A command that cannot act here; tests count it.
-    var beep: () -> Void = { NSSound.beep() }
+    var beep: () -> Void = { Sound.beep() }
     /// The dialogs of the job started last here, for tests.
     weak var lastDialogs: OperationDialogs?
     /// A new folder whose field opens as soon as the list shows its row.
@@ -215,6 +215,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     required init?(coder: NSCoder) { fatalError() }
 
     // MARK: - Window
+
+    /// The end of the window's responder chain: a key that nothing took beeps through the app's one place.
+    override func noResponder(for eventSelector: Selector) {
+        if eventSelector == #selector(NSResponder.keyDown(with:)) { Sound.beep() } else { super.noResponder(for: eventSelector) }
+    }
 
     func windowWillClose(_ notification: Notification) {
         isClosed = true

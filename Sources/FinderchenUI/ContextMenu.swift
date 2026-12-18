@@ -102,7 +102,7 @@ enum OpenConfirmation {
     }
 
     /// Without a window nothing opens, but the user hears that it did not.
-    @MainActor static var beep: () -> Void = { NSSound.beep() }
+    @MainActor static var beep: () -> Void = { Sound.beep() }
 
     @MainActor
     static func ask(count: Int, on window: NSWindow?, proceed: @escaping () -> Void) {

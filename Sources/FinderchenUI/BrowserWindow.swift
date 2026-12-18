@@ -34,6 +34,11 @@ final class BrowserWindow: NSWindow {
         onSwipe?(event.deltaX)
     }
 
+    /// A key that nothing in the window took: AppKit's beep, through the app's one place for sounds.
+    override func noResponder(for eventSelector: Selector) {
+        if eventSelector == #selector(NSResponder.keyDown(with:)) { Sound.beep() } else { super.noResponder(for: eventSelector) }
+    }
+
     /// Shortcuts reach the key window here, not through `sendEvent`.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if isKeyWindow { onUserAction?() }

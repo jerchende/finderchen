@@ -95,8 +95,10 @@ final class QuitTests: XCTestCase {
         XCTAssertEqual(question.content.cancelButton?.title, "Weiter kopieren", "Esc keeps going too")
         XCTAssertEqual(question.content.buttons.map(\.title), ["Abbrechen und beenden", "Weiter kopieren"])
         XCTAssertEqual(s.replies.answers, [])
-        // No new job while the question is open.
+        // No new job while the question is open: refused with the beep.
+        let beeps = ExpectedBeeps(self)
         XCTAssertFalse(s.window.transfer([s.url("quelle/z.txt")], kind: .copy, into: s.url("ziel")))
+        XCTAssertEqual(beeps.count, 1)
         question.press(.keepGoing)
         XCTAssertEqual(s.replies.answers, [false])
         XCTAssertTrue(question.isClosed)

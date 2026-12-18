@@ -33,8 +33,9 @@ final class StayingMessageTests: XCTestCase {
         return Setup(scratch: scratch, services: services, manager: manager, window: window)
     }
 
-    /// A key press in the window, as AppKit hands it over.
+    /// A key press in the window, as AppKit hands it over. Nothing takes "q", so the window beeps: counted, not heard.
     private func press(in window: BrowserWindowController) {
+        _ = ExpectedBeeps(self)
         let event = NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.window!.windowNumber,
             context: nil, characters: "q", charactersIgnoringModifiers: "q", isARepeat: false, keyCode: 12)!

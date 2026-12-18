@@ -9,6 +9,8 @@ final class TestFolders: NSObject, XCTestObservation, @unchecked Sendable {
     private static let shared: TestFolders = {
         let folders = TestFolders()
         XCTestObservationCenter.shared.addTestObserver(folders)
+        // The check that no test makes a sound starts with the first throwaway folder of the bundle.
+        SoundGuard.install()
         return folders
     }()
 

@@ -228,6 +228,11 @@ final class DialogPanel: NSPanel {
         finish(DialogAnswer(choice: choice, forAll: forAll))
     }
 
+    /// A key that nothing in the panel took beeps through the app's one place for sounds.
+    override func noResponder(for eventSelector: Selector) {
+        if eventSelector == #selector(NSResponder.keyDown(with:)) { Sound.beep() } else { super.noResponder(for: eventSelector) }
+    }
+
     override func cancelOperation(_ sender: Any?) {
         guard let cancel = content.cancelButton else { return }
         finish(DialogAnswer(choice: cancel.choice, forAll: false))
