@@ -35,20 +35,30 @@ final class OperationCenterQuitTests: XCTestCase {
         try f.files.write("s", "slow.txt")
         try f.files.temp.folder("to")
         try f.files.temp.folder("too")
+        // Both jobs wait at the hook, so the other one is certainly still there when `cancelAll` looks at it.
+        // The kept job is the first to get there; the other one starts only after that.
         let hold = Hold(expectation(description: "the kept copy runs"))
-        f.center.hooks.beforeRun = { _ in hold.wait() }
+        let otherHold = Hold(expectation(description: "the other copy runs"))
+        let seen = Log<Int>()
+        f.center.hooks.beforeRun = { id in
+            seen.append(id)
+            if seen.items.first == id { hold.wait() } else { otherHold.wait() }
+        }
         let kept = f.copy(["a.txt"], to: "to")
         await fulfillment(of: [hold.reached], timeout: 30)
-        f.center.hooks.beforeRun = nil
-        let keptID = try XCTUnwrap(f.center.jobs.first?.id)
+        let keptID = try XCTUnwrap(seen.items.first)
         let other = f.copy(["slow.txt"], to: "too")
-        await reach(f, "both jobs") { f.center.jobs.count == 2 }
+        await fulfillment(of: [otherHold.reached], timeout: 30)
+        f.center.hooks.beforeRun = nil
         var returned = false
         let all = Task { @MainActor in
             await f.center.cancelAll(keeping: { $0.id == keptID })
             returned = true
         }
-        await reach(f, "the other is cancelled") { f.center.jobs.count == 1 }
+        await reach(f, "the other is cancelled") { f.center.jobs.first { $0.id != keptID }?.isCancelled == true }
+        XCTAssertFalse(f.center.jobs.first { $0.id == keptID }?.isCancelled ?? true)
+        otherHold.release()
+        await reach(f, "the other has ended") { f.center.jobs.count == 1 }
         XCTAssertEqual(f.center.jobs.first?.id, keptID)
         XCTAssertFalse(f.center.jobs.first?.isCancelled ?? true)
         XCTAssertFalse(returned, "it waits for the kept job")
@@ -58,7 +68,7 @@ final class OperationCenterQuitTests: XCTestCase {
         let keptOutcome = await kept.value
         XCTAssertNil(keptOutcome.failure)
         XCTAssertEqual(f.files.storedNames("to"), ["a.txt"])
-        XCTAssertEqual(f.files.storedNames("too"), [])
+        XCTAssertEqual(f.files.storedNames("too"), [], "the cancelled job places nothing")
         _ = await other.value
     }
 
