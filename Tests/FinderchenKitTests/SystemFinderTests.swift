@@ -1,0 +1,86 @@
+import CoreServices
+import XCTest
+
+@testable import FinderchenKit
+
+/// The request to the Finder is only built and read here; nothing is sent. `FinderGuard` fails any test that reaches
+/// the real send.
+final class SystemFinderTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        FinderGuard.install()
+    }
+
+    private func code(_ text: String) -> UInt32 {
+        text.utf8.reduce(0) { $0 << 8 | UInt32($1) }
+    }
+
+    /// A name with a quote or a line break must not be able to change the request: the event carries file URLs,
+    /// never script source with names put into a string.
+    func testTheRequestHoldsExactlyTheGivenFileURLs() throws {
+        let names = [
+            "Quote\" & delete every file.app", "line\nbreak", "Ärger über Öl.app", "e\u{301}cole", "'; do shell script \"x\" --",
+            "back\\slash",
+        ]
+        let urls = names.map { URL(fileURLWithPath: "/nowhere/Programme").appendingPathComponent($0, isDirectory: true) }
+        let event = SystemFinder.event(for: urls)
+
+        XCTAssertEqual(event.descriptorType, code("aevt"))
+        XCTAssertEqual(event.eventClass, code("core"))
+        XCTAssertEqual(event.eventID, code("delo"))
+        let target = try XCTUnwrap(event.attributeDescriptor(forKeyword: AEKeyword(keyAddressAttr)))
+        XCTAssertEqual(target.descriptorType, code("bund"))
+        XCTAssertEqual(String(data: target.data, encoding: .utf8), "com.apple.finder")
+
+        let list = try XCTUnwrap(event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject)))
+        XCTAssertEqual(list.descriptorType, code("list"))
+        XCTAssertEqual(list.numberOfItems, urls.count)
+        for (index, url) in urls.enumerated() {
+            let item = try XCTUnwrap(list.atIndex(index + 1))
+            XCTAssertEqual(item.descriptorType, code("furl"), "a file URL, not text")
+            XCTAssertEqual(item.fileURLValue?.path, url.path)
+            XCTAssertEqual(item.fileURLValue.map { Array($0.path.utf8) }, Array(url.path.utf8), "the bytes of the name as given")
+        }
+    }
+
+    func testRepliesAreToldApartByTheirCode() {
+        func thrown(_ code: Int) -> FinderReply { SystemFinder.reply(from: NSError(domain: NSOSStatusErrorDomain, code: code)) }
+        XCTAssertEqual(thrown(-128), .cancelled)
+        XCTAssertEqual(thrown(-1743), .notAllowed)
+        XCTAssertEqual(thrown(-1744), .notAllowed)
+        XCTAssertEqual(thrown(-1712), .failed(code: -1712, text: nil))
+        XCTAssertEqual(thrown(-600), .failed(code: -600, text: nil))
+    }
+
+    func testAReplyWithAnErrorSaysItAndKeepsTheFindersText() {
+        func answer(_ number: Int32?, _ text: String?) -> NSAppleEventDescriptor {
+            let reply = NSAppleEventDescriptor.appleEvent(
+                withEventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEAnswer), targetDescriptor: nil,
+                returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+            if let number { reply.setParam(NSAppleEventDescriptor(int32: number), forKeyword: AEKeyword(keyErrorNumber)) }
+            if let text { reply.setParam(NSAppleEventDescriptor(string: text), forKeyword: AEKeyword(keyErrorString)) }
+            return reply
+        }
+        XCTAssertEqual(SystemFinder.reply(from: answer(nil, nil)), .done)
+        XCTAssertEqual(SystemFinder.reply(from: answer(0, nil)), .done)
+        XCTAssertEqual(SystemFinder.reply(from: answer(-128, nil)), .cancelled)
+        XCTAssertEqual(SystemFinder.reply(from: answer(-1743, nil)), .notAllowed)
+        XCTAssertEqual(SystemFinder.reply(from: answer(-10000, "Das Objekt ist geschützt.")), .failed(code: -10000, text: "Das Objekt ist geschützt."))
+        XCTAssertEqual(SystemFinder.reply(from: answer(-10000, "  ")), .failed(code: -10000, text: nil))
+    }
+
+    /// The person at the system's prompt gets minutes, not the two of the default.
+    func testTheTimeLimitIsLongEnoughForAPersonAtThePrompt() {
+        XCTAssertGreaterThanOrEqual(SystemFinder.timeLimit, 180)
+    }
+
+    func testUnderTestsTheRealFinderIsNeverAskedAndTheGuardSeesIt() {
+        XCTAssertTrue(SystemFinder.isUnderTests)
+        let before = SystemFinder.reachedUnderTests
+        let reply = SystemFinder().trash([URL(fileURLWithPath: "/nowhere/x")])
+        XCTAssertEqual(reply, .failed(code: 0, text: nil))
+        XCTAssertEqual(SystemFinder.reachedUnderTests, before + 1)
+        // The guard reports this test after its end: that report is the point of this test.
+        XCTExpectFailure("the guard reports the reach of the real Finder")
+    }
+}

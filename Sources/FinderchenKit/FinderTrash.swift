@@ -1,0 +1,107 @@
+import CoreServices
+import Foundation
+
+/// What the Finder answered to a request to move items into the Trash. Only a hint: what really happened is read
+/// from the items afterwards.
+public enum FinderReply: Equatable, Sendable {
+    case done
+    /// The user cancelled the system's prompt (-128).
+    case cancelled
+    /// finderchen may not control the Finder (-1743), or the consent could not be asked for (-1744).
+    case notAllowed
+    /// Anything else (protected by the system, time limit, Finder not running): the code, and the Finder's own text
+    /// when it gave one.
+    case failed(code: Int, text: String?)
+}
+
+/// Asks the Finder to move items into the Trash. The Finder asks the system for the release (fingerprint or
+/// password) for items the user has no rights for; finderchen cannot do that itself without Apple's Privileged File
+/// Operation entitlement. A protocol so that no test reaches the real Finder.
+public protocol FinderTrasher: Sendable {
+    /// One request for all items, so the user releases them once. Blocks until the Finder answers or the time limit
+    /// is over: only called off the main thread.
+    func trash(_ urls: [URL]) -> FinderReply
+}
+
+/// The real Finder, by Apple Event. Under XCTest nothing is sent: reaching it counts in `reachedUnderTests`, which
+/// the test bundles check after every test.
+public struct SystemFinder: FinderTrasher {
+    static let bundleIdentifier = "com.apple.finder"
+    /// The request waits while a person reads the system's prompts and lays a finger on the sensor, perhaps after
+    /// fetching the keyboard: five minutes, not the two of AppleScript's default. Longer would hold the Trash of the
+    /// volume for nothing when the prompt was overlooked; the items are looked at afterwards in any case.
+    static let timeLimit: TimeInterval = 300
+
+    static let isUnderTests = NSClassFromString("XCTestCase") != nil
+    private static let reached = Counter()
+    /// How often the real Finder was asked for under XCTest, where nothing is sent.
+    static var reachedUnderTests: Int { reached.value }
+
+    public init() {}
+
+    public func trash(_ urls: [URL]) -> FinderReply {
+        guard !Self.isUnderTests else {
+            Self.reached.increment()
+            return .failed(code: 0, text: nil)
+        }
+        do {
+            let reply = try Self.event(for: urls).sendEvent(options: [.waitForReply, .canInteract], timeout: Self.timeLimit)
+            return Self.reply(from: reply)
+        } catch {
+            return Self.reply(from: error as NSError)
+        }
+    }
+
+    /// "delete" of the Finder's core suite, the direct object a list of file URL descriptors. Never AppleScript
+    /// source: a name with a quote or a line break must not be able to change the request.
+    static func event(for urls: [URL]) -> NSAppleEventDescriptor {
+        let event = NSAppleEventDescriptor.appleEvent(
+            withEventClass: AEEventClass(kAECoreSuite), eventID: AEEventID(kAEDelete),
+            targetDescriptor: NSAppleEventDescriptor(bundleIdentifier: bundleIdentifier),
+            returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+        let list = NSAppleEventDescriptor.list()
+        // Index 0 appends.
+        for url in urls { list.insert(NSAppleEventDescriptor(fileURL: url), at: 0) }
+        event.setParam(list, forKeyword: AEKeyword(keyDirectObject))
+        return event
+    }
+
+    static func reply(from error: NSError) -> FinderReply {
+        reply(code: error.code, text: nil)
+    }
+
+    /// A reply can carry the Finder's error as parameters instead of a thrown error.
+    static func reply(from answer: NSAppleEventDescriptor) -> FinderReply {
+        let code = answer.paramDescriptor(forKeyword: AEKeyword(keyErrorNumber)).map { Int($0.int32Value) } ?? 0
+        guard code != 0 else { return .done }
+        return reply(code: code, text: answer.paramDescriptor(forKeyword: AEKeyword(keyErrorString))?.stringValue)
+    }
+
+    private static func reply(code: Int, text: String?) -> FinderReply {
+        switch code {
+        case userCanceledErr: return .cancelled
+        case Int(errAEEventNotPermitted), Int(errAEEventWouldRequireUserConsent): return .notAllowed
+        default:
+            let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .failed(code: code, text: trimmed?.isEmpty == false ? trimmed : nil)
+        }
+    }
+}
+
+/// A count any thread may raise.
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func increment() {
+        lock.lock()
+        count += 1
+        lock.unlock()
+    }
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+}
