@@ -178,8 +178,10 @@ enum FileChecks {
     }
 
     /// Deletes for good what the user agreed to lose, after `firstLocked` found nothing locked in it. Unlike our own
-    /// trees it never takes a flag or the access list of a file away: both belong to the file, and a hard link
-    /// outside would lose them too. True when it is gone.
+    /// trees it never takes a flag away. Access lists: a file whose unlink is refused loses its access list (and is
+    /// unlinked again) only when it has no other hard link, since a link elsewhere shares that list; a file with
+    /// more links stays. Every folder in it is set to mode 0700 and its access list cleared before its contents go,
+    /// so that a "deny delete" entry cannot keep them. True when it is gone.
     static func removeAgreed(_ path: String, identity: Identity) -> Bool {
         OwnTree.remove(path, created: identity, isOwn: false)
         return info(path) == nil
