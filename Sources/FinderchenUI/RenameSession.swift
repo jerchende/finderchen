@@ -62,8 +62,12 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
     private var answerBlocks: [(String?) -> Void] = []
     private var knownNames: Set<String> = []
     private var verifying = false
-    /// A text for the status bar: a failure, or a name problem.
+    /// A text for the status bar: a failure, or a name problem, when the field is not open any more to say it.
     var report: (String) -> Void = { _ in }
+    /// Says a refusal at the field while it stays open; gone when the user types on, the field ends, its row
+    /// scrolls out of sight or the window closes.
+    var bubble: RenameBubble = PopoverBubble()
+    private var scrollObserver: NSObjectProtocol?
     /// After a rename that happened, with the new name.
     var renamed: ((String) -> Void)?
     /// The item Tab or ⇧Tab goes to from `item`, if there is one.
@@ -110,6 +114,14 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.place() }
         }
+        if let clip = list.table.enclosingScrollView?.contentView {
+            clip.postsBoundsChangedNotifications = true
+            scrollObserver = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification, object: clip, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.closeBubbleIfOutOfSight() }
+            }
+        }
         guard let window = list.view.window else { return }
         window.makeFirstResponder(field)
         // The name without its extension; a folder, and a name that has no extension, whole.
@@ -119,6 +131,7 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
 
     deinit {
         if let columnObserver { NotificationCenter.default.removeObserver(columnObserver) }
+        if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
     }
 
     // MARK: - Commands
@@ -236,8 +249,13 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
             name = try FileNames.typed(text)
         } catch {
             answerBlocks.removeAll()
-            report(Strings.message(for: (error as? NameProblem) ?? .empty, typed: text))
-            if detaching { finish(.cancelled, restoringFocus: restoringFocus) }
+            let message = Strings.message(for: (error as? NameProblem) ?? .empty, typed: text)
+            if detaching {
+                report(message)
+                finish(.cancelled, restoringFocus: restoringFocus)
+            } else {
+                bubble.show(message, at: field)
+            }
             return false
         }
         guard let found = locate() else {
@@ -294,6 +312,8 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
             setEditable(false)
         }
         if detaching { detach(restoringFocus: restoringFocus) }
+        // An earlier reason does not hold for the new try.
+        bubble.close()
         send(item, to: name, from: folder, following: following)
         return true
     }
@@ -340,13 +360,15 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
             }
         case let .failure(failure):
             answerBlocks.removeAll()
-            report(Strings.message(for: failure))
+            let message = Strings.message(for: failure)
             guard attached else {
+                report(message)
                 ended()
                 return
             }
             list?.model.select(whenShown: [])
             if failure.reason == .gone {
+                report(message)
                 finish(.gone)
                 return
             }
@@ -356,6 +378,8 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
                 editor.selectedRange = selectionBeforeWait
                 if list?.view.window?.firstResponder !== editor { list?.view.window?.makeFirstResponder(field) }
             }
+            // The field stays open for another name: the reason is said there, not in the status bar.
+            bubble.show(message, at: field)
         }
     }
 
@@ -423,9 +447,14 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
     }
 
     private func removeField(restoringFocus: Bool) {
+        bubble.close()
         if let columnObserver {
             NotificationCenter.default.removeObserver(columnObserver)
             self.columnObserver = nil
+        }
+        if let scrollObserver {
+            NotificationCenter.default.removeObserver(scrollObserver)
+            self.scrollObserver = nil
         }
         setEditable(true)
         if restoringFocus, let window = field.window, let editor = field.currentEditor(), window.firstResponder === editor,
@@ -447,7 +476,18 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
         ended()
     }
 
+    /// The row of the field scrolled out of the visible part of the list.
+    private func closeBubbleIfOutOfSight() {
+        guard bubble.isShown, let table = list?.table else { return }
+        if !table.visibleRect.intersects(field.frame) { bubble.close() }
+    }
+
     // MARK: - NSTextFieldDelegate
+
+    /// Typing on answers the bubble.
+    func controlTextDidChange(_ notification: Notification) {
+        bubble.close()
+    }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         // Waiting for the answer takes no command either.

@@ -297,8 +297,9 @@ final class RenameTests: XCTestCase {
         type("b.txt", in: session)
         editor(session).setSelectedRange(NSRange(location: 1, length: 2))
         enter(session)
-        waitUntil { session.phase == .editing && s.window.list.statusBar.messageText != nil }
-        XCTAssertEqual(s.window.list.statusBar.messageText, "„b.txt“ gibt es hier schon.")
+        waitUntil { session.phase == .editing && session.bubbleText != nil }
+        XCTAssertEqual(session.bubbleText, "„b.txt“ gibt es hier schon.", "said at the field")
+        XCTAssertNil(s.window.list.statusBar.messageText, "and not in the status bar")
         XCTAssertTrue(s.window.renameSession === session)
         XCTAssertEqual(session.field.stringValue, "b.txt")
         XCTAssertEqual(editor(session).selectedRange, NSRange(location: 1, length: 2))
@@ -316,11 +317,13 @@ final class RenameTests: XCTestCase {
         type("a:b", in: session)
         enter(session)
         XCTAssertEqual(session.phase, .editing)
-        XCTAssertEqual(s.window.list.statusBar.messageText, Strings.message(for: .colon, typed: "a:b"))
+        XCTAssertEqual(session.bubbleText, Strings.message(for: .colon, typed: "a:b"))
         type("   ", in: session)
+        XCTAssertNil(session.bubbleText, "typing on answers the bubble")
         enter(session)
         XCTAssertEqual(session.phase, .editing)
-        XCTAssertEqual(s.window.list.statusBar.messageText, Strings.message(for: .empty, typed: "   "))
+        XCTAssertEqual(session.bubbleText, Strings.message(for: .empty, typed: "   "))
+        XCTAssertNil(s.window.list.statusBar.messageText)
         XCTAssertTrue(s.services.operations.jobs.isEmpty)
         escape(session)
     }
@@ -659,9 +662,11 @@ extension RenameTests {
         let session = try startRename("f.txt", in: inside)
         type("g.txt", in: session)
         enter(session)
-        waitUntil { session.phase == .editing && inside.list.statusBar.messageText != nil }
-        XCTAssertEqual(inside.list.statusBar.messageText, "Dir fehlen die Rechte, um „f.txt“ zu ändern.")
+        waitUntil { session.phase == .editing && session.bubbleText != nil }
+        XCTAssertEqual(session.bubbleText, "Dir fehlen die Rechte, um „f.txt“ zu ändern.")
+        XCTAssertNil(inside.list.statusBar.messageText)
         escape(session)
+        XCTAssertNil(session.bubbleText, "the field ended")
     }
 }
 
@@ -1054,17 +1059,61 @@ extension RenameTests {
         XCTAssertNil(s.window.list.statusBar.messageText)
     }
 
-    func testAMessageOfAFieldThatIsStillOpenIsGoneAfterTheNextFolder() throws {
+    func testTheBubbleOfAFieldThatIsStillOpenGoesWithTheField() throws {
         let s = try setup(files: ["a.txt", "b.txt"], folders: ["sub"])
         let session = try startRename("a.txt", in: s.window)
         type("b.txt", in: session)
         enter(session)
-        waitUntil { s.window.list.statusBar.messageText == "„b.txt“ gibt es hier schon." }
+        waitUntil { session.bubbleText == "„b.txt“ gibt es hier schon." }
+        XCTAssertTrue((session.bubble as? RecordingBubble)?.anchor === session.field, "it points at the field")
+        XCTAssertTrue(s.window.window?.firstResponder === session.field.currentEditor(), "the field keeps the focus")
         escape(session)
-        XCTAssertNotNil(s.window.list.statusBar.messageText)
+        XCTAssertNil(session.bubbleText)
+        XCTAssertNil(s.window.list.statusBar.messageText)
         s.window.go(to: s.url("sub"))
         waitUntil { s.window.model.folder.lastPathComponent == "sub" }
         XCTAssertNil(s.window.list.statusBar.messageText)
+    }
+
+    func testTheBubbleGoesWhenTheFolderChangesOrTheWindowCloses() throws {
+        let s = try setup(files: ["a.txt", "b.txt"], folders: ["sub"])
+        var session = try startRename("a.txt", in: s.window)
+        type("b.txt", in: session)
+        enter(session)
+        waitUntil { session.bubbleText != nil }
+        s.window.go(to: s.url("sub"))
+        XCTAssertNil(session.bubbleText, "a change of folder ends the field")
+        s.window.waitForRows(of: s.url("sub"))
+        // The commit of leaving fails again: no field is open now, so that goes to the status bar.
+        waitUntil { s.window.list.statusBar.messageText == "„b.txt“ gibt es hier schon." }
+
+        s.window.goBack(nil)
+        s.window.waitForRows(of: s.folder)
+        session = try startRename("a.txt", in: s.window)
+        type("b.txt", in: session)
+        enter(session)
+        waitUntil { session.bubbleText != nil }
+        s.window.window?.close()
+        XCTAssertNil(session.bubbleText, "closing the window")
+    }
+
+    func testTheBubbleGoesWhenTheRowScrollsOutOfSight() throws {
+        let names = (0..<200).map { String(format: "file %03d.txt", $0) }
+        let s = try setup(files: names)
+        s.window.window?.setContentSize(NSSize(width: 800, height: 400))
+        s.window.window?.contentView?.layoutSubtreeIfNeeded()
+        let session = try startRename("file 000.txt", in: s.window)
+        type("file 001.txt", in: session)
+        enter(session)
+        waitUntil { session.bubbleText != nil }
+        let table = s.window.list.table
+        // A little: the row is still in sight.
+        table.scroll(NSPoint(x: 0, y: 4))
+        XCTAssertNotNil(session.bubbleText)
+        table.scrollRowToVisible(190)
+        XCTAssertNil(session.bubbleText)
+        XCTAssertTrue(s.window.renameSession === session, "the field itself stays")
+        escape(session)
     }
 
     func testAMessageOfACommitSurvivesGoingToAnotherFolder() throws {

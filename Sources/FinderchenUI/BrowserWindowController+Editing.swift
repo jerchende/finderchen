@@ -71,6 +71,7 @@ extension BrowserWindowController {
         list.showSelection([item.name])
         let session = RenameSession(list: list, item: item, operations: services.operations)
         session.report = renameReporter(for: session)
+        session.bubble = services.renameBubble()
         session.renamed = { [weak self, weak session] name in
             guard let self else { return }
             if let session, let old = session.committed {

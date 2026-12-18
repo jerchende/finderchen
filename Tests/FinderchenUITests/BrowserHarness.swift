@@ -103,7 +103,32 @@ func testServices(_ scratch: Scratch, opened: OpenerLog = OpenerLog()) throws ->
     services.folderDevice = { _ in nil }
     // No dialog ever reaches the screen: tests read and answer them here.
     services.dialogs = DialogQueue(presenter: RecordingPresenter())
+    services.renameBubble = { RecordingBubble() }
     return services
+}
+
+/// Stands in for the bubble at a rename field: records what it says, never shows a popover.
+@MainActor
+final class RecordingBubble: RenameBubble {
+    /// The text shown now; nil when closed.
+    private(set) var text: String?
+    private(set) var shown: [String] = []
+    private(set) weak var anchor: NSView?
+
+    var isShown: Bool { text != nil }
+
+    func show(_ text: String, at field: NSView) {
+        self.text = text
+        shown.append(text)
+        anchor = field
+    }
+
+    func close() { text = nil }
+}
+
+extension RenameSession {
+    /// What the bubble of this field says now, in tests.
+    var bubbleText: String? { (bubble as? RecordingBubble)?.text }
 }
 
 /// Stands in for the sheets: records every dialog with the window it was meant for, and answers it on request.

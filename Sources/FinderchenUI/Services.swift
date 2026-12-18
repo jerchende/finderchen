@@ -25,6 +25,8 @@ struct Services {
         view.value.newWindowFolder ?? home.appendingPathComponent("Downloads", isDirectory: true)
     }
     var pasteboard: NSPasteboard { clipboard.pasteboard }
+    /// The bubble at a rename field; tests put a recorder in its place.
+    var renameBubble: () -> RenameBubble = { PopoverBubble() }
     /// Opens a file or package with its application.
     var opener: (URL) -> Void = Opener.open
     /// Whether Full Disk Access is granted: only called off the main thread.
