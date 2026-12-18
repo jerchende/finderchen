@@ -252,6 +252,8 @@ extension Strings {
         case .containsSource: return "\(file) enthält das, was dorthin soll, und lässt sich so nicht ersetzen."
         case .changed: return "\(file) hat sich inzwischen verändert. Es wurde nichts angefasst."
         case .noTrash: return "Auf diesem Laufwerk gibt es keinen Papierkorb für \(file)."
+        case .targetChanged:
+            return "\(file) ist nicht mehr der Ordner, der beim Start das Ziel war. Ab da wurde nichts mehr verändert."
         case .unsupportedKind: return "\(file) ist von einer Art, die finderchen nicht bearbeiten kann."
         case let .ejecting(volume): return "\(quoted(volume)) wird gerade ausgeworfen."
         case let .other(code):

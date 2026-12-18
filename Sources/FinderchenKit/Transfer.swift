@@ -78,8 +78,10 @@ public final class Transfer: @unchecked Sendable {
         remainingTop = plan.items.count
         lastSync = now()
         do {
+            try requireTarget(plan, intoItself: true)
             for item in plan.items {
                 remainingTop -= 1
+                try requireTarget(plan, intoItself: false)
                 try transfer(item, isTop: true)
             }
             try removeOriginals(asking: true)
@@ -99,6 +101,22 @@ public final class Transfer: @unchecked Sendable {
     }
 
     var isMove: Bool { request.kind != .copy }
+
+    /// A job may wait in the queue for minutes: its target must still be the folder `prepare` checked, looked at
+    /// without following a link at its name, or nothing more goes there. At the start, no source folder may
+    /// contain it now.
+    private func requireTarget(_ plan: TransferPlanner.Plan, intoItself: Bool) throws {
+        let folder = ItemPath(request.folder)
+        var info = stat()
+        guard let target = plan.target, Identity(path: folder.path) == target.entry, stat(folder.path, &info) == 0,
+            FileChecks.isFolder(info), Identity(info) == target.folder
+        else { throw FileFailure(url: request.folder, reason: .targetChanged) }
+        guard intoItself else { return }
+        let chain = FileChecks.chain(ofFolder: folder.path)
+        if let inside = plan.items.first(where: { $0.isFolder && chain.contains($0.identity) }) {
+            throw FileFailure(url: inside.source.url, reason: .intoItself)
+        }
+    }
 
     // MARK: - Progress and records
 

@@ -78,6 +78,9 @@ struct TransferPlanner {
         var sourceChains: [[Identity]]
         var totalItems: Int
         var totalBytes: Int64
+        /// The target folder that was checked: what its path names itself, and the folder that is reached
+        /// through it. They differ only when the target is a link to a folder.
+        var target: (entry: Identity, folder: Identity)?
     }
 
     let request: TransferRequest
@@ -109,6 +112,7 @@ struct TransferPlanner {
         }
         let items = try decide(level, into: folder, moreAfter: false, chains: chains, skipped: &skipped)
         var plan = Plan(items: items, skipped: skipped, sourceChains: chains, totalItems: 0, totalBytes: 0)
+        if let entry = Identity(path: folder.path), let reached = folderChain.first { plan.target = (entry, reached) }
         count(items, into: &plan)
         return plan
     }
