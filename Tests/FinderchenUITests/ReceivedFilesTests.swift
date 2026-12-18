@@ -53,7 +53,7 @@ final class ReceivedFilesTests: XCTestCase {
         var services = try testServices(scratch)
         if noTrash {
             services.operations = Services.make(
-                supportDirectory: scratch.url.appendingPathComponent("support"), trasher: NoTrash(),
+                supportDirectory: scratch.url.appendingPathComponent("support"), trasher: NoTrash(), finder: nil,
                 pasteboard: scratch.pasteboard()).operations
         }
         let manager = WindowManager(services: services, showsWindows: false)

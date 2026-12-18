@@ -90,8 +90,8 @@ struct DialogContent: Equatable {
             buttons: buttons, forAllTitle: conflict.hasMore ? Strings.forAll : nil)
     }
 
-    /// The one place that builds the failure dialog of a job, for every kind and reason. A later stage adds a
-    /// button here for the Trash without the rights (`.trash`, `.noPermission`).
+    /// The one place that builds the failure dialog of a job, for every kind and reason. The Trash without the rights
+    /// asks nothing here: what it refused goes to the Finder, whose release by the system is the question.
     static func failure(_ failure: FileFailure, during job: JobKind) -> DialogContent {
         // An old item that changed after the new one took its place stays as it is whatever is tried again.
         let retryHelps = !(failure.reason == .changed && failure.heldAs != nil && failure.newIsPlaced)

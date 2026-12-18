@@ -83,13 +83,51 @@ struct FakeTrasher: Trasher {
     }
 }
 
+/// Stands in for the Finder: records every request and answers with `reply`. With `trash`, it moves the items into
+/// it first, with the rights the user lacks (as the Finder does after the system's release). Never the real Finder.
+final class FakeFinder: FinderTrasher, @unchecked Sendable {
+    private let lock = NSLock()
+    private var made: [[URL]] = []
+    private let reply: FinderReply
+    private let trash: URL?
+
+    init(reply: FinderReply = .failed(code: 0, text: nil), into trash: URL? = nil) {
+        self.reply = reply
+        self.trash = trash
+    }
+
+    var requests: [[URL]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return made
+    }
+
+    func trash(_ urls: [URL]) -> FinderReply {
+        lock.lock()
+        made.append(urls)
+        lock.unlock()
+        guard let trash else { return reply }
+        for url in urls {
+            // A folder the user may not change cannot leave its parent: the Finder gets the rights for the move.
+            var info = stat()
+            guard lstat(url.path, &info) == 0 else { continue }
+            let target = trash.appendingPathComponent(url.lastPathComponent)
+            chmod(url.path, 0o755)
+            rename(url.path, target.path)
+            chmod(FileManager.default.fileExists(atPath: target.path) ? target.path : url.path, info.st_mode & 0o7777)
+        }
+        return reply
+    }
+}
+
 /// Services that touch nothing outside the scratch folder: own settings folder, own pasteboard,
-/// an opener that only records, a Trash of their own.
+/// an opener that only records, a Trash and a Finder of their own.
 @MainActor
-func testServices(_ scratch: Scratch, opened: OpenerLog = OpenerLog()) throws -> Services {
+func testServices(_ scratch: Scratch, opened: OpenerLog = OpenerLog(), finder: FakeFinder = FakeFinder()) throws -> Services {
     let support = try scratch.folder("support")
     var services = Services.make(
-        supportDirectory: support, trasher: FakeTrasher(folder: try scratch.folder("trash")), pasteboard: scratch.pasteboard())
+        supportDirectory: support, trasher: FakeTrasher(folder: try scratch.folder("trash")), finder: finder,
+        pasteboard: scratch.pasteboard())
     services.home = try scratch.folder("home")
     services.opener = { opened.urls.append($0) }
     services.freeSpace = { _ in 4_321_000 }

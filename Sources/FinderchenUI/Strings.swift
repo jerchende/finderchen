@@ -343,6 +343,54 @@ extension Strings {
         return undoable ? done + " ⌘Z holt sie zurück." : done
     }
 
+    // MARK: Trash through the Finder
+
+    /// What the Finder put into the Trash with the user's release. `alone`: nothing else of the job went there.
+    static func trashedByFinder(_ urls: [URL], alone: Bool) -> String {
+        let one = urls.count == 1
+        guard alone else {
+            return one
+                ? "Dazu \(quoted(urls[0].lastPathComponent)) mit deiner Freigabe; das holt ⌘Z nicht zurück."
+                : "Dazu \(objects(urls.count)) mit deiner Freigabe; die holt ⌘Z nicht zurück."
+        }
+        return one
+            ? "\(quoted(urls[0].lastPathComponent)) in den Papierkorb gelegt. ⌘Z holt es nicht zurück, dafür fehlen dir die Rechte."
+            : "\(objects(urls.count)) in den Papierkorb gelegt. ⌘Z holt sie nicht zurück, dafür fehlen dir die Rechte."
+    }
+
+    /// "„a“ wurde", "„a“ und „b“ wurden".
+    private static func notDeleted(_ urls: [URL]) -> String {
+        someNames(urls) + (urls.count == 1 ? " wurde nicht gelöscht" : " wurden nicht gelöscht")
+    }
+
+    /// The user cancelled the system's prompt for the release.
+    static func releaseCancelled(_ urls: [URL]) -> String {
+        "\(notDeleted(urls)), weil die Freigabe abgebrochen wurde."
+    }
+
+    /// finderchen may not control the Finder; the pane names as in the system settings of macOS 26 and 27.
+    static func finderNotAllowed(_ urls: [URL]) -> String {
+        "\(notDeleted(urls)): Dir fehlen die Rechte, und finderchen darf den Finder nicht darum bitten. "
+            + "Erlauben kannst du es in den Systemeinstellungen unter „Datenschutz & Sicherheit“ → „Automation“ → „finderchen“ → „Finder“."
+    }
+
+    /// The Finder could not either; `reason` is the Finder's own text, when it gave one.
+    static func finderFailed(_ urls: [URL], reason: String?) -> String {
+        let text = "\(notDeleted(urls)): Dir fehlen die Rechte, und auch der Finder konnte \(urls.count == 1 ? "es" : "sie") nicht in den Papierkorb legen."
+        guard let reason else { return text }
+        return text + " Der Finder sagt: \u{201E}\(reason)\u{201C}"
+    }
+
+    /// Refused for missing rights, and the Finder was not asked: the job was cancelled or the app quits.
+    static func notHandedToFinder(_ urls: [URL]) -> String {
+        "\(notDeleted(urls)): Dir fehlen die Rechte dafür."
+    }
+
+    /// Refused, and no longer the item the user chose when the Finder was to be asked.
+    static func changedBeforeFinder(_ urls: [URL]) -> String {
+        "\(notDeleted(urls)): \(urls.count == 1 ? "Es hat" : "Sie haben") sich verändert, bevor der Finder gefragt wurde."
+    }
+
     /// Items that were gone already when the Trash came to them.
     static func vanished(_ urls: [URL]) -> String {
         urls.count == 1 ? "\(quoted(urls[0].lastPathComponent)) gibt es nicht mehr." : "\(objects(urls.count)) gibt es nicht mehr."

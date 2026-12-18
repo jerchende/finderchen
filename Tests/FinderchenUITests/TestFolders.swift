@@ -11,6 +11,7 @@ final class TestFolders: NSObject, XCTestObservation, @unchecked Sendable {
         XCTestObservationCenter.shared.addTestObserver(folders)
         // The check that no test makes a sound starts with the first throwaway folder of the bundle.
         SoundGuard.install()
+        FinderGuard.install()
         return folders
     }()
 

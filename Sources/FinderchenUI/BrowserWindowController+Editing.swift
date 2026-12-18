@@ -468,7 +468,7 @@ extension BrowserWindowController {
         }, ended: { [weak self] outcome, _ in
             rows.end()
             guard let self else { return }
-            let gone = Set((outcome.trashed + outcome.deletedForGood + outcome.vanished).map(\.path))
+            let gone = Set((outcome.trashed + outcome.deletedForGood + outcome.vanished + (outcome.finder?.trashed ?? [])).map(\.path))
             let left = urls.filter { !gone.contains($0.path) }
             let unchanged = Set(self.list.selectedItems.map(\.name)) == selected
             guard !left.isEmpty, self.isShowing(folder), unchanged else { return }

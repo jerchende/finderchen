@@ -1,13 +1,26 @@
 import AppKit
 import FinderchenKit
 
-/// Closed from the decision to quit on: no new job, reception or rename field starts. "Weiter kopieren" opens it again.
-@MainActor
-final class QuitGate {
-    private(set) var isClosed = false
+/// Closed from the decision to quit on: no new job, reception or rename field starts, and no trash job hands anything
+/// to the Finder. "Weiter kopieren" opens it again. Read off the main thread too, by the trash jobs.
+final class QuitGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var closed = false
 
-    func close() { isClosed = true }
-    func open() { isClosed = false }
+    var isClosed: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return closed
+    }
+
+    func close() { set(true) }
+    func open() { set(false) }
+
+    private func set(_ value: Bool) {
+        lock.lock()
+        closed = value
+        lock.unlock()
+    }
 }
 
 /// Answers the system's question whether the app may quit. With nothing going on at once. Otherwise an open rename

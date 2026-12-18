@@ -81,16 +81,21 @@ struct Services {
         return home.appendingPathComponent("Library/Application Support/finderchen", isDirectory: true)
     }
 
-    /// The small settings files are read here, once at start. `trasher` is the Trash the operations use and
+    /// The small settings files are read here, once at start. `trasher` is the Trash the operations use, `finder`
+    /// what they ask to trash items the Trash refused for missing rights (`nil`: such a refusal is a question), and
     /// `pasteboard` the one the clipboard works on. No defaults: only the app passes the real ones.
     static func make(
-        supportDirectory: URL = Services.defaultSupportDirectory, trasher: any Trasher, pasteboard: NSPasteboard
+        supportDirectory: URL = Services.defaultSupportDirectory, trasher: any Trasher, finder: (any FinderTrasher)?,
+        pasteboard: NSPasteboard
     ) -> Services {
         func file(_ name: String) -> URL { supportDirectory.appendingPathComponent(name) }
         let partials = PartialNames(installation: PartialNames.installation(in: supportDirectory))
-        let operations = OperationCenter(environment: OperationEnvironment(trasher: trasher, partials: partials))
+        let quitGate = QuitGate()
+        let operations = OperationCenter(
+            environment: OperationEnvironment(
+                trasher: trasher, partials: partials, finder: finder, mayAskFinder: { !quitGate.isClosed }))
         operations.receivedFolderName = Strings.receivedFolder
-        return Services(
+        var services = Services(
             sorts: JSONStore(file: file("sorts.json"), default: FolderSorts()),
             favorites: JSONStore(file: file("favorites.json"), default: .initial),
             windows: JSONStore(file: file("windows.json"), default: []),
@@ -98,6 +103,8 @@ struct Services {
             icons: IconProvider(),
             operations: operations,
             dialogs: DialogQueue.shared, clipboard: FileClipboard(pasteboard: pasteboard))
+        services.quitGate = quitGate
+        return services
     }
 
     /// Waits until every settings file is written.

@@ -16,12 +16,15 @@ struct JobEnd {
             parts.append(outcome.isCancelled ? "\(Strings.cancelledSoFar) \(done)" : done)
         }
         if !outcome.vanished.isEmpty { parts.append(Strings.vanished(outcome.vanished)) }
+        let finderLeft = outcome.finder.map(Self.left) ?? []
+        parts += finderLeft
         // What a reception skipped did not stay where it was: the window says what became of it.
         if !outcome.skipped.isEmpty, kind != .transfer(.receive) { parts.append(Strings.skipped(outcome.skipped)) }
         if !outcome.keptOriginals.isEmpty { parts.append(Strings.keptOriginals(outcome.keptOriginals)) }
         status = parts.isEmpty ? nil : parts.joined(separator: " ")
         stays = status != nil
-            && (outcome.isCancelled || !outcome.vanished.isEmpty || !outcome.skipped.isEmpty || !outcome.keptOriginals.isEmpty)
+            && (outcome.isCancelled || !outcome.vanished.isEmpty || !outcome.skipped.isEmpty || !outcome.keptOriginals.isEmpty
+                || !finderLeft.isEmpty)
         if let failure = outcome.failure, !outcome.isCancelled {
             sheet = Self.sheet(for: failure, kind: kind, outcome: outcome)
         }
@@ -35,6 +38,9 @@ struct JobEnd {
             if !outcome.trashed.isEmpty {
                 // ⌘Z only brings back what has a step for it.
                 parts.append(Strings.trashed(outcome.trashed, undoable: outcome.undo.count >= outcome.trashed.count))
+            }
+            if let finder = outcome.finder, !finder.trashed.isEmpty {
+                parts.append(Strings.trashedByFinder(finder.trashed, alone: outcome.trashed.isEmpty))
             }
             if !outcome.deletedForGood.isEmpty { parts.append(Strings.deletedForGood(outcome.deletedForGood.count)) }
             return parts.isEmpty ? nil : parts.joined(separator: " ")
@@ -53,6 +59,22 @@ struct JobEnd {
         case .newFolder:
             return nil
         }
+    }
+
+    /// What the Finder left where it was, by what it answered; never a dialog, the system's prompts were the question.
+    private static func left(_ handOver: FinderHandOver) -> [String] {
+        var parts: [String] = []
+        if !handOver.stayed.isEmpty {
+            switch handOver.reply {
+            case nil: parts.append(Strings.notHandedToFinder(handOver.stayed))
+            case .cancelled: parts.append(Strings.releaseCancelled(handOver.stayed))
+            case .notAllowed: parts.append(Strings.finderNotAllowed(handOver.stayed))
+            case .done: parts.append(Strings.finderFailed(handOver.stayed, reason: nil))
+            case let .failed(_, text): parts.append(Strings.finderFailed(handOver.stayed, reason: text))
+            }
+        }
+        if !handOver.changed.isEmpty { parts.append(Strings.changedBeforeFinder(handOver.changed)) }
+        return parts
     }
 
     private static func sheet(for failure: FileFailure, kind: JobKind, outcome: OperationOutcome) -> DialogContent {
