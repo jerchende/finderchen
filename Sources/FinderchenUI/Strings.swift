@@ -384,8 +384,10 @@ extension Strings {
     }
 
     /// The Finder could not either; `reason` is the Finder's own text, when it gave one.
-    static func finderFailed(_ urls: [URL], reason: String?) -> String {
-        let text = "\(notDeleted(urls)): Dir fehlen die Rechte, und auch der Finder konnte \(urls.count == 1 ? "es" : "sie") nicht in den Papierkorb legen."
+    /// `code`: the Finder's error number, said when it gave no text of its own (0: none).
+    static func finderFailed(_ urls: [URL], code: Int = 0, reason: String?) -> String {
+        let text = "\(notDeleted(urls)): Dir fehlen die Rechte, und auch der Finder konnte \(urls.count == 1 ? "es" : "sie") nicht in den Papierkorb legen"
+            + (reason == nil && code != 0 ? " (Fehler \(code))." : ".")
         guard let reason else { return text }
         return text + " Der Finder sagt: \u{201E}\(reason)\u{201C}"
     }

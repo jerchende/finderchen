@@ -9,7 +9,7 @@ public enum FinderReply: Equatable, Sendable {
     case cancelled
     /// finderchen may not control the Finder (-1743), or the consent could not be asked for (-1744).
     case notAllowed
-    /// No answer within the time limit (-1712): the Finder's prompt may still be open.
+    /// No answer within our time limit (-1712 after the limit ran out): the Finder's prompt may still be open.
     case timedOut
     /// The Finder does not run (-600): it never looked at the items.
     case notRunning
@@ -47,11 +47,12 @@ public struct SystemFinder: FinderTrasher {
             Self.reached.increment()
             return .failed(code: 0, text: nil)
         }
+        let start = ProcessInfo.processInfo.systemUptime
         do {
             let reply = try Self.event(for: urls).sendEvent(options: [.waitForReply, .canInteract], timeout: Self.timeLimit)
             return Self.reply(from: reply)
         } catch {
-            return Self.reply(from: error as NSError)
+            return Self.reply(from: error as NSError, waited: ProcessInfo.processInfo.systemUptime - start)
         }
     }
 
@@ -88,22 +89,27 @@ public struct SystemFinder: FinderTrasher {
         return event
     }
 
-    static func reply(from error: NSError) -> FinderReply {
-        reply(code: error.code, text: nil)
+    /// `waited`: how long the request was on its way. A time-out (-1712) is ours only when our limit ran out;
+    /// earlier it is said as any other failure, with its code.
+    static func reply(from error: NSError, waited: TimeInterval) -> FinderReply {
+        reply(code: error.code, text: nil, ourTimeLimitRanOut: waited >= timeLimit - 1)
     }
 
-    /// A reply can carry the Finder's error as parameters instead of a thrown error.
+    /// A reply can carry the Finder's error as parameters instead of a thrown error. A time-out there is the
+    /// Finder's own (one of its requests to another program), never our limit.
     static func reply(from answer: NSAppleEventDescriptor) -> FinderReply {
         let code = answer.paramDescriptor(forKeyword: AEKeyword(keyErrorNumber)).map { Int($0.int32Value) } ?? 0
         guard code != 0 else { return .done }
-        return reply(code: code, text: answer.paramDescriptor(forKeyword: AEKeyword(keyErrorString))?.stringValue)
+        return reply(
+            code: code, text: answer.paramDescriptor(forKeyword: AEKeyword(keyErrorString))?.stringValue,
+            ourTimeLimitRanOut: false)
     }
 
-    private static func reply(code: Int, text: String?) -> FinderReply {
+    private static func reply(code: Int, text: String?, ourTimeLimitRanOut: Bool) -> FinderReply {
         switch code {
         case userCanceledErr: return .cancelled
         case Int(errAEEventNotPermitted), Int(errAEEventWouldRequireUserConsent): return .notAllowed
-        case Int(errAETimeout): return .timedOut
+        case Int(errAETimeout) where ourTimeLimitRanOut: return .timedOut
         case Int(procNotFound): return .notRunning
         default:
             let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines)

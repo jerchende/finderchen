@@ -136,7 +136,8 @@ final class FinderTrashTests: XCTestCase {
             "a reply that says done does not make an item go")
         XCTAssertEqual(
             status(FinderHandOver(reply: .failed(code: -1712, text: nil), stayed: four)),
-            "„a“, „b“, „c“ und 1 weiteres wurden nicht gelöscht: Dir fehlen die Rechte, und auch der Finder konnte sie nicht in den Papierkorb legen.")
+            "„a“, „b“, „c“ und 1 weiteres wurden nicht gelöscht: Dir fehlen die Rechte, und auch der Finder konnte sie nicht in den Papierkorb legen (Fehler -1712).",
+            "a time-out that is not ours: the general text with the code, never \"not within 5 minutes\"")
         XCTAssertEqual(status(FinderHandOver(reply: nil, stayed: one)), "„Root.app“ wurde nicht gelöscht: Dir fehlen die Rechte dafür.")
         XCTAssertEqual(
             status(FinderHandOver(reply: .timedOut, stayed: one)),

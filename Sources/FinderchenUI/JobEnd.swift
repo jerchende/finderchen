@@ -72,7 +72,7 @@ struct JobEnd {
             case .timedOut: parts.append(Strings.finderTimedOut(handOver.stayed))
             case .notRunning: parts.append(Strings.finderNotRunning(handOver.stayed))
             case .done: parts.append(Strings.finderFailed(handOver.stayed, reason: nil))
-            case let .failed(_, text): parts.append(Strings.finderFailed(handOver.stayed, reason: text))
+            case let .failed(code, text): parts.append(Strings.finderFailed(handOver.stayed, code: code, reason: text))
             }
         }
         if !handOver.replaced.isEmpty { parts.append(Strings.replacedDuringFinder(handOver.replaced)) }

@@ -73,11 +73,17 @@ final class SystemFinderTests: XCTestCase {
     }
 
     func testRepliesAreToldApartByTheirCode() {
-        func thrown(_ code: Int) -> FinderReply { SystemFinder.reply(from: NSError(domain: NSOSStatusErrorDomain, code: code)) }
+        func thrown(_ code: Int, waited: TimeInterval = SystemFinder.timeLimit) -> FinderReply {
+            SystemFinder.reply(from: NSError(domain: NSOSStatusErrorDomain, code: code), waited: waited)
+        }
         XCTAssertEqual(thrown(-128), .cancelled)
         XCTAssertEqual(thrown(-1743), .notAllowed)
         XCTAssertEqual(thrown(-1744), .notAllowed)
         XCTAssertEqual(thrown(-1712), .timedOut)
+        XCTAssertEqual(thrown(-1712, waited: SystemFinder.timeLimit + 0.5), .timedOut)
+        // Before our limit ran out the time-out is not ours: said with its code, never as "not within 5 minutes".
+        XCTAssertEqual(thrown(-1712, waited: 3), .failed(code: -1712, text: nil))
+        XCTAssertEqual(thrown(-1712, waited: SystemFinder.timeLimit - 30), .failed(code: -1712, text: nil))
         XCTAssertEqual(thrown(-600), .notRunning)
         XCTAssertEqual(thrown(-10000), .failed(code: -10000, text: nil))
     }
@@ -95,6 +101,9 @@ final class SystemFinderTests: XCTestCase {
         XCTAssertEqual(SystemFinder.reply(from: answer(0, nil)), .done)
         XCTAssertEqual(SystemFinder.reply(from: answer(-128, nil)), .cancelled)
         XCTAssertEqual(SystemFinder.reply(from: answer(-1743, nil)), .notAllowed)
+        // A time-out inside the Finder's reply is the Finder's own, whenever it comes.
+        XCTAssertEqual(SystemFinder.reply(from: answer(-1712, nil)), .failed(code: -1712, text: nil))
+        XCTAssertEqual(SystemFinder.reply(from: answer(-1712, "Zeitüberschreitung")), .failed(code: -1712, text: "Zeitüberschreitung"))
         XCTAssertEqual(SystemFinder.reply(from: answer(-10000, "Das Objekt ist geschützt.")), .failed(code: -10000, text: "Das Objekt ist geschützt."))
         XCTAssertEqual(SystemFinder.reply(from: answer(-10000, "  ")), .failed(code: -10000, text: nil))
     }
