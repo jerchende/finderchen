@@ -117,6 +117,7 @@ final class FinderTrashTests: XCTestCase {
         XCTAssertTrue(end(FinderHandOver(reply: .cancelled, stayed: urls)).stays)
         XCTAssertTrue(end(FinderHandOver(reply: nil, stayed: urls)).stays)
         XCTAssertTrue(end(FinderHandOver(changed: urls)).stays)
+        XCTAssertTrue(end(FinderHandOver(reply: .done, replaced: urls)).stays)
     }
 
     func testEveryOutcomeHasItsText() {
@@ -137,6 +138,12 @@ final class FinderTrashTests: XCTestCase {
             status(FinderHandOver(reply: .failed(code: -1712, text: nil), stayed: four)),
             "„a“, „b“, „c“ und 1 weiteres wurden nicht gelöscht: Dir fehlen die Rechte, und auch der Finder konnte sie nicht in den Papierkorb legen.")
         XCTAssertEqual(status(FinderHandOver(reply: nil, stayed: one)), "„Root.app“ wurde nicht gelöscht: Dir fehlen die Rechte dafür.")
+        XCTAssertEqual(
+            status(FinderHandOver(reply: .done, replaced: one)),
+            "„Root.app“ wurde inzwischen verändert: An seiner Stelle liegt jetzt etwas anderes. Ob der Finder es in den Papierkorb gelegt hat, ist nicht sicher.")
+        XCTAssertEqual(
+            status(FinderHandOver(reply: .done, replaced: four)),
+            "„a“, „b“, „c“ und 1 weiteres wurden inzwischen verändert: An ihrer Stelle liegt jetzt etwas anderes. Ob der Finder sie in den Papierkorb gelegt hat, ist nicht sicher.")
         XCTAssertEqual(
             status(FinderHandOver(changed: one)),
             "„Root.app“ wurde nicht gelöscht: Es hat sich verändert, bevor der Finder gefragt wurde.")

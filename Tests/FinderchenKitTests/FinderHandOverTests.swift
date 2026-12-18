@@ -155,6 +155,26 @@ final class FinderHandOverTests: XCTestCase {
         XCTAssertEqual(outcome.finder?.stayed, [])
     }
 
+    /// Something else at the path after the request is not "trashed": the checked item itself must be gone.
+    func testSomethingElseAtThePathAfterwardsIsSaidAsChangedNotAsTrashed() async throws {
+        let finder = FakeFinder(reply: .done, into: nil)
+        finder.onRequest = { urls in
+            for url in urls {
+                let away = url.deletingLastPathComponent().appendingPathComponent("away-" + url.lastPathComponent)
+                rename(url.path, away.path)
+                try? Data("new".utf8).write(to: url)
+            }
+        }
+        let f = try refusingCenter(finder)
+        try f.files.write("x", "root-x")
+
+        let outcome = await f.center.trash([f.url("root-x")], decider: ScriptedDecider())
+
+        XCTAssertEqual(outcome.finder?.trashed, [])
+        XCTAssertEqual(outcome.finder?.replaced, [f.url("root-x")])
+        XCTAssertEqual(outcome.finder?.stayed, [])
+    }
+
     func testAnItemThatChangedAfterItsRefusalIsNotHandedOver() async throws {
         let finder = FakeFinder(into: nil)
         let files = try TempFolder()

@@ -202,9 +202,15 @@ final class TrashRun: @unchecked Sendable {
         // Built from the checked path, never from the job's URL: a trailing slash there would name a link's target.
         report.reply = finder.trash(handed.map { SystemFinder.requestURL(forChecked: $0.path.path) })
         asking(false)
+        // Only the checked item gone from its place counts as trashed; something else there now is said as such.
         for item in handed {
-            let info = FileChecks.info(item.path.path)
-            if info == nil && errno == ENOENT || info.map({ Identity($0) != item.identity }) == true {
+            if let info = FileChecks.info(item.path.path) {
+                if Identity(info) == item.identity {
+                    report.stayed.append(item.path.url)
+                } else {
+                    report.replaced.append(item.path.url)
+                }
+            } else if errno == ENOENT {
                 report.trashed.append(item.path.url)
             } else {
                 report.stayed.append(item.path.url)

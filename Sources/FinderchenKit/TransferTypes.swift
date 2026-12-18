@@ -78,13 +78,18 @@ public struct FinderHandOver: Equatable, Sendable {
     public var trashed: [URL] = []
     /// Still in their place.
     public var stayed: [URL] = []
+    /// Something else lies at their place now: whether the Finder trashed the item itself is not known.
+    public var replaced: [URL] = []
     /// Not handed over: no longer the item the user chose, or locked since.
     public var changed: [URL] = []
 
-    public init(reply: FinderReply? = nil, trashed: [URL] = [], stayed: [URL] = [], changed: [URL] = []) {
+    public init(
+        reply: FinderReply? = nil, trashed: [URL] = [], stayed: [URL] = [], replaced: [URL] = [], changed: [URL] = []
+    ) {
         self.reply = reply
         self.trashed = trashed
         self.stayed = stayed
+        self.replaced = replaced
         self.changed = changed
     }
 }

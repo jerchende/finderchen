@@ -73,6 +73,7 @@ struct JobEnd {
             case let .failed(_, text): parts.append(Strings.finderFailed(handOver.stayed, reason: text))
             }
         }
+        if !handOver.replaced.isEmpty { parts.append(Strings.replacedDuringFinder(handOver.replaced)) }
         if !handOver.changed.isEmpty { parts.append(Strings.changedBeforeFinder(handOver.changed)) }
         return parts
     }

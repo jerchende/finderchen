@@ -395,6 +395,14 @@ extension Strings {
         "\(notDeleted(urls)): Dir fehlen die Rechte dafür."
     }
 
+    /// After the request something else lies where the item was: whether the Finder took it is not known.
+    static func replacedDuringFinder(_ urls: [URL]) -> String {
+        let one = urls.count == 1
+        return someNames(urls) + (one ? " wurde" : " wurden")
+            + " inzwischen verändert: An \(one ? "seiner" : "ihrer") Stelle liegt jetzt etwas anderes. Ob der Finder "
+            + "\(one ? "es" : "sie") in den Papierkorb gelegt hat, ist nicht sicher."
+    }
+
     /// Refused, and no longer the item the user chose when the Finder was to be asked.
     static func changedBeforeFinder(_ urls: [URL]) -> String {
         "\(notDeleted(urls)): \(urls.count == 1 ? "Es hat" : "Sie haben") sich verändert, bevor der Finder gefragt wurde."
