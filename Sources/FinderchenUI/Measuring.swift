@@ -78,6 +78,17 @@ public final class MeasuredBrowser {
         services.view.value.accessHintDismissed = true
         services.volumes = { [] }
         controller = BrowserWindowController(folder: folder, select: [], services: services)
+        // The app's window manager reads a folder again at once when a job reports it (`WindowManager.reload`). The
+        // measured window has no manager; without this the rename waits for the folder watcher and its calm time,
+        // which depends on how long ago the last read was and is not the path the app takes.
+        services.operations.onFoldersChanged = { [weak controller] folders in
+            MainActor.assumeIsolated {
+                guard let controller else { return }
+                for folder in folders where folder.isSamePlace(as: controller.model.requestedFolder) {
+                    controller.model.reload()
+                }
+            }
+        }
     }
 
     /// Puts the window on the main screen. It has to be on screen to be drawn, and it floats so
