@@ -134,20 +134,22 @@ Gemessen heißt: Zeilen angeordnet, dargestellt und an den Render-Server überge
 
 Ziele: Ordner mit 700 Dateien unter 50 ms, mit 10.000 Dateien unter 100 ms (jeweils bis gezeichnet, Median), Tastendruck im Filter bei 10.000 Dateien unter 16 ms, Scrollen bei 10.000 Dateien mit einem mittleren Bild unter 16,7 ms, Scrollen bei 100.000 Dateien ohne Aussetzer (drei Läufe mit je 100 Seiten; der Median der längsten Bilder je Lauf unter 16,7 ms), Umbenennen bei 10.000 Dateien unter 100 ms (von der Übernahme des Textes im Feld, nicht vom Tastendruck, bis die Zeile mit dem neuen Namen gezeichnet ist; Zentrale, Watcher und Lesen im Hintergrund sind dabei, soweit die Liste darauf wartet), Start bis zum Fenster mit Liste unter 500 ms, im Leerlauf weniger als 0,1 s CPU-Zeit in 10 s. Öffnen und Filter bei 100.000 Dateien werden nur zur Information mitgemessen. Alle Ziele zählen für den Exitcode; „Bild“ meint die eigene Arbeit der App, ohne GPU und Bildschirm.
 
-Messwerte vom 17.12.2026 auf einem M1 Ultra, zwei Läufe, jeweils der schlechtere Median. Sie stammen aus Stufe 1; Stufe 2 ist noch nicht neu gemessen, und „Umbenennen“ ist neu:
+Messwerte vom 19.12.2026 auf einem M1 Ultra, ein Lauf auf einem stark ausgelasteten Rechner (Load Average 10 bis 15). Zwei Ziele sind in diesem Lauf verfehlt:
 
 | Vorgang | Ziel | Median |
 |---|---|---|
-| Öffnen, 700 Dateien | < 50 ms | 30,1 ms |
-| Öffnen, 10.000 Dateien | < 100 ms | 55,0 ms |
+| Öffnen, 700 Dateien | < 50 ms | 24,2 ms |
+| Öffnen, 10.000 Dateien | < 100 ms | 109,8 ms (verfehlt) |
 | Filter, Tastendruck, 10.000 Dateien | < 16 ms | 11,7 ms |
-| Scrollen, 10.000 Dateien | < 16,7 ms | 8,0 ms |
-| Scrollen, 100.000 Dateien, längstes Bild | < 16,7 ms | 13,5 ms |
-| Umbenennen bis neu gezeichnet, 10.000 Dateien | < 100 ms | noch nicht gemessen |
-| App-Start bis Fenster mit Liste | < 500 ms | 363,2 ms |
-| Leerlauf, CPU-Zeit in 10 s | < 0,1 s | 0,01 s |
+| Scrollen, 10.000 Dateien | < 16,7 ms | 7,9 ms |
+| Scrollen, 100.000 Dateien, längstes Bild | < 16,7 ms | 11,6 ms |
+| Umbenennen bis neu gezeichnet, 10.000 Dateien | < 100 ms | 62,2 ms |
+| App-Start bis Fenster mit Liste | < 500 ms | 436,4 ms |
+| Leerlauf, CPU-Zeit in 10 s | < 0,1 s | 0,69 s (verfehlt) |
 
-Während der Messung den Mac nicht benutzen: Das Messfenster liegt vorn und nimmt Klicks an. Der Leerlauf-Wert steigt (beobachtet: 0,5 s), wenn ein anderes Programm die App laufend über die Bedienungshilfen abfragt. Das ist keine Arbeit der App, lässt sich in der Messung aber nicht abziehen.
+Das Öffnen mit 10.000 Dateien schwankte am selben Tag zwischen 56 und 141 ms, bei unverändertem Code der App. Die Ursache der langsamen Läufe ist nicht belegt, vermutlich ist es die Last. Der Leerlauf lag in früheren Läufen bei 0,01 bis 0,02 s; zum hohen Wert siehe unten.
+
+Während der Messung den Mac nicht benutzen: Das Messfenster liegt vorn und nimmt Klicks an. Der Leerlauf-Wert steigt (beobachtet: bis 0,8 s), wenn ein anderes Programm die App laufend über die Bedienungshilfen abfragt. Das ist keine Arbeit der App, lässt sich in der Messung aber nicht abziehen.
 
 ## Tests
 
