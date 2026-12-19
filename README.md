@@ -12,7 +12,7 @@ Nicht gedacht sind Tabs, Spalten- und Symbolansicht, Inhaltssuche, ein Suchindex
 
 ## Stand
 
-Stufe 1 (ansehen) und Stufe 2 (Dateien ändern) sind gebaut. Die Tests laufen. Die Geschwindigkeit ist nur für Stufe 1 gemessen, und der Test von Hand steht noch aus. finderchen ändert jetzt Dateien: Bis dieser Test gemacht ist, sollte es nur mit Kopien oder Wegwerfdateien benutzt werden.
+Stufe 1 (ansehen) und Stufe 2 (Dateien ändern) sind gebaut, durch Tests geprüft und in den Hauptfunktionen von Hand ausprobiert. Von Hand noch nicht ausprobiert sind das Empfangen aus Mail und Fotos, Laufwerke ohne Papierkorb und das Abmelden, während die Frage beim Beenden offen ist. Die gemessene Geschwindigkeit steht unten; zwei Ziele sind im letzten Lauf verfehlt.
 
 Das geht jetzt:
 
