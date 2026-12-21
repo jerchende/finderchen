@@ -201,6 +201,13 @@ public final class FolderModel {
     var scansStartedForTests = 0
     /// For tests: how many times the pause after the typing of a search text has run out, whether or not it started a scan.
     var searchStartTurnsForTests = 0
+    /// For tests: a read of the folder is waiting for the one that runs (`reload()` while loading).
+    var reloadQueuedForTests: Bool { reloadQueued }
+    /// For tests: starts a read of the folder as its watcher does, unless one runs.
+    func startLoadForTests() {
+        guard !isLoading else { return }
+        startLoad(of: requestedFolder, watch: nil)
+    }
 
     private var raw: [FileItem] = []
     private var prepared: Prepared
