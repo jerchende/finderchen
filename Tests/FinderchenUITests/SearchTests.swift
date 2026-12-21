@@ -766,6 +766,18 @@ final class SearchTests: XCTestCase {
         XCTAssertEqual(Strings.searchStatus(state, selected: 0), "Bei 100.000 Treffern angehalten. Ein genauerer Suchtext zeigt weniger.")
     }
 
+    /// Hits that go after the search was stopped do not change what it stopped at.
+    func testTheLimitInTheStatusIsNotTheNumberOfHitsLeft() throws {
+        let s = try setup(files: ["recha.txt", "rechb.txt", "rechc.txt"])
+        s.model.searchLimit = 2
+        try search("rech", in: s)
+        waitUntil { s.model.searchState?.phase == .capped }
+        for name in ["recha.txt", "rechb.txt"] { try FileManager.default.removeItem(at: s.start.appendingPathComponent(name)) }
+        s.model.searchFoldersChanged([s.start])
+        waitUntil { s.keys == ["rechc.txt"] }
+        XCTAssertEqual(statusText(s), "Bei 2 Treffern angehalten. Ein genauerer Suchtext zeigt weniger.")
+    }
+
     func testStatusSaysWhenTheStartFolderIsGone() throws {
         let s = try setup()
         s.reader.fail("s", with: .notFound)
@@ -785,7 +797,9 @@ final class SearchTests: XCTestCase {
         XCTAssertEqual(text(.starting, hits: 2), "Es wird gesucht … 2 Treffer", "a search again keeps its hits")
         XCTAssertEqual(text(.searching, hits: 1, folders: 1), "Es wird gesucht … 1 Treffer, 1 Ordner gelesen")
         XCTAssertEqual(text(.searching, folders: 5, unreadable: 2), "Es wird gesucht … 5 Ordner gelesen (2 Ordner nicht lesbar)")
+        XCTAssertEqual(text(.searching, hits: 12_345, folders: 6_789), "Es wird gesucht … 12.345 Treffer, 6.789 Ordner gelesen")
         XCTAssertEqual(text(.finished, hits: 1), "1 Treffer")
+        XCTAssertEqual(text(.finished, hits: 12_345), "12.345 Treffer")
         XCTAssertEqual(text(.finished, hits: 0, unreadable: 1), "Keiner gefunden (1 Ordner nicht lesbar)")
         XCTAssertEqual(text(.finished, hits: 5, selected: 2), "2 von 5 ausgewählt")
         XCTAssertEqual(text(.failed(.noPermission)), "Kein Zugriff auf den Ordner, in dem gesucht wird.")

@@ -247,8 +247,8 @@ extension Strings {
         folders.isEmpty ? startFolder : folders.map(FileNames.shown).joined(separator: " › ")
     }
 
-    private static func hitCount(_ count: Int) -> String { count == 1 ? "1 Treffer" : "\(count) Treffer" }
-    private static func foldersRead(_ count: Int) -> String { count == 1 ? "1 Ordner gelesen" : "\(count) Ordner gelesen" }
+    private static func hitCount(_ count: Int) -> String { count == 1 ? "1 Treffer" : "\(grouped(count)) Treffer" }
+    private static func foldersRead(_ count: Int) -> String { count == 1 ? "1 Ordner gelesen" : "\(grouped(count)) Ordner gelesen" }
     private static func unreadableFolders(_ count: Int) -> String {
         count == 1 ? "1 Ordner nicht lesbar" : "\(count) Ordner nicht lesbar"
     }
@@ -288,7 +288,7 @@ extension Strings {
                 text = hitCount(state.hits)
             }
         case .capped:
-            text = "Bei \(grouped(state.hits)) Treffern angehalten. Ein genauerer Suchtext zeigt weniger."
+            text = "Bei \(grouped(state.limit)) Treffern angehalten. Ein genauerer Suchtext zeigt weniger."
         case let .failed(error):
             return switch error {
             case .notFound: "Der Ordner, in dem gesucht wird, existiert nicht mehr."
