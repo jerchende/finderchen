@@ -280,7 +280,7 @@ enum LocalHeader {
     static func dataStart(of entry: ZipEntry, in source: inout ArchiveSource) throws -> UInt64 {
         let offset = entry.localHeaderOffset
         let fixedEnd = try rangeEnd(offset, ZipFormat.localHeaderSize, within: source.size, else: .truncated)
-        var header = FieldReader(try source.bytes(at: offset, count: ZipFormat.localHeaderSize))
+        var header = FieldReader(try source.exactBytes(at: offset, count: ZipFormat.localHeaderSize)[...])
         guard try header.u32() == ZipFormat.localHeader else { throw ZipDamage.badHeader }
         try header.skip(2)  // version needed
         let flags = try header.u16()
@@ -294,7 +294,7 @@ enum LocalHeader {
 
         let variableLength = UInt64(nameLength + extraLength)
         let dataStart = try rangeEnd(fixedEnd, variableLength, within: source.size, else: .truncated)
-        let variable = try source.bytes(at: fixedEnd, count: variableLength)
+        let variable = try source.exactBytes(at: fixedEnd, count: variableLength)[...]
         guard variable.prefix(nameLength).elementsEqual(entry.rawName), method == entry.method,
             flags & 0x0041 == entry.flags & 0x0041
         else { throw ZipDamage.badHeader }
@@ -319,8 +319,9 @@ enum LocalHeader {
     }
 }
 
-/// Bytes of an archive by offset, never at or past `size`, through a window so that neighbouring records cost
-/// one `pread`. Callers ask for small counts only (a header with its name and extra fields).
+/// Bytes of an archive by offset, never at or past `size`: through a window for records that lie side by side
+/// (the directory), exactly as asked for records spread over the archive (local headers). Callers ask for small
+/// counts only (a header with its name and extra fields).
 struct ArchiveSource {
     let fd: Int32
     let size: UInt64
@@ -332,6 +333,16 @@ struct ArchiveSource {
     init(fd: Int32, size: UInt64) {
         self.fd = fd
         self.size = size
+    }
+
+    /// Exactly these bytes, without the window: a local header costs what it holds, not 64 KB.
+    func exactBytes(at offset: UInt64, count: UInt64) throws -> [UInt8] {
+        _ = try rangeEnd(offset, count, within: size, else: .truncated)
+        onRead?(offset, Int(count))
+        var bytes = [UInt8](repeating: 0, count: Int(count))
+        let read = try bytes.withUnsafeMutableBytes { try preadAll(fd, $0, at: offset) }
+        guard read == bytes.count else { throw ZipDamage.truncated }
+        return bytes
     }
 
     /// Throws `.truncated` for a range past `size`, and also when the file ends before `size`.

@@ -146,6 +146,21 @@ final class ZipReadTests: XCTestCase {
             [["x\u{600}"], ["y\u{600}"], ["a", "\u{301}b"], ["c\u{600}", "d"]].map { $0.map { Array($0.utf8) } })
     }
 
+    /// Opening reads the end (at most 65,557 bytes), the directory and each local header's own bytes.
+    func testOpeningReadsTheDirectoryAndEachLocalHeaderOnly() throws {
+        let temp = try TempFolder()
+        let megabyte = String(repeating: "x", count: 1 << 20)
+        let builder = ZipBuilder(entries: [.stored("a", megabyte), .stored("b", megabyte), .stored("c", megabyte)])
+        let layout = builder.build()
+        let (_, archive) = try archiveFile(layout.bytes, in: temp.url)
+        var total = 0
+        _ = try ZipDirectory.read(fd: archive.fd, size: archive.size, onRead: { _, length in total += length })
+        let directoryAndEnd = layout.bytes.count - Int(layout.directoryOffset)
+        let bound = 65_557 + directoryAndEnd + 3 * (30 + 1)
+        XCTAssertLessThanOrEqual(total, bound, "\(total) bytes read of \(layout.bytes.count)")
+        print("Opening an archive of \(layout.bytes.count) bytes read \(total) bytes (bound \(bound))")
+    }
+
     func testKindsAndModes() throws {
         let temp = try TempFolder()
         var link = ZipBuilder.Entry.stored("link", "target")
