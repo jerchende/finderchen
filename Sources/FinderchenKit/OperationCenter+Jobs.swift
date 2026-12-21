@@ -74,6 +74,7 @@ extension OperationCenter {
             self.post { $0.started(id) }
             hooks.beforeRun?(id)
             let (report, resume) = work()
+            hooks.afterRun?(id)
             self.post { $0.finish(id, report: report, resume: resume) }
         }
         notify()

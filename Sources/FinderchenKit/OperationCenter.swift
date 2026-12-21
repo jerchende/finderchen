@@ -44,6 +44,8 @@ public final class OperationCenter {
     struct Hooks: Sendable {
         /// After a job took its turn on its lane or the queue, before its work.
         var beforeRun: (@Sendable (Int) -> Void)?
+        /// After a job's work is done, before its end is posted to the main thread.
+        var afterRun: (@Sendable (Int) -> Void)?
         /// After the questions before the start, once their result is posted to the main thread.
         var afterPrepare: (@Sendable (Int) -> Void)?
         /// Before a transfer prepares, on its own thread.
