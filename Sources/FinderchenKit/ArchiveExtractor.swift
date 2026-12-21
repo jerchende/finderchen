@@ -1,0 +1,245 @@
+import Darwin
+import Foundation
+
+/// Writes the items of an `ArchivePlan` into a fresh folder of ours and nowhere else, whatever other programs do
+/// to that folder meanwhile. Everything is reached from the folder's descriptor, name by name, and no link is
+/// ever followed; everything is created exclusively, so nothing that is there already is written to.
+struct ArchiveExtractor {
+    let control: OperationControl
+    let onBytes: (Int64) -> Void
+    /// Tests only: runs after each item was created, before the next.
+    let afterItem: (@Sendable () -> Void)?
+
+    /// `onBytes` gets increments of written data; they add up to the plan's `totalBytes`.
+    init(control: OperationControl, onBytes: @escaping (Int64) -> Void, afterItem: (@Sendable () -> Void)? = nil) {
+        self.control = control
+        self.onBytes = onBytes
+        self.afterItem = afterItem
+    }
+
+    /// `archive`: the archive the plan was made of. `folder`: our fresh, empty folder; neither is closed.
+    /// `quarantine`: the archive's `com.apple.quarantine`, put on every file and folder (not on links, which run
+    /// nothing, and not on `folder` itself).
+    ///
+    /// Throws `ZipDamage` for data that does not unpack, `POSIXError` when a step fails and `Cancelled`. On a
+    /// throw `folder` holds what was made until then, folders still `0700`; removing it is the caller's job.
+    func extract(_ plan: ArchivePlan, archive: Int32, into folder: Int32, quarantine: Data?) throws {
+        try checkReach(of: plan, from: folder)
+        let run = ExtractRun(self, archive: archive, root: folder, quarantine: quarantine)
+        // Links last: while files are written, the tree holds none.
+        for item in plan.items where item.entry?.kind != .link { try run.create(item) }
+        for item in plan.items where item.entry?.kind == .link { try run.create(item) }
+        // Inside before outside, after everything is in: creating an item changes its folder's date.
+        for item in plan.items.reversed() where (item.entry?.kind ?? .folder) == .folder { try run.finishFolder(item) }
+    }
+
+    /// Descriptors would reach deeper than the system's paths do, but nobody could open, copy or delete what lies
+    /// there: not the user, and not our own cleaning up. So such an archive fails before anything is written.
+    private func checkReach(of plan: ArchivePlan, from folder: Int32) throws {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        let base = fcntl(folder, F_GETPATH, &buffer) == 0 ? strlen(buffer) : 0
+        for item in plan.items {
+            guard !item.components.isEmpty, item.components.allSatisfy(ArchivePlan.isSafe) else {
+                throw POSIXError(.EINVAL)  // no plan of `ArchivePlan.make`
+            }
+            let length = item.components.reduce(base) { $0 + 1 + $1.utf8.count }
+            guard length < Int(PATH_MAX) else { throw POSIXError(.ENAMETOOLONG) }
+        }
+    }
+}
+
+/// One call of `extract`. Holds at most two descriptors besides the caller's, however deep the archive goes: the
+/// folder last used, and the item being made or the next folder on the way down.
+private final class ExtractRun {
+    /// A folder made here, by the number of its parent and its name.
+    private struct FolderKey: Hashable {
+        let parent: Int
+        let name: String
+    }
+
+    private struct MadeFolder {
+        let number: Int
+        /// `nil` where the volume's inode numbers do not last (ExFAT).
+        let identity: Identity?
+    }
+
+    private struct OpenFolder {
+        let path: ArraySlice<String>
+        let number: Int
+        let fd: Int32
+    }
+
+    private let extractor: ArchiveExtractor
+    private let archive: Int32
+    private let root: Int32
+    private let quarantine: Data?
+    private let keepsIdentities: Bool
+    private var made: [FolderKey: MadeFolder] = [:]
+    private var current: OpenFolder?
+    /// Rights of a new folder under the process's umask, as the kernel gave them to the first one without rights
+    /// of its own: asking `umask` would change it for the whole process for a moment.
+    private var usualFolderMode: mode_t?
+
+    init(_ extractor: ArchiveExtractor, archive: Int32, root: Int32, quarantine: Data?) {
+        self.extractor = extractor
+        self.archive = archive
+        self.root = root
+        self.quarantine = quarantine
+        keepsIdentities = Self.keepsIdentities(root)
+    }
+
+    deinit { closeCurrent() }
+
+    func create(_ item: ArchivePlan.Item) throws {
+        try extractor.control.checkpoint()
+        let parent = try folder(item.components.dropLast())
+        let name = item.components[item.components.count - 1]
+        switch item.entry {
+        case let entry? where entry.kind == .file: try createFile(entry, name, in: parent.fd)
+        case let entry? where entry.kind == .link: try createLink(entry, name, in: parent.fd)
+        default: try createFolder(name, in: parent, hasMode: item.entry?.mode != nil)
+        }
+        extractor.afterItem?()
+    }
+
+    // MARK: - Files and links
+
+    /// Quarantined before it has content, and executable only after that: no program can start it unchecked.
+    private func createFile(_ entry: ZipEntry, _ name: String, in parent: Int32) throws {
+        // Without rights of its own the kernel applies the umask to the usual ones.
+        let fd = openat(
+            parent, name, O_CREAT | O_EXCL | O_NOFOLLOW | O_WRONLY | O_CLOEXEC, entry.mode == nil ? 0o666 : 0o600)
+        guard fd >= 0 else { throw failure() }
+        var isOpen = true
+        defer { if isOpen { close(fd) } }
+        try setQuarantine(fd)
+        try ZipData.extract(entry, from: archive, to: fd, control: extractor.control, onBytes: extractor.onBytes)
+        if let mode = entry.mode, fchmod(fd, mode_t(mode & 0o777)) != 0 { throw failure() }
+        var times = Self.times(entry.modified)
+        guard futimens(fd, &times) == 0 else { throw failure() }
+        isOpen = false
+        guard close(fd) == 0 else { throw failure() }  // network volumes report a failed write only here
+    }
+
+    /// The link with exactly the archive's text, wherever that leads: nothing here ever looks.
+    private func createLink(_ entry: ZipEntry, _ name: String, in parent: Int32) throws {
+        let text = try ZipData.contents(of: entry, from: archive, limit: ArchivePlan.maxLinkLength)
+        guard !text.isEmpty, !text.contains(0) else { throw ZipDamage.badData }
+        let target = text.map { CChar(bitPattern: $0) } + [0]
+        guard symlinkat(target, parent, name) == 0 else { throw failure() }
+        extractor.onBytes(Int64(text.count))
+        var times = Self.times(entry.modified)
+        guard utimensat(parent, name, &times, AT_SYMLINK_NOFOLLOW) == 0 else { throw failure() }
+    }
+
+    // MARK: - Folders
+
+    /// `0700` until everything is in it.
+    private func createFolder(_ name: String, in parent: OpenFolder, hasMode: Bool) throws {
+        let learnsMode = !hasMode && usualFolderMode == nil
+        guard mkdirat(parent.fd, name, learnsMode ? 0o777 : 0o700) == 0 else { throw failure() }
+        let fd = try openFolder(name, in: parent.fd)
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw failure() }
+        if learnsMode {
+            usualFolderMode = info.st_mode & 0o777
+            guard fchmod(fd, 0o700) == 0 else { throw failure() }
+        }
+        try setQuarantine(fd)
+        made[FolderKey(parent: parent.number, name: name)] = MadeFolder(
+            number: made.count + 1, identity: keepsIdentities ? Identity(info) : nil)
+    }
+
+    /// Rights and date of a folder whose contents are complete. It stays usable for its owner, so that its own
+    /// folders could be finished before and the whole can be moved or removed after.
+    func finishFolder(_ item: ArchivePlan.Item) throws {
+        try extractor.control.checkpoint()
+        let parent = try folder(item.components.dropLast())
+        let (fd, _) = try openMade(item.components[item.components.count - 1], in: parent.fd, number: parent.number)
+        defer { close(fd) }
+        let mode = item.entry?.mode.map { mode_t($0) } ?? usualFolderMode ?? 0o700
+        guard fchmod(fd, mode & 0o777 | 0o700) == 0 else { throw failure() }
+        guard let entry = item.entry else { return }
+        var times = Self.times(entry.modified)
+        guard futimens(fd, &times) == 0 else { throw failure() }
+    }
+
+    /// The folder at `path`, open until the next call. Goes down from the root, or from the folder last used when
+    /// it lies on the way.
+    private func folder(_ path: ArraySlice<String>) throws -> OpenFolder {
+        if let current, !path.starts(with: current.path, by: sameBytes) { closeCurrent() }
+        while path.count > (current?.path.count ?? 0) {
+            let parent = current ?? OpenFolder(path: [], number: 0, fd: root)
+            let depth = parent.path.count
+            let next = try openMade(path[path.startIndex + depth], in: parent.fd, number: parent.number)
+            closeCurrent()
+            current = OpenFolder(path: path.prefix(depth + 1), number: next.number, fd: next.fd)
+        }
+        return current ?? OpenFolder(path: [], number: 0, fd: root)
+    }
+
+    private func closeCurrent() {
+        if let current { close(current.fd) }
+        current = nil
+    }
+
+    /// Opens a folder this run made. Another folder or a link in its place was put there by someone else.
+    private func openMade(_ name: String, in parent: Int32, number: Int) throws -> (fd: Int32, number: Int) {
+        guard let expected = made[FolderKey(parent: number, name: name)] else { throw POSIXError(.ENOENT) }
+        let fd = try openFolder(name, in: parent)
+        var info = stat()
+        guard fstat(fd, &info) == 0 else {
+            let error = failure()
+            close(fd)
+            throw error
+        }
+        if let identity = expected.identity, identity != Identity(info) {
+            close(fd)
+            throw POSIXError(.ESTALE)
+        }
+        return (fd, expected.number)
+    }
+
+    private func openFolder(_ name: String, in parent: Int32) throws -> Int32 {
+        let fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw failure() }
+        return fd
+    }
+
+    // MARK: - Metadata
+
+    /// A volume that cannot keep it gets nothing: without it Gatekeeper would not look at the programs.
+    private func setQuarantine(_ fd: Int32) throws {
+        guard let quarantine else { return }
+        let status = quarantine.withUnsafeBytes { fsetxattr(fd, "com.apple.quarantine", $0.baseAddress, $0.count, 0, 0) }
+        guard status == 0 else { throw failure() }
+    }
+
+    /// The access date stays the time of unpacking.
+    private static func times(_ modified: Date) -> [timespec] {
+        [
+            timespec(tv_sec: 0, tv_nsec: Int(UTIME_OMIT)),
+            timespec(tv_sec: time_t(modified.timeIntervalSince1970.rounded(.down)), tv_nsec: 0),
+        ]
+    }
+
+    /// Whether inode numbers stay with their items. ExFAT makes them up from where the data lies.
+    private static func keepsIdentities(_ fd: Int32) -> Bool {
+        struct Answer {
+            var length: UInt32 = 0
+            var capabilities = vol_capabilities_attr_t()
+        }
+        var list = attrlist()
+        list.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        list.volattr = attrgroup_t(ATTR_VOL_INFO) | attrgroup_t(ATTR_VOL_CAPABILITIES)
+        var answer = Answer()
+        guard fgetattrlist(fd, &list, &answer, MemoryLayout<Answer>.size, 0) == 0 else { return false }
+        let bit = UInt32(VOL_CAP_FMT_PERSISTENTOBJECTIDS)
+        return answer.capabilities.valid.0 & answer.capabilities.capabilities.0 & bit != 0
+    }
+
+    private func failure(_ code: Int32 = errno) -> POSIXError {
+        POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+    }
+}
