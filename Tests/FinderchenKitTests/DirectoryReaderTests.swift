@@ -86,12 +86,38 @@ final class DirectoryReaderTests: XCTestCase {
             XCTAssertEqual($0 as? ReadError, .notAFolder)
         }
 
+        // Mode 0 does not lock out root.
+        guard geteuid() != 0 else { return }
         let locked = try temp.folder("locked")
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
         XCTAssertThrowsError(try DirectoryReader.read(locked)) {
             XCTAssertEqual($0 as? ReadError, .noPermission)
         }
+    }
+
+    /// The search's check: a folder on the start folder's device passes, on another device (a mount point) it does
+    /// not; a link fails as the last part and, checked from the first part, also on the way.
+    func testIsSearchableChecksKindDeviceAndEveryPart() throws {
+        let temp = try TempFolder()
+        let outside = try TempFolder()
+        try temp.folder("a/b")
+        try outside.folder("b")
+        try FileManager.default.createSymbolicLink(
+            at: temp.url.appendingPathComponent("link"), withDestinationURL: outside.url)
+        try temp.file("plain")
+        let device = try XCTUnwrap(DirectoryReader.device(of: temp.url))
+        XCTAssertTrue(DirectoryReader.isSearchable("a/b", below: temp.url, device: device, checkingFrom: 0))
+        XCTAssertFalse(DirectoryReader.isSearchable("a/b", below: temp.url, device: device &+ 1, checkingFrom: 0))
+        XCTAssertFalse(DirectoryReader.isSearchable("a/b", below: temp.url, device: device &+ 1, checkingFrom: 1))
+        XCTAssertFalse(DirectoryReader.isSearchable("link", below: temp.url, device: device, checkingFrom: 0))
+        XCTAssertFalse(DirectoryReader.isSearchable("plain", below: temp.url, device: device, checkingFrom: 0))
+        XCTAssertFalse(DirectoryReader.isSearchable("missing", below: temp.url, device: device, checkingFrom: 0))
+        XCTAssertFalse(DirectoryReader.isSearchable("link/b", below: temp.url, device: device, checkingFrom: 0))
+        XCTAssertTrue(
+            DirectoryReader.isSearchable("link/b", below: temp.url, device: device, checkingFrom: 1),
+            "only the last part: the link on the way is followed, which is why the scan checks every part after a read")
+        XCTAssertTrue(DirectoryReader.isSearchable("", below: temp.url, device: device, checkingFrom: 0))
     }
 
     func testMountPointsAreMarked() throws {
