@@ -423,8 +423,11 @@ final class CenterPackTests: XCTestCase {
         try f.files.temp.file("ort/groß.bin", size: 4 << 20)
         let hold = Hold(expectation(description: "a first piece was read"))
         let calls = HookCount()
+        let mayGoOn = Flag()
+        let whilePaused = Log<Int64>()
         f.center.hooks.progressOffered = { _, progress in
-            if progress.bytes > 0, calls.next() == 1 { hold.wait() }
+            guard progress.bytes > 0 else { return }
+            if calls.next() == 1 { hold.wait() } else if !mayGoOn.isSet { whilePaused.append(progress.bytes) }
         }
         let packing = pack(f, ["ort/groß.bin"])
         await fulfillment(of: [hold.reached], timeout: 30)
@@ -433,14 +436,14 @@ final class CenterPackTests: XCTestCase {
         await reach(f, "paused with the first piece shown") {
             f.job(1)?.state == .paused && (f.job(1)?.progress.bytes ?? 0) > 0
         }
-        // The writer waits at its checkpoint: only a resume lets it read, and offer, another piece.
-        await drainMain()
-        XCTAssertEqual(calls.value, 1)
         let paused = try XCTUnwrap(f.job(1)?.progress.bytes)
         XCTAssertLessThan(paused, 4 << 20)
         XCTAssertFalse(f.files.exists("ort/groß.zip"))
+        mayGoOn.isSet = true
         f.center.resume(1)
         let outcome = await within("packed") { await packing.value }
+        XCTAssertEqual(whilePaused.items, [], "the writer waits at its checkpoint until the resume")
+        XCTAssertGreaterThan(calls.value, 1)
         XCTAssertEqual(outcome?.placed, [f.url("ort/groß.zip")])
         XCTAssertEqual(f.progressSeen.last?.progress.bytes, 4 << 20)
     }
@@ -448,10 +451,13 @@ final class CenterPackTests: XCTestCase {
     func testCancelWhilePreparingEndsAtOnce() async throws {
         let f = try CenterFixture()
         try f.files.write("a", "ort/a.txt")
+        try f.files.write("b", "dort/b.txt")
         let hold = Hold(expectation(description: "about to prepare"))
         let prepared = expectation(description: "prepare ended too")
-        f.center.hooks.beforePrepare = { _ in hold.wait() }
-        f.center.hooks.afterPrepare = { _ in prepared.fulfill() }
+        let run = Log<Int>()
+        f.center.hooks.beforePrepare = { if $0 == 1 { hold.wait() } }
+        f.center.hooks.afterPrepare = { if $0 == 1 { prepared.fulfill() } }
+        f.center.hooks.beforeRun = { run.append($0) }
         let packing = pack(f, ["ort/a.txt"])
         await fulfillment(of: [hold.reached], timeout: 30)
         f.center.cancel(1)
@@ -460,8 +466,11 @@ final class CenterPackTests: XCTestCase {
         hold.release()
         await fulfillment(of: [prepared], timeout: 30)
         await drainMain()
+        // The queue is serial: had the cancelled job got into it, it would be done before this one.
+        let next = await within("the next job") { await self.pack(f, ["dort/b.txt"]).value }
+        XCTAssertEqual(next?.placed, [f.url("dort/b.zip")])
+        XCTAssertEqual(run.items, [2])
         XCTAssertEqual(f.files.storedNames("ort"), ["a.txt"])
-        XCTAssertNil(f.center.undoAction)
         XCTAssertTrue(f.center.jobs.isEmpty)
     }
 }

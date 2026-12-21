@@ -61,8 +61,8 @@ final class ArchivePlanTests: XCTestCase {
 
     func testPathsBeyondTheSystemsLimit() throws {
         let tenThousand = String(repeating: "a/", count: 10_000) + "x"
-        XCTAssertEqual(try reason([Hostile.file(tenThousand)]), .unsafeName(tenThousand))
-        XCTAssertEqual(try reason([Hostile.file(String(repeating: "a", count: 1024))]), .unsafeName(String(repeating: "a", count: 1024)))
+        XCTAssertEqual(try reason([Hostile.file(tenThousand)]), .nameTooLong(tenThousand))
+        XCTAssertEqual(try reason([Hostile.file(String(repeating: "a", count: 1024))]), .nameTooLong(String(repeating: "a", count: 1024)))
         XCTAssertEqual(try plan([Hostile.file(String(repeating: "a/", count: 511) + "x")]).items.count, 512)
     }
 

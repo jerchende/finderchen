@@ -323,8 +323,124 @@ final class UnpackJobTests: XCTestCase {
         try f.archive("ort/a.zip", [A.file("o/kurz"), A.file("o/" + long)])
         let outcome = try f.finish(f.unpackJob(["ort/a.zip"]))
         XCTAssertNil(outcome.failure)
-        XCTAssertEqual(outcome.archiveRefusals.map(\.reason), [.unsafeName("o/" + long)])
+        XCTAssertEqual(outcome.archiveRefusals.map(\.reason), [.nameTooLong("o/" + long)])
         XCTAssertEqual(f.storedNames("ort"), ["a.zip"])
+    }
+
+    /// A name the volume does not take is the fault of that archive: the next one is unpacked (decision 25).
+    func testAnUnusableNameRefusesOnlyItsArchive() throws {
+        let f = try TransferFixture()
+        try f.archive("ort/a.zip", [A.file("o/x"), A.file("o/y")])
+        try f.archive("ort/b.zip", [A.file("Brief.txt", "Hallo")])
+        let root = f.url("ort").path
+        let calls = HookCount()
+        let outcome = try f.finish(f.unpackJob(["ort/a.zip", "ort/b.zip"]) { hooks in
+            hooks.afterItem = {
+                guard calls.next() == 2 else { return }  // o, o/x
+                for name in OwnTree.names(in: root) ?? [] where name.hasPrefix(".finderchen-") {
+                    XCTAssertEqual(mkdir("\(root)/\(name)/o/y", 0o700), 0)  // as if the volume took two names for one
+                }
+            }
+        })
+        XCTAssertNil(outcome.failure)
+        XCTAssertEqual(outcome.archiveRefusals, [ArchiveRefusal(archive: f.url("ort/a.zip"), reason: .nameNotStorable("o/y"))])
+        XCTAssertEqual(outcome.placed, [f.url("ort/Brief.txt")])
+        XCTAssertEqual(f.storedNames("ort"), ["Brief.txt", "a.zip", "b.zip"])
+    }
+
+    /// Its own name has 255 bytes: with a number it does not fit any more.
+    func testATakenNameThatFitsNoNumberRefusesOnlyItsArchive() throws {
+        let f = try TransferFixture()
+        let long = String(repeating: "n", count: 255)
+        try f.archive("ort/a.zip", [A.file(long, "neu")])
+        try f.archive("ort/b.zip", [A.file("Brief.txt")])
+        try f.write("fremd", "ort/" + long)
+        let outcome = try f.finish(f.unpackJob(["ort/a.zip", "ort/b.zip"]))
+        XCTAssertNil(outcome.failure)
+        XCTAssertEqual(outcome.archiveRefusals.map(\.reason), [.nameTooLong(long + " 2")])
+        XCTAssertEqual(outcome.placed, [f.url("ort/Brief.txt")])
+        XCTAssertEqual(f.text("ort/" + long), "fremd")
+        XCTAssertEqual(f.partialLeftovers, [])
+    }
+
+    /// Every archive is in exactly one place of the outcome, however the job ends.
+    func testTheOutcomeNamesWhatWasNotUnpacked() throws {
+        for ending in ["cancel", "failure", "prepare"] {
+            let f = try TransferFixture()
+            try f.archive("ort/kaputt.zip", [damaged("x")])
+            try f.archive("ort/gut.zip", [A.file("Brief.txt")])
+            try f.archive("ort/mitte.zip", [A.file("m"), A.file("n")])
+            try f.archive("letzter/rest.zip", [A.file("r")])
+            let names = ["ort/kaputt.zip", "ort/gut.zip", "ort/mitte.zip", "letzter/rest.zip"]
+            let (root, control, calls) = (f.url("ort").path, f.control, HookCount())
+            if ending == "prepare" { chmod(f.url("letzter").path, 0o500) }
+            let outcome = try f.finish(f.unpackJob(names) { hooks in
+                hooks.afterItem = {
+                    guard calls.next() == 3 else { return }  // the damaged one too, then Brief.txt, then m
+                    if ending == "cancel" { return control.cancel() }
+                    for name in OwnTree.names(in: root) ?? [] where name.hasPrefix(".finderchen-") {
+                        XCTAssertEqual(Darwin.rename("\(root)/\(name)", root + "/weg"), 0)
+                    }
+                }
+            })
+            XCTAssertEqual(outcome.isCancelled, ending == "cancel", ending)
+            XCTAssertEqual(outcome.failure == nil, ending == "cancel", ending)
+            let isEarly = ending == "prepare"
+            XCTAssertEqual(outcome.placed, isEarly ? [] : [f.url("ort/Brief.txt")], ending)
+            XCTAssertEqual(outcome.archiveRefusals.map(\.archive), isEarly ? [] : [f.url("ort/kaputt.zip")], ending)
+            XCTAssertEqual(outcome.notUnpacked, (isEarly ? names : Array(names.suffix(2))).map(f.url), ending)
+        }
+    }
+
+    // MARK: - Companions of the final name
+
+    /// The kernel puts our "._Fotos" over one that lies there, or removes it, when "Fotos" gets its name on a volume that
+    /// keeps attributes in files: one that is no attributes makes the name taken, also in the last moment.
+    func testTheUsersOwnCompanionMakesANameTaken() throws {
+        let attributes = Data([0x00, 0x05, 0x16, 0x07, 0x00, 0x02, 0x00, 0x00])
+        let cases: [(content: Data, mode: mode_t, isInFiles: Bool, isLate: Bool, name: String)] = [
+            (Data("meine Notiz".utf8), 0o600, true, false, "Fotos 2"), (Data("meine Notiz".utf8), 0o600, true, true, "Fotos 2"),
+            (attributes, 0, true, false, "Fotos 2"), (attributes, 0o600, true, false, "Fotos"),
+            (Data("meine Notiz".utf8), 0o600, false, false, "Fotos"),
+        ]
+        for (index, test) in cases.enumerated() {
+            let f = try TransferFixture()
+            try f.archive("ort/Fotos.zip", [A.file("x"), A.file("y")])
+            let companion = f.url("ort/._Fotos")
+            let write: @Sendable () -> Void = {
+                FileManager.default.createFile(
+                    atPath: companion.path, contents: test.content, attributes: [.posixPermissions: Int(test.mode)])
+            }
+            if !test.isLate { write() }
+            let calls = HookCount()
+            let job = f.unpackJob(["ort/Fotos.zip"]) { $0.beforeTakingName = { _ in if test.isLate, calls.next() == 1 { write() } } }
+            job.keepsAttributesInFiles = { _ in test.isInFiles }
+            let outcome = try f.finish(job)
+            XCTAssertEqual(outcome.placed, [f.url("ort/" + test.name)], "case \(index)")
+            chmod(companion.path, 0o600)
+            XCTAssertEqual(try Data(contentsOf: companion), test.content, "case \(index)")
+        }
+    }
+
+    /// A folder or file of ours that was made but could neither be opened nor removed.
+    func testWhatWasMadeAndCannotBeOpenedIsNamed() throws {
+        let f = try TransferFixture()
+        try f.archive("ort/a.zip", [A.file("x"), A.file("y")])
+        try f.write("a", "ort/a.txt")
+        let folder = f.url("ort").path
+        let lock = {
+            for rule in ["everyone deny read,file_inherit,directory_inherit,only_inherit", "everyone deny delete_child"] {
+                XCTAssertEqual(try runTool("/bin/chmod", ["+a", rule, folder]).status, 0)
+            }
+        }
+        for job in [f.unpackJob(["ort/a.zip"]), f.packJob(["ort/a.txt"])] {
+            let outcome = try f.finish(job, between: lock)
+            XCTAssertEqual(try runTool("/bin/chmod", ["-R", "-N", folder]).status, 0)
+            XCTAssertEqual(outcome.failure?.reason, .noPermission)
+            XCTAssertEqual(outcome.leftovers.map { "/ort/" + $0.lastPathComponent }, f.partialLeftovers)
+            XCTAssertEqual(f.partialLeftovers.count, 1)
+            for left in f.partialLeftovers { try FileManager.default.removeItem(at: f.url(left)) }
+        }
     }
 
     func testProgressReachesTheTotals() throws {
@@ -379,6 +495,22 @@ final class UnpackJobTests: XCTestCase {
             try ZipData.start(of: $0, count: 4, from: archive.fd, control: OperationControl())
         }
         XCTAssertEqual(starts, [[1, 2, 3, 4], [1], [7, 7, 7, 7]])
+    }
+
+    /// Like the kernel: native only when the volume says that it can and that it does; anything else gets "._" files.
+    func testWhichVolumesKeepAttributesInFiles() {
+        func volume(valid: Bool, set: Bool) -> vol_capabilities_attr_t {
+            var volume = vol_capabilities_attr_t()
+            let bit = UInt32(VOL_CAP_INT_EXTENDED_ATTR)
+            volume.valid.1 = valid ? bit : ~bit
+            volume.capabilities.1 = set ? bit : ~bit
+            return volume
+        }
+        XCTAssertFalse(FileChecks.keepsAttributesInFiles(volume(valid: true, set: true)))
+        XCTAssertTrue(FileChecks.keepsAttributesInFiles(volume(valid: true, set: false)))
+        XCTAssertTrue(FileChecks.keepsAttributesInFiles(volume(valid: false, set: false)), "silence means in files")
+        XCTAssertTrue(FileChecks.keepsAttributesInFiles(volume(valid: false, set: true)))
+        XCTAssertTrue(FileChecks.keepsAttributesInFiles(nil))
     }
 
     /// The probe for the usual rights must not end up in what the user gets.
@@ -441,10 +573,28 @@ final class CenterUnpackTests: XCTestCase {
         let unpacking = unpack(f, ["ort/a.zip", "dort/b.zip"])
         await fulfillment(of: [hold.reached], timeout: 30)
         XCTAssertEqual(f.job(1)?.action, .unpack(2))
+        XCTAssertEqual(
+            f.job(1)?.places,
+            [f.url("ort/a.zip"), f.url("dort/b.zip"), f.files.folder(of: "ort/a.zip"), f.files.folder(of: "dort/b.zip")])
         for place in ["ort", "dort", "ort/a.zip"] { XCTAssertTrue(f.center.isBusy(on: f.url(place)), place) }
         hold.release()
         _ = await within("unpacked") { await unpacking.value }
         XCTAssertFalse(f.center.isBusy(on: f.url("ort")))
+    }
+
+    func testCancelBeforeTheStartNamesAllArchives() async throws {
+        let f = try CenterFixture()
+        try f.files.archive("ort/a.zip", [A.file("x")])
+        try f.files.archive("dort/b.zip", [A.file("y")])
+        let hold = Hold(expectation(description: "about to prepare"))
+        f.center.hooks.beforePrepare = { _ in hold.wait() }
+        let unpacking = unpack(f, ["ort/a.zip", "dort/b.zip"])
+        await fulfillment(of: [hold.reached], timeout: 30)
+        f.center.cancel(1)
+        let outcome = await within("cancelled") { await unpacking.value }
+        hold.release()
+        XCTAssertEqual(outcome?.isCancelled, true)
+        XCTAssertEqual(outcome?.notUnpacked, [f.url("ort/a.zip"), f.url("dort/b.zip")])
     }
 
     func testWhenAllAreRefusedTheJobEndsWithoutAnEntry() async throws {
@@ -468,10 +618,12 @@ final class CenterUnpackTests: XCTestCase {
         let crashed = PartialNames(installation: "0badc0de", processID: process.processIdentifier)
         let retry = f.files.environment.ownStepRetry(OperationControl())
         let target = ItemPath(f.url("ort"))
-        let folder = try OwnPartial.folder(in: target, partials: crashed, retry: retry, shown: f.url("ort/a.zip"))
+        let folder = try OwnPartial.folder(in: target, partials: crashed, retry: retry, shown: f.url("ort/a.zip"),
+            left: { XCTFail("left: \($0)") })
         try Data("halb".utf8).write(to: folder.item.child("halb.txt").url)
         chmod(folder.item.path, 0o500)
-        let (file, output) = try OwnPartial.file(in: target, partials: crashed, retry: retry, shown: f.url("ort/a.zip"))
+        let (file, output) = try OwnPartial.file(in: target, partials: crashed, retry: retry, shown: f.url("ort/a.zip"),
+            left: { XCTFail("left: \($0)") })
         close(output)
         XCTAssertEqual(Set(f.files.storedNames("ort")), [folder.name, file.name])
 
