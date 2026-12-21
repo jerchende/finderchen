@@ -215,6 +215,9 @@ public struct OperationOutcome: Sendable {
     /// Unpacking only, after a cancel or a failure: the archives of which nothing was unpacked and that are neither
     /// refused nor skipped, in the order asked for: the one the job ended at, and those whose turn did not come.
     public var notUnpacked: [URL] = []
+    /// Packing only: how many of the chosen items lie in the archive. Less than were chosen when the Finder's notes
+    /// (".DS_Store") or the attribute files beside a chosen item stayed out, or when items were skipped.
+    public var packedCount = 0
     /// Packing and unpacking only: hidden files and folders of ours that could not be removed, where they lie now. They
     /// are half-made or empty, never anything of the user's. Also after a success: an unpacked item has then left
     /// its provisional folder, which stayed.

@@ -146,6 +146,7 @@ final class PackJob: ArchiveJob, @unchecked Sendable {
                 partial.item.path, of: partial, in: target, as: archiveName, isFolder: false, shown: shown)
             partial.release()
             recordPlaced(final)
+            outcome.packedCount = packed
         } catch {
             discard(partial)
             throw error

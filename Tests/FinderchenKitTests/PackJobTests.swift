@@ -102,6 +102,18 @@ final class PackJobTests: XCTestCase {
         XCTAssertEqual(treeSnapshot(root), before)
     }
 
+    func testTheOutcomeCountsWhatIsReallyInTheArchive() throws {
+        let f = try TransferFixture()
+        try f.write("eins", "ort/a.txt")
+        try f.write("Notizen", "ort/.DS_Store")
+        try f.write("zwei", "ort/b.txt")
+        let job = f.packJob(["ort/a.txt", "ort/.DS_Store", "ort/b.txt"])
+        let outcome = try f.finish(job)
+        XCTAssertEqual(try f.entries("ort/Archiv.zip"), ["a.txt", "b.txt"])
+        XCTAssertEqual(outcome.packedCount, 2, "three were chosen, the Finder's note stays out")
+        XCTAssertEqual(job.action, .pack(2))
+    }
+
     func testAnEmptyFolderIsAnEntryAndOnlyFinderNotesAreNoArchive() throws {
         let f = try TransferFixture()
         try f.temp.folder("Leer")
