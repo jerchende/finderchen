@@ -128,6 +128,32 @@ final class PackJobTests: XCTestCase {
         XCTAssertEqual(f.storedNames("ort"), [".DS_Store"])
     }
 
+    /// What another job writes at the moment, or a crash left behind, is finderchen's own and hidden from every list:
+    /// it does not get into an archive. Received files are the user's, and only the exact form of the name counts.
+    func testHalfWrittenFilesOfOtherJobsStayOut() throws {
+        let f = try TransferFixture()
+        let names = PartialNames(installation: "0a1b2c3d", processID: 4242)
+        let (file, folder, received) = (names.make(), names.make(), names.make(receiving: true))
+        try f.write("ganz", "ort/a.txt")
+        try f.write("halb", "ort/\(file)")
+        try f.write("halb", "ort/tief/\(folder)/x.txt")
+        try f.write("angekommen", "ort/\(received)/bild.png")
+        try f.write("Name", "ort/.finderchen-notizen.partial")
+
+        XCTAssertNil(try f.finish(f.packJob(["ort"])).failure)
+
+        XCTAssertEqual(
+            Set(try f.entries("ort.zip")),
+            ["ort", "ort/a.txt", "ort/tief", "ort/\(received)", "ort/\(received)/bild.png", "ort/.finderchen-notizen.partial"])
+        let total = Int64("ganz".utf8.count + "angekommen".utf8.count + "Name".utf8.count)
+        XCTAssertEqual(f.progress.last, TransferProgress(items: 1, totalItems: 1, bytes: total, totalBytes: total))
+
+        // Chosen by itself: as a chosen `.DS_Store`.
+        let alone = try f.finish(f.packJob(["ort/\(file)"]))
+        XCTAssertEqual(alone.placed, [])
+        XCTAssertEqual(alone.skipped, [f.url("ort/\(file)")])
+    }
+
     /// The folder the archive grows in is itself packed.
     func testTheArchiveDoesNotPackItself() throws {
         let f = try TransferFixture()

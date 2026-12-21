@@ -36,6 +36,9 @@ public final class PartialNames: @unchecked Sendable {
     /// A folder of received files, by its name.
     static func isReceiving(_ name: String) -> Bool { parse(name)?.isReceiving == true }
 
+    /// A half-written file or folder of any installation, never a folder of received files.
+    static func isPartial(_ name: String) -> Bool { parse(name)?.isReceiving == false }
+
     /// A partial file of this installation whose writer is gone: our own process and not in use, or another
     /// process that is no longer alive. Names of other installations are never leftovers.
     public func isLeftover(_ name: String, isAlive: (Int32) -> Bool) -> Bool {

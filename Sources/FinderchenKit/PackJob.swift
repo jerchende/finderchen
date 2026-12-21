@@ -2,10 +2,10 @@ import Darwin
 import Foundation
 
 /// Packs items into one new ZIP archive in the folder of the first one. Left out are `.DS_Store` files, the "._" files
-/// in which some volumes keep the attributes of the file beside them, as attributes are everywhere, and the archive
-/// itself while it grows, which matters when its folder lies in what is packed. Links are stored as links, never
-/// followed; a hard link is stored like any file; sockets, pipes and devices are asked about and never opened.
-/// Nothing of the sources is ever changed.
+/// in which some volumes keep the attributes of the file beside them, as attributes are everywhere, and finderchen's own
+/// half-written files, which no list shows: this archive while it grows, what another job writes, what a crash left.
+/// Links are stored as links, never followed; a hard link is stored like any file; sockets, pipes and devices are asked
+/// about and never opened. Nothing of the sources is ever changed.
 final class PackJob: ArchiveJob, @unchecked Sendable {
     /// A folder on the way down. Its items are reached through its own descriptor, never by a path that may lead
     /// elsewhere by then.
@@ -40,7 +40,6 @@ final class PackJob: ArchiveJob, @unchecked Sendable {
     private var archiveName = ""
     private var shown = URL(fileURLWithPath: "/")
     private var writer: ZipWriter?
-    private var ownName = ""
     /// The folder last used, open.
     private var current: (identity: Identity, fd: Int32)?
     private var packed = 0
@@ -78,7 +77,7 @@ final class PackJob: ArchiveJob, @unchecked Sendable {
         let leftOut = found.filter { Self.isLeftOut($0.name, $0.info) }
         found.removeAll { Self.isLeftOut($0.name, $0.info) }
         guard let only = found.first else {
-            // Nothing but `.DS_Store` was chosen: no archive without entries, and the user learns why.
+            // Nothing but what is never packed was chosen: no archive without entries, and the user learns why.
             outcome.skipped += leftOut.map(\.item.url)
             throw NothingLeft()
         }
@@ -94,9 +93,10 @@ final class PackJob: ArchiveJob, @unchecked Sendable {
         return (sources.count, try found.reduce(0) { try $0 + size(of: $1.item.path) })
     }
 
-    /// The Finder's notes about a folder. A folder of that name is the user's own.
+    /// The Finder's notes about a folder (a folder of that name is the user's own), and half-written files of
+    /// finderchen. Received files are the user's: their folder is packed.
     private static func isLeftOut(_ name: String, _ info: stat) -> Bool {
-        name == ".DS_Store" && info.st_mode & S_IFMT == S_IFREG
+        name == ".DS_Store" && info.st_mode & S_IFMT == S_IFREG || PartialNames.isPartial(name)
     }
 
     /// The bytes that will be read. What cannot be read counts nothing here and is asked about later.
@@ -129,7 +129,6 @@ final class PackJob: ArchiveJob, @unchecked Sendable {
         var isOpen = true
         do {
             defer { if isOpen { close(output) } }
-            ownName = partial.name
             let writer = ZipWriter(fd: output, control: control, onBytes: { [unowned self] in addBytes($0) })
             self.writer = writer
             for source in sources {
@@ -237,7 +236,7 @@ final class PackJob: ArchiveJob, @unchecked Sendable {
             let listed = try FileChecks.list(item, expected: Identity(info))
             let attributes = FileChecks.attributeFiles(in: item.path, among: listed.map(\.name))
             let names = listed.filter {
-                !Self.isLeftOut($0.name, $0.info) && $0.name != ownName && !attributes.contains($0.name)
+                !Self.isLeftOut($0.name, $0.info) && !attributes.contains($0.name)
             }.map(\.name)
             try writing(item.url) { try writer?.addFolder(path, modified: Self.modified(info), mode: Self.mode(info)) }
             added = .folder(Folder(item: item, path: path, identity: Identity(info), names: names.reversed()))
