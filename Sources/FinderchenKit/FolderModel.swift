@@ -22,36 +22,53 @@ public final class FolderModel {
 
     public typealias Reader = @Sendable (URL) throws -> [FileItem]
     typealias WatcherFactory = @Sendable (URL, @escaping @Sendable () -> Void) -> FolderWatching
+    typealias TreeWatcherFactory = @Sendable (URL, @escaping @Sendable (TreeChange) -> Void) -> FolderWatching
 
     public private(set) var folder: URL
     public private(set) var requestedFolder: URL
     /// See `open(_:sort:orElse:)`.
     private var openFallback: URL?
     public private(set) var state: State = .loaded
-    public private(set) var rows: [FileItem] = []
-    /// Entries of the folder under the current hidden setting, ignoring the filter.
-    public private(set) var totalCount = 0
+    public internal(set) var rows: [FileItem] = []
+    /// Entries of the folder under the current hidden setting, ignoring the filter; while searching, the hits.
+    public internal(set) var totalCount = 0
     /// `st_dev` of `folder` as the read found it, following links; `nil` while it is not known. Lets the window
     /// tell, without file access, that it shows a volume reached through a link.
     public private(set) var folderDevice: Int32?
     /// How the read finds `folderDevice`; tests replace it.
     public var deviceOf: @Sendable (URL) -> Int32? = { Volumes.nearestFolderDevice($0) }
 
-    /// A non-empty filter selects its first match; clearing it keeps the selection.
+    /// A non-empty filter selects its first match; clearing it keeps the selection. Empty while searching.
     public var filter: String = "" {
         didSet {
-            guard !isOpening && filter != oldValue else { return }
+            guard !isOpening && !isSwitchingSearch && filter != oldValue else { return }
+            if search != nil {
+                filter = ""
+                return
+            }
             pendingSelection = nil  // the user typed: their choice from here on
             filterChanged()
         }
     }
 
     public var showHidden: Bool = false {
-        didSet { if !isTransitioning && showHidden != oldValue { recompute() } }
+        didSet {
+            guard showHidden != oldValue else { return }
+            if !isTransitioning { recompute() }
+            if search != nil { searchAgain() }
+        }
     }
 
+    /// While searching, the order of the hits; the folder keeps its own (`folderOrder`) and gets it back at the end.
     public var sort: SortOrder {
-        didSet { if !isOpening && !isTransitioning && sort != oldValue { recompute() } }
+        didSet {
+            guard !isOpening && !isSwitchingSearch && sort != oldValue else { return }
+            if search != nil {
+                searchSortChanged()
+            } else if !isTransitioning {
+                recompute()
+            }
+        }
     }
 
     /// The order a folder is shown in. Used when a folder vanished and its nearest existing
@@ -157,9 +174,24 @@ public final class FolderModel {
     static let calmFactor = 5.0
     static let calmRange: ClosedRange<TimeInterval> = 0.2...3
 
-    private let reader: Reader
+    let reader: Reader
     private let loadingDelay: TimeInterval
     private let makeWatcher: WatcherFactory
+    let makeTreeWatcher: TreeWatcherFactory
+
+    /// The search shown instead of the folder; see `FolderModel+Search.swift`.
+    var search: SearchMode?
+    /// Guards the start of a search after the typing paused: only the newest call starts one.
+    var searchStartToken = 0
+    /// The number of the newest search session.
+    var searchSessions = 0
+    let searchCounters = SearchCounters()
+    /// Set while entering or leaving a search changes filter and order, which must not act then.
+    var isSwitchingSearch = false
+    /// For tests: a lower limit of hits.
+    var searchLimit = NameScan.hitLimit
+    /// For tests: how many search sessions (scans of a text) have started.
+    var scansStartedForTests = 0
 
     private var raw: [FileItem] = []
     private var prepared: Prepared
@@ -193,10 +225,14 @@ public final class FolderModel {
         })
     }
 
-    init(reader: @escaping Reader, loadingDelay: TimeInterval, makeWatcher: @escaping WatcherFactory) {
+    init(
+        reader: @escaping Reader, loadingDelay: TimeInterval, makeWatcher: @escaping WatcherFactory,
+        makeTreeWatcher: @escaping TreeWatcherFactory = { TreeWatcher(root: $0, onChange: $1) }
+    ) {
         self.reader = reader
         self.loadingDelay = loadingDelay
         self.makeWatcher = makeWatcher
+        self.makeTreeWatcher = makeTreeWatcher
         let root = URL(fileURLWithPath: "/", isDirectory: true)
         folder = root
         requestedFolder = root
@@ -206,6 +242,7 @@ public final class FolderModel {
 
     deinit {
         watcherSlot?.stop()
+        search?.session?.stop()
     }
 
     // MARK: - Commands
@@ -214,6 +251,11 @@ public final class FolderModel {
     /// `sort` applies to the new rows only. `fallback` is opened instead of the nearest folder above when `target`
     /// turns out to be gone on this opening (the window at start goes home then); later it plays no part.
     public func open(_ target: URL, sort newSort: SortOrder? = nil, orElse fallback: URL? = nil) {
+        // Every change of folder ends a search; the folder's rows stay until the new ones arrive, as always.
+        if search != nil {
+            leaveSearch()
+            onChange?(.replaced)
+        }
         requestedFolder = target
         openFallback = fallback
         isOpening = true
@@ -230,13 +272,18 @@ public final class FolderModel {
         startLoad(of: target, watch: startWatching(target))
     }
 
+    /// While searching, searches again too.
     public func reload() {
         if isLoading {
             reloadQueued = true
         } else {
             startLoad(of: requestedFolder, watch: nil)
         }
+        if search != nil { searchAgain() }
     }
+
+    /// The order of the folder's rows: while searching, the one from before the search.
+    var folderOrder: SortOrder { search?.folderSort ?? sort }
 
     // MARK: - Loading
 
@@ -247,7 +294,7 @@ public final class FolderModel {
         loadStarted = ProcessInfo.processInfo.systemUptime
         let token = loadToken
         let reader = reader
-        let sort = sort
+        let sort = folderOrder
         let showHidden = showHidden
         let makeWatcher = makeWatcher
         let deviceOf = deviceOf
@@ -285,7 +332,7 @@ public final class FolderModel {
         guard token == loadToken else { return }
         switch outcome {
         case let .loaded(raw, prepared, device):
-            if prepared.sort != sort || prepared.showHidden != showHidden {
+            if prepared.sort != folderOrder || prepared.showHidden != showHidden {
                 prepareAgain(raw, of: target, device: device, token: token)
                 return
             }
@@ -297,7 +344,7 @@ public final class FolderModel {
         case let .failed(error):
             openFallback = nil
             finishLoad {
-                commit(folder: target, raw: [], prepared: Prepared(sort: sort, showHidden: showHidden), state: .failed(error))
+                commit(folder: target, raw: [], prepared: Prepared(sort: folderOrder, showHidden: showHidden), state: .failed(error))
             }
         case let .vanished(nearest):
             if let fallback = openFallback, !fallback.isSamePlace(as: target) {
@@ -305,7 +352,7 @@ public final class FolderModel {
                 open(fallback, sort: sortFor?(fallback))
             } else if nearest.isSamePlace(as: target) {
                 finishLoad {
-                    commit(folder: target, raw: [], prepared: Prepared(sort: sort, showHidden: showHidden), state: .failed(.notFound))
+                    commit(folder: target, raw: [], prepared: Prepared(sort: folderOrder, showHidden: showHidden), state: .failed(.notFound))
                 }
             } else {
                 isLoading = false
@@ -316,7 +363,7 @@ public final class FolderModel {
 
     /// Filter, sort or hidden setting changed while the read was running.
     private func prepareAgain(_ raw: [FileItem], of target: URL, device: Int32?, token: Int) {
-        let sort = sort
+        let sort = folderOrder
         let showHidden = showHidden
         Self.readQueue.async { [weak self] in
             let outcome = Outcome.loaded(
@@ -376,6 +423,8 @@ public final class FolderModel {
 
     private func loadingTookTooLong(token: Int) {
         guard token == loadToken, isLoading, !requestedFolder.isSamePlace(as: folder) else { return }
+        // A search begun while the open was on its way ends with the folder it searched.
+        leaveSearch()
         let before = snapshot()
         folder = requestedFolder
         folderDevice = nil
@@ -394,6 +443,8 @@ public final class FolderModel {
         folder newFolder: URL, raw newRaw: [FileItem], prepared newPrepared: Prepared, state newState: State,
         device: Int32? = nil
     ) {
+        // A search begun while the open was on its way ends with the folder it searched.
+        if !newFolder.isSamePlace(as: folder) { leaveSearch() }
         let before = snapshot()
         let replaced = !newFolder.isSamePlace(as: folder)
         let takesOver = replaced || isTransitioning || awaitingFirstRows
@@ -408,7 +459,7 @@ public final class FolderModel {
         if replaced { storedSelection = [] }
         refilter()
         if takesOver && !filter.isEmpty { selectFirstMatch() }
-        if newState == .loaded { applyPendingSelection(raw: newRaw) }
+        if newState == .loaded && search == nil { applyPendingSelection(raw: newRaw) }
         report(since: before)
     }
 
@@ -428,7 +479,7 @@ public final class FolderModel {
         let token = recomputeToken
         let version = dataVersion
         let raw = raw
-        let sort = sort
+        let sort = folderOrder
         let showHidden = showHidden
         Self.readQueue.async { [weak self] in
             let result = Prepared(raw: raw, sort: sort, showHidden: showHidden)
@@ -449,8 +500,10 @@ public final class FolderModel {
     /// Whether the loaded folder has an item of this name that the rows would show without the filter.
     public func holds(_ name: String) -> Bool { prepared.items.contains { $0.name == name } }
 
-    /// Rows from the prepared names; names that are gone or hidden by the filter leave the selection.
-    private func refilter() {
+    /// Rows from the prepared names; names that are gone or hidden by the filter leave the selection. While searching
+    /// the rows are the hits and this does nothing.
+    func refilter() {
+        guard search == nil else { return }
         totalCount = prepared.items.count
         if filter.isEmpty {
             rows = prepared.items
