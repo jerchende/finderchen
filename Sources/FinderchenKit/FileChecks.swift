@@ -95,11 +95,12 @@ enum FileChecks {
     }
 
     /// Whether the volume keeps no extended attributes itself (ExFAT, FAT): the kernel then puts those of `x` into a
-    /// file `._x` beside it. A volume that does not say counts as one that keeps them.
-    static func keepsAttributesInFiles(_ fd: Int32) -> Bool {
-        guard let volume = capabilities(fd) else { return false }
-        let bit = UInt32(VOL_CAP_INT_EXTENDED_ATTR)
-        return volume.valid.1 & bit != 0 && volume.capabilities.1 & bit == 0
+    /// file `._x` beside it. It does so on every volume that does not say it keeps them, so silence counts as "in files".
+    static func keepsAttributesInFiles(_ fd: Int32) -> Bool { keepsAttributesInFiles(capabilities(fd)) }
+
+    static func keepsAttributesInFiles(_ volume: vol_capabilities_attr_t?) -> Bool {
+        guard let volume else { return true }
+        return volume.valid.1 & volume.capabilities.1 & UInt32(VOL_CAP_INT_EXTENDED_ATTR) == 0
     }
 
     /// The `._x` among the names of a folder that only hold the attributes of their `x`, on a volume that keeps them so.
