@@ -19,6 +19,9 @@ public struct SearchState: Equatable, Sendable {
     public var hits: Int
     public var foldersRead: Int
     public var unreadable: Int
+    /// The hits shown are those of `text`. `false` from the typing of a new text until its scan first delivers: the
+    /// rows are those of the text before, and `hits` counts them.
+    public var showsHitsOfText = true
 }
 
 /// The main thread's part of a search. Everything here is owned by the main thread.
@@ -507,7 +510,7 @@ extension FolderModel {
         guard let search else { return nil }
         return SearchState(
             text: search.text, phase: search.phase, hits: rows.count, foldersRead: search.foldersRead,
-            unreadable: search.unreadable)
+            unreadable: search.unreadable, showsHitsOfText: search.shownText == search.text)
     }
 
     /// Shows the hits of `text` below `folder` instead of the folder: `rows` are the hits, `selection` holds their
@@ -547,6 +550,7 @@ extension FolderModel {
         let token = searchStartToken
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.searchDelay) { [weak self] in
             MainActor.assumeIsolated {
+                self?.searchStartTurnsForTests += 1
                 guard let self, token == self.searchStartToken, let mode = self.search, mode.session == nil else { return }
                 self.startSearchSession(carrying: mode.shownText == mode.text)
             }

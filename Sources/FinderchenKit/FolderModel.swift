@@ -199,6 +199,8 @@ public final class FolderModel {
     var searchNow: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     /// For tests: how many search sessions (scans of a text) have started.
     var scansStartedForTests = 0
+    /// For tests: how many times the pause after the typing of a search text has run out, whether or not it started a scan.
+    var searchStartTurnsForTests = 0
 
     private var raw: [FileItem] = []
     private var prepared: Prepared
