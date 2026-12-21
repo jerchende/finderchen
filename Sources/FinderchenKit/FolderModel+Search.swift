@@ -553,11 +553,20 @@ extension FolderModel {
         }
     }
 
-    /// Shows the folder again, with its selection and order from before the search.
-    public func endSearch() {
+    /// Shows the folder again, with its selection and order from before the search. While searching, its own
+    /// operations did not reload the folder's rows (the window hands those changes to the search), so the folder is
+    /// read again at once, unless the caller opens a folder next (`readingFolder: false`): the rows shown first are
+    /// the old ones, and the read replaces them as soon as it is in.
+    public func endSearch(readingFolder: Bool = true) {
         guard search != nil else { return }
         leaveSearch()
         onChange?(.replaced)
+        if readingFolder { reload() }
+    }
+
+    /// Ends the search without telling `onChange` and without reading: for a window that closes.
+    public func abandonSearch() {
+        leaveSearch()
     }
 
     /// The window changed these folders itself: their hits are read again at once, without waiting for the watcher.
