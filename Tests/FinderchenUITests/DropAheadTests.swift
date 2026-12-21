@@ -107,7 +107,8 @@ final class DropAheadTests: XCTestCase {
     /// The ask ahead for the target under the pointer is answered, and its run is gone, before the pointer's update
     /// decides: the answer waits on the main queue behind that very update. The pointer must not look up again.
     func testAnAnswerNotAppliedYetIsNotAskedForAgainByThePointer() throws {
-        let s = try setup()
+        // No time limit a stalled machine could reach: a time-out would start the pointer's own lookup.
+        let s = try setup { $0.checkTimeout = 30 }
         let drag = s.drag(["b/inner"])
         let drops = s.window.drops
         drops.now = {
@@ -135,12 +136,14 @@ final class DropAheadTests: XCTestCase {
     func testASlowAskAheadStillAnswersThePointerWhoJoinedIt() throws {
         let valve = Valve { $0.standardizedFileURL.path.hasSuffix("/a") }
         defer { valve.open() }
-        let s = try valveSetup(valve, timeout: 1)
+        // The ask ahead gives up after 0.2 s; the pointer's own limit is as long as any wait of the test.
+        let s = try valveSetup(valve, timeout: 30)
         let drag = s.drag(["b/inner"])
         let drops = s.window.drops
+        drops.aheadTimeLimit = 0.2
         _ = drops.update(drag, target: s.url("a"))
         // The ask ahead for "a" is held; its time-out comes and is applied.
-        waitUntil { drops.runningAhead(drag) == 0 && drops.finishedChecks(drag) >= 1 }
+        waitUntil { drops.runningAhead(drag) == 0 }
         valve.open()
         waitUntil { drops.update(drag, target: s.url("a")) == .move }
     }

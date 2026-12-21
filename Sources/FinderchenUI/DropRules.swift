@@ -110,6 +110,8 @@ final class DropCoordinator {
     /// At most this many asks ahead run at once: many at once compete for the disk and each runs out of time
     /// (a drag of 3000 files lost a quarter of its targets with 64 at once).
     static let aheadWidth = 4
+    /// The time limit of an ask ahead; nil: that of `Services.checkTimeout`, as for the pointer's own ask. Tests set it.
+    var aheadTimeLimit: TimeInterval?
     /// After this long without an update the drag counts as ended or gone from the window.
     var updateGap: TimeInterval = 1
     /// The clock of `updateGap`; tests replace it.
@@ -299,7 +301,7 @@ final class DropCoordinator {
         let isFolder = services.folderExists
         let promised = drag.promises > 0
         let cancel = drag.checks.request(
-            key, timeout: services.checkTimeout,
+            key, timeout: ahead ? (aheadTimeLimit ?? services.checkTimeout) : services.checkTimeout,
             work: {
                 // For promises only the target is looked at: it is there and a folder.
                 if promised { return isFolder(target) ? Facts(sources: [], sameVolume: true, targetIsInside: false) : nil }
@@ -313,6 +315,8 @@ final class DropCoordinator {
                     case let .value(facts): drag.facts[key] = .some(facts)
                     case .timedOut where ahead:
                         if drag.pointerAsked.contains(key) {
+                            // Second lookup only if the worker finished after this ask's timer took its waiter but
+                            // before this block ran: allowed, it follows a time-out and the target still gets an answer.
                             // The pointer is waiting on this ask: its own request starts now. The lookup is kept
                             // while it runs, so this joins it (no second one) and gets a full time limit.
                             if self?.drag === drag { self?.startLookup(drag, target: target, ahead: false) }
