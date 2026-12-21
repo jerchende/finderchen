@@ -218,6 +218,10 @@ final class HitCommandTests: XCTestCase {
         XCTAssertTrue(s.exists("a/x1.txt"))
         XCTAssertTrue(s.keys.contains("a/x1.txt"), "still a hit, and shown when the next field opens")
         XCTAssertEqual(s.list.selectedItems.map(\.key), ["b/x.txt"])
+        // Nothing of the rename selects anything after Tab chose b.
+        waitUntil { !s.model.hasSelectionWish }
+        drainMainQueue()
+        XCTAssertEqual(s.list.selectedItems.map(\.key), ["b/x.txt"], "only what Tab chose")
 
         let second = try XCTUnwrap(s.window.renameSession)
         second.settleLimitForTests = 600
@@ -227,6 +231,8 @@ final class HitCommandTests: XCTestCase {
         waitUntil { s.window.renameSession?.item.key == "c/x.txt" && s.window.renameSession?.phase == .editing }
         XCTAssertTrue(s.exists("b/anders.md"))
         XCTAssertEqual(Set(s.keys), ["a/x1.txt", "c/x.txt"])
+        waitUntil { !s.model.hasSelectionWish }
+        drainMainQueue()
         XCTAssertEqual(s.model.selection, ["c/x.txt"], "only what Tab chose")
         escape(try XCTUnwrap(s.window.renameSession))
         XCTAssertNil(s.window.renameSession)
