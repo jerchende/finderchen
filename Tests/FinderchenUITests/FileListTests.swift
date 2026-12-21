@@ -502,6 +502,71 @@ final class FileListTests: XCTestCase {
         XCTAssertEqual(h.selectedNames, ["datei 0697.txt"])
     }
 
+    private func isWhollyInSight(_ name: String, _ h: Harness) -> Bool {
+        guard let row = h.list.items.firstIndex(where: { $0.name == name }) else { return false }
+        let rect = h.list.table.rect(ofRow: row)
+        return Double(rect.minY) >= h.list.scrollY - 0.5 && Double(rect.maxY) <= h.list.scrollY + rowsHeight(h) + 0.5
+    }
+
+    /// The height of the part of the list that shows rows.
+    private func rowsHeight(_ h: Harness) -> Double {
+        guard let clip = h.list.table.enclosingScrollView?.contentView else { return 0 }
+        return Double(clip.bounds.height - clip.contentInsets.top - clip.contentInsets.bottom)
+    }
+
+    /// Hits that stream in above a chosen row at the top of the list do not push it out of sight.
+    func testAChosenRowInSightStaysInSight() {
+        let many = (0..<100).map { file(String(format: "datei %04d.txt", $0)) }
+        let h = Harness(many)
+        h.open(waitingFor: 100)
+        h.list.table.selectRowIndexes([0], byExtendingSelection: false)
+        for count in stride(from: 5, through: 60, by: 5) {
+            h.content.value = (0..<count).map { file(String(format: "aaa %04d.txt", $0)) } + many
+            h.model.reload()
+            h.wait { h.model.rows.count == 100 + count }
+            XCTAssertTrue(isWhollyInSight("datei 0000.txt", h), "\(count) rows above")
+            XCTAssertEqual(h.selectedNames, ["datei 0000.txt"])
+            if count == 5 { XCTAssertEqual(h.list.scrollY, 0, accuracy: 0.5, "it is in sight without scrolling") }
+        }
+    }
+
+    /// Of several chosen rows the first one in sight stays there; one above does not pull the list back.
+    func testOfSeveralChosenRowsTheFirstInSightStays() {
+        let (h, many) = scrolledAway(from: "datei 0002.txt")
+        let top = h.list.table.row(at: NSPoint(x: 1, y: h.list.scrollY))
+        let chosen = many[top + 4].name
+        h.list.table.selectRowIndexes([2, top + 4], byExtendingSelection: false)
+        let stem = many[top + 2].name.dropLast(4)
+        h.content.value = many + (0..<100).map { file("\(stem) \($0).txt") }
+        h.model.reload()
+        h.wait { h.model.rows.count == 1100 }
+        XCTAssertTrue(isWhollyInSight(chosen, h))
+        XCTAssertFalse(isInSight("datei 0002.txt", h))
+        XCTAssertEqual(h.selectedNames, ["datei 0002.txt", chosen])
+    }
+
+    /// A chosen row that is cut off at the edge of the list is no reason to move it.
+    func testAChosenRowPartlyInSightDoesNotMoveTheList() {
+        let (h, many) = scrolledAway(from: "datei 0002.txt")
+        let table = h.list.table
+        for atTheTop in [true, false] {
+            h.content.value = many
+            h.model.reload()
+            h.wait { h.model.rows.count == 1000 }
+            let row = 300
+            h.list.scrollY = Double(table.rect(ofRow: row).midY) - (atTheTop ? 0 : rowsHeight(h))
+            table.selectRowIndexes([row], byExtendingSelection: false)
+            let before = h.list.scrollY
+            for count in 1...3 {
+                h.content.value = (0..<count).map { file("aaa \($0).txt") } + many
+                h.model.reload()
+                h.wait { h.model.rows.count == 1000 + count }
+                XCTAssertEqual(
+                    h.list.scrollY, before + Double(count) * ListMetrics.rowHeight, accuracy: 0.5, "top: \(atTheTop), \(count)")
+            }
+        }
+    }
+
     /// What the user asks for still brings the chosen row into sight.
     func testAReasonStillScrollsToTheSelection() {
         // Another order.

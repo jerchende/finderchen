@@ -329,11 +329,11 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             applyModelSelection()
         case .updated:
             // Rows that come or go (hits of a search, changes on disk) do not move what is in sight. The list goes to
-            // the selection when the user filtered or sorted, when the model selected something new (an item that was
-            // placed, renamed or brought back), and to keep an open rename field in sight.
-            let isRenamingInSight = table.topmost.map { table.visibleRect.intersects($0.frame) } ?? false
-            var scrolls = changingFilter || isRenamingInSight
-                || !model.selection.isSubset(of: Set(selectedItems.map(\.key)))
+            // the selection when the user filtered or sorted, and when the model selected something new (an item that
+            // was placed, renamed or brought back). Otherwise a chosen row in sight, with or without a rename field,
+            // stays in sight.
+            let inSight = selectedInSight()
+            var scrolls = changingFilter || !model.selection.isSubset(of: Set(selectedItems.map(\.key)))
             if items != model.rows {
                 // Typing a filter shows a different list; there is no position to keep.
                 let anchor = changingFilter ? nil : captureAnchor()
@@ -347,6 +347,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
                 }
             }
             applyModelSelection(scrolling: scrolls)
+            if !scrolls { keepInSight(inSight) }
         case .state:
             // Return and Space must never act on rows the model considers unselected.
             applyModelSelection()
@@ -455,6 +456,33 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         table.selectRowIndexes(indexes, byExtendingSelection: false)
         syncing = false
         if scrolling, let first = indexes.first { table.scrollRowToVisible(first) }
+    }
+
+    /// The chosen rows in sight, by key, each with the height that shows.
+    private func selectedInSight() -> [String: CGFloat] {
+        let visible = table.rows(in: table.visibleRect)
+        var heights: [String: CGFloat] = [:]
+        for row in visible.location..<(visible.location + visible.length) where row < items.count && table.isRowSelected(row) {
+            let height = visibleHeight(ofRow: row)
+            if height > 0 { heights[items[row].key] = height }
+        }
+        return heights
+    }
+
+    /// Scrolls to the first chosen row that was in sight, if less of it shows now. At the top of the list, and between
+    /// the first visible row and a chosen one, new rows push it down. One that was cut off already stays as it is.
+    private func keepInSight(_ before: [String: CGFloat]) {
+        guard !before.isEmpty,
+              let row = table.selectedRowIndexes.first(where: { $0 < items.count && before[items[$0].key] != nil }),
+              let height = before[items[row].key], visibleHeight(ofRow: row) < height - 0.5
+        else { return }
+        table.scrollRowToVisible(row)
+    }
+
+    private func visibleHeight(ofRow row: Int) -> CGFloat {
+        let rect = table.rect(ofRow: row)
+        let bottom = clipView.bounds.maxY - clipView.contentInsets.bottom
+        return max(min(rect.maxY, bottom) - max(rect.minY, CGFloat(scrollY)), 0)
     }
 
     func refreshSortIndicator() {
