@@ -203,7 +203,6 @@ final class ZipReadTests: XCTestCase {
         let directoryAndEnd = layout.bytes.count - Int(layout.directoryOffset)
         let bound = 65_557 + directoryAndEnd + 3 * (30 + 1)
         XCTAssertLessThanOrEqual(total, bound, "\(total) bytes read of \(layout.bytes.count)")
-        print("Opening an archive of \(layout.bytes.count) bytes read \(total) bytes (bound \(bound))")
     }
 
     /// False end records in the tail, each with a ZIP64 locator that points far before it, cost a few bytes each.

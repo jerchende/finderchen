@@ -112,7 +112,8 @@ public enum ZipData {
                     try give(UnsafeRawBufferPointer(start: stream.output, count: step.produced))
                 }
                 if step.ended { break }
-                // Neither input taken nor output made: a stream that is cut short would loop here for ever.
+                // No archive is known to get here: with `finalize` a stream that is cut short is an error above.
+                // A decoder that neither takes input nor makes output must still not loop for ever.
                 if step.consumed == 0, step.produced == 0 { throw ZipDamage.badData }
             }
         }
