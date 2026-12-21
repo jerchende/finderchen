@@ -259,7 +259,8 @@ struct DirectoryLocation {
     {
         guard recordOffset >= ZipFormat.zip64LocatorSize else { return nil }
         let locatorOffset = recordOffset - ZipFormat.zip64LocatorSize
-        var locator = FieldReader(try source.bytes(at: locatorOffset, count: ZipFormat.zip64LocatorSize))
+        // Exact reads: many false end records in the tail would each move a window to the ZIP64 record and back.
+        var locator = FieldReader(try source.exactBytes(at: locatorOffset, count: ZipFormat.zip64LocatorSize)[...])
         guard try locator.u32() == ZipFormat.zip64Locator else { return nil }
         let recordDisk = try locator.u32()
         let zip64Offset = try locator.u64()
@@ -268,7 +269,7 @@ struct DirectoryLocation {
 
         let fixedEnd = try rangeEnd(zip64Offset, ZipFormat.zip64EndRecordSize, within: source.size, else: .truncated)
         guard fixedEnd <= locatorOffset else { throw ZipDamage.badHeader }
-        var record = FieldReader(try source.bytes(at: zip64Offset, count: ZipFormat.zip64EndRecordSize))
+        var record = FieldReader(try source.exactBytes(at: zip64Offset, count: ZipFormat.zip64EndRecordSize)[...])
         guard try record.u32() == ZipFormat.zip64EndRecord else { throw ZipDamage.badHeader }
         let recordSize = try record.u64()
         guard recordSize >= ZipFormat.zip64EndRecordSize - 12 else { throw ZipDamage.badHeader }
@@ -334,8 +335,8 @@ enum LocalHeader {
 }
 
 /// Bytes of an archive by offset, never at or past `size`: through a window for records that lie side by side
-/// (the directory), exactly as asked for records spread over the archive (local headers). Callers ask for small
-/// counts only (a header with its name and extra fields).
+/// (the directory), exactly as asked for records spread over the archive (local headers, ZIP64 end records).
+/// Callers ask for small counts only (a header with its name and extra fields).
 struct ArchiveSource {
     let fd: Int32
     let size: UInt64
@@ -349,7 +350,7 @@ struct ArchiveSource {
         self.size = size
     }
 
-    /// Exactly these bytes, without the window: a local header costs what it holds, not 64 KB.
+    /// Exactly these bytes, without the window: a record costs what it holds, not 64 KB.
     func exactBytes(at offset: UInt64, count: UInt64) throws -> [UInt8] {
         _ = try rangeEnd(offset, count, within: size, else: .truncated)
         onRead?(offset, Int(count))

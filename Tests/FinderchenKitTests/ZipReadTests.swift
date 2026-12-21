@@ -206,6 +206,20 @@ final class ZipReadTests: XCTestCase {
         print("Opening an archive of \(layout.bytes.count) bytes read \(total) bytes (bound \(bound))")
     }
 
+    /// False end records in the tail, each with a ZIP64 locator that points far before it, cost a few bytes each.
+    func testManyFalseEndRecordsAreCheckedWithSmallReads() throws {
+        let temp = try TempFolder()
+        let count = 100
+        let falseEnd = locator(at: 0, disks: 1) + ZipBuilder(entries: []).bytes
+        let bytes = [UInt8](repeating: 0, count: 128 * 1024) + Array(repeating: falseEnd, count: count).joined() + [0]
+        let (_, archive) = try archiveFile(bytes, in: temp.url)
+        var total = 0
+        XCTAssertThrowsError(
+            try ZipDirectory.read(fd: archive.fd, size: archive.size, onRead: { _, length in total += length })
+        ) { XCTAssertEqual($0 as? ZipDamage, .noDirectory) }
+        XCTAssertLessThanOrEqual(total, 65_557 + count * (20 + 56 + 4), "bytes read")
+    }
+
     func testKindsAndModes() throws {
         let temp = try TempFolder()
         var link = ZipBuilder.Entry.stored("link", "target")
