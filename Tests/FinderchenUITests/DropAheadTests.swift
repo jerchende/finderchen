@@ -113,10 +113,12 @@ final class DropAheadTests: XCTestCase {
         drops.now = {
             // Called by the update once an ask ahead is running (not yet while the asks are only queued): hold the
             // main thread, without running its queue, until that lookup has ended.
-            if drops.runningAhead(drag) >= 1 {
+            // All of them (the count is stable while the main thread is held), so the one for "a" is done for sure.
+            let running = drops.runningAhead(drag)
+            if running >= 1 {
                 let deadline = Date().addingTimeInterval(30)
-                while drops.finishedChecks(drag) < 1 && Date() < deadline { Thread.sleep(forTimeInterval: 0.001) }
-                XCTAssertGreaterThanOrEqual(drops.finishedChecks(drag), 1, "the lookup ended")
+                while drops.finishedChecks(drag) < running && Date() < deadline { Thread.sleep(forTimeInterval: 0.001) }
+                XCTAssertGreaterThanOrEqual(drops.finishedChecks(drag), running, "the lookups ended")
             }
             return ProcessInfo.processInfo.systemUptime
         }
@@ -128,9 +130,23 @@ final class DropAheadTests: XCTestCase {
         XCTAssertNotEqual(drops.update(drag, target: s.url("a")), [], "and the answer is in")
     }
 
-    /// The pointer's own ask joined an ask ahead that then runs out of time: its time-out is the answer, so the
-    /// target is not left without one.
-    func testAPointerTargetWhoseAskAheadRunsOutGetsTheTimeOutAnswer() throws {
+    /// The pointer got to a target while its ask ahead ran, and that ask runs out of time: the pointer's own budget
+    /// starts then, and the lookup, slow but alive, still answers it.
+    func testASlowAskAheadStillAnswersThePointerWhoJoinedIt() throws {
+        let valve = Valve { $0.standardizedFileURL.path.hasSuffix("/a") }
+        defer { valve.open() }
+        let s = try valveSetup(valve, timeout: 1)
+        let drag = s.drag(["b/inner"])
+        let drops = s.window.drops
+        _ = drops.update(drag, target: s.url("a"))
+        // The ask ahead for "a" is held; its time-out comes and is applied.
+        waitUntil { drops.runningAhead(drag) == 0 && drops.finishedChecks(drag) >= 1 }
+        valve.open()
+        waitUntil { drops.update(drag, target: s.url("a")) == .move }
+    }
+
+    /// The same, but the lookup never answers: the pointer's own time-out is the answer, once, for the drag.
+    func testAPointerTargetWhoseLookupNeverAnswersEndsInTheTimeOutAnswer() throws {
         let valve = Valve { $0.standardizedFileURL.path.hasSuffix("/a") }
         defer { valve.open() }
         let s = try valveSetup(valve, timeout: 0.3)
@@ -139,7 +155,6 @@ final class DropAheadTests: XCTestCase {
         waitUntil { !s.window.drops.isAskingAny(drag) }
         XCTAssertEqual(s.window.drops.update(drag, target: s.url("a")), [], "nothing is offered for a time-out")
         XCTAssertFalse(s.window.drops.isAskingAny(drag), "and nothing asks again for this drag")
-        valve.open()
     }
 
     func testATargetWhoseFactsAreInIsOfferedInTheSameCall() throws {

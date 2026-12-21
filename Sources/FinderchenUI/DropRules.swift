@@ -212,7 +212,7 @@ final class DropCoordinator {
         return drag.runningAhead.count
     }
 
-    /// How many lookups of this drag have ended and handed their answer on, whether or not it is applied yet; for tests.
+    /// How many lookups of this drag have ended, their answers used or ignored, applied yet or not; for tests.
     func finishedChecks(_ info: NSDraggingInfo) -> Int {
         guard let drag, drag.sequence == info.draggingSequenceNumber else { return 0 }
         return drag.checks.finishedForTests
@@ -270,10 +270,12 @@ final class DropCoordinator {
 
     private func isEjecting(_ url: URL) -> Bool { sidebar.ejectionRefusal(for: url) != nil }
 
-    /// Starts the lookup for `target`: ahead once per drag until it is answered, under the pointer once per drag
-    /// unless an ask ahead for it is still on its way (then that one answers for both).
-    /// A time-out of an ask ahead is no answer: the target is asked again when the pointer gets there. A time-out
-    /// under the pointer is kept for the drag, as always. The answer comes back to the main thread.
+    /// Starts the lookup for `target`: ahead once per drag until it is answered, under the pointer once per drag.
+    /// While an ask ahead for the target is on its way the pointer starts nothing: that answer, even if finished
+    /// and not applied yet, is its answer, and if the ask ahead runs out of time the pointer's own request starts
+    /// then, joins the lookup if it still runs, and has a full time limit from there. A time-out of an ask ahead
+    /// is no answer for a target the pointer did not reach: it is asked again when the pointer gets there. A
+    /// time-out under the pointer is kept for the drag, as always. The answer comes back to the main thread.
     private func ask(_ drag: Drag, target: URL, ahead: Bool) {
         let key = Self.key(target)
         if ahead {
@@ -284,10 +286,14 @@ final class DropCoordinator {
             drag.asked.insert(key)
             drag.pendingAhead.removeAll { Self.key($0) == key }
             // An ask ahead is on its way, answered or not: its answer may be finished and wait on the main queue
-            // behind this very call, and a second lookup would read the same facts again. Its outcome is the
-            // pointer's answer, a time-out too (see below).
+            // behind this very call, and a second lookup would read the same facts again.
             if drag.runningAhead.contains(key) { return }
         }
+        startLookup(drag, target: target, ahead: ahead)
+    }
+
+    private func startLookup(_ drag: Drag, target: URL, ahead: Bool) {
+        let key = Self.key(target)
         let addresses = drag.addresses
         let sameVolume = services.sameVolume
         let isFolder = services.folderExists
@@ -306,8 +312,13 @@ final class DropCoordinator {
                     switch outcome {
                     case let .value(facts): drag.facts[key] = .some(facts)
                     case .timedOut where ahead:
-                        // The pointer joined this ask: its time-out is the answer, as for the pointer's own ask.
-                        if drag.pointerAsked.contains(key) { drag.facts[key] = .some(nil) } else { drag.asked.remove(key) }
+                        if drag.pointerAsked.contains(key) {
+                            // The pointer is waiting on this ask: its own request starts now. The lookup is kept
+                            // while it runs, so this joins it (no second one) and gets a full time limit.
+                            if self?.drag === drag { self?.startLookup(drag, target: target, ahead: false) }
+                        } else {
+                            drag.asked.remove(key)
+                        }
                     case .timedOut: drag.facts[key] = .some(nil)
                     }
                     if ahead {
