@@ -81,25 +81,21 @@ final class ZipReadTests: XCTestCase {
         XCTAssertEqual(read.entries.map(\.path), ["\u{1F98A}.txt", "\u{00FC}.t"])
     }
 
-    func testUnicodePathFieldWithMatchingCRC() throws {
+    /// Decision 29 keeps the name's bytes: a field that offers another text is not taken.
+    func testUnicodePathFieldIsIgnored() throws {
         let temp = try TempFolder()
         let raw: [UInt8] = [0x4D, 0x81, 0x6C, 0x6C, 0x65, 0x72]
-        func entry(crc: UInt32) -> ZipBuilder.Entry {
-            var entry = ZipBuilder.Entry.stored("x", "a")
-            entry.name = raw
-            var field = FieldWriter()
-            field.u16(0x7075)
-            field.u16(UInt16(5 + "Mädchen".utf8.count))
-            field.raw([1])
-            field.u32(crc)
-            field.raw(Array("Mädchen".utf8))
-            entry.centralExtra = field.bytes
-            return entry
-        }
-        let good = try archiveFile(ZipBuilder(entries: [entry(crc: crc(raw))]).bytes, in: temp.url, name: "1.zip")
-        XCTAssertEqual(try good.archive.directory().entries.first?.path, "Mädchen")
-        let stale = try archiveFile(ZipBuilder(entries: [entry(crc: crc(raw) ^ 1)]).bytes, in: temp.url, name: "2.zip")
-        XCTAssertEqual(try stale.archive.directory().entries.first?.path, "M\u{00FC}ller", "a field for another name")
+        var entry = ZipBuilder.Entry.stored("x", "a")
+        entry.name = raw
+        var field = FieldWriter()
+        field.u16(0x7075)
+        field.u16(UInt16(5 + "../evil".utf8.count))
+        field.raw([1])
+        field.u32(crc(raw))
+        field.raw(Array("../evil".utf8))
+        entry.centralExtra = field.bytes
+        let read = try archiveFile(ZipBuilder(entries: [entry]).bytes, in: temp.url).archive.directory()
+        XCTAssertEqual(read.entries.first?.path, "M\u{00FC}ller")
     }
 
     func testDatesAreUTCFromExtraFieldsElseLocalDOSTime() throws {
@@ -135,6 +131,19 @@ final class ZipReadTests: XCTestCase {
         calendar.timeZone = .current
         let local = calendar.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 14, minute: 34, second: 56))
         XCTAssertEqual(read.entries.map(\.modified), [SampleTree.oldDate, SampleTree.oldDate, local])
+    }
+
+    /// "/" and a combining or prepended character form one Swift Character; the format knows only bytes.
+    func testSlashesAreFoundInTheBytes() throws {
+        let temp = try TempFolder()
+        let names = ["x\u{600}/", "y\u{600}//", "a/\u{301}b", "c\u{600}/d"]
+        let read = try archiveFile(ZipBuilder(entries: names.map { .stored($0, "") }).bytes, in: temp.url)
+            .archive.directory()
+        XCTAssertEqual(read.entries.map(\.kind), [.folder, .folder, .file, .file])
+        XCTAssertEqual(read.entries.map { Array($0.path.utf8) }, ["x\u{600}", "y\u{600}", "a/\u{301}b", "c\u{600}/d"].map { Array($0.utf8) })
+        XCTAssertEqual(
+            read.entries.map { $0.pathParts.map { Array($0.utf8) } },
+            [["x\u{600}"], ["y\u{600}"], ["a", "\u{301}b"], ["c\u{600}", "d"]].map { $0.map { Array($0.utf8) } })
     }
 
     func testKindsAndModes() throws {

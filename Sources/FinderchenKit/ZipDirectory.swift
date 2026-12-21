@@ -82,12 +82,14 @@ public struct ZipDirectory: Sendable {
             }
             guard disk == 0 else { throw ZipDamage.badHeader }
 
-            var path = ZipNames.decode(
-                rawName, flags: flags, unicodePath: extras.first { $0.id == ZipFormat.unicodePathExtra }?.data)
+            // On bytes: a "/" may be part of a larger Swift Character (see `ZipEntry.pathParts`).
+            var nameBytes = rawName[...]
+            while nameBytes.last == 0x2F { nameBytes.removeLast() }
+            let path = ZipNames.decode(Array(nameBytes))
             let unixMode =
                 ZipFormat.unixHosts.contains(UInt8(madeBy >> 8)) ? UInt16(truncatingIfNeeded: external >> 16) : 0
             let kind: ZipEntry.Kind
-            if path.hasSuffix("/") {
+            if rawName.last == 0x2F {
                 kind = .folder
             } else if unixMode & 0o170000 == 0o120000 {
                 kind = .link
@@ -96,7 +98,6 @@ public struct ZipDirectory: Sendable {
             } else {
                 kind = .file
             }
-            while path.hasSuffix("/") { path.removeLast() }
 
             entries.append(
                 ZipEntry(

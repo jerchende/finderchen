@@ -8,15 +8,16 @@ import zlib
 public struct ZipEntry: Equatable, Sendable {
     public enum Kind: Sendable { case file, folder, link }
 
-    /// The name decoded (see `ZipNames.decode`), parts separated by "/", without the "/" that marks a folder.
+    /// `rawName` without its trailing "/" bytes, decoded (see `ZipNames`). Split it with `pathParts` only.
     public var path: String
     /// The name's bytes as the central directory holds them.
     public var rawName: [UInt8]
-    /// Folder by a name ending in "/", link or folder by the Unix type of an entry made on Unix.
+    /// Folder by a name whose last byte is "/", link or folder by the Unix type of an entry made on Unix.
     public var kind: Kind
     /// Unix permission bits (`0o7777`), when the entry was made on Unix and carries them.
     public var mode: UInt16?
-    /// From the extended timestamp (`0x5455`, UTC) when there is one, else the DOS time read as local time.
+    /// From the extended timestamp (`0x5455`, UTC), else Info-ZIP's older Unix field (`0x5855`, UTC), else the
+    /// DOS time read as local time.
     public var modified: Date
     public var method: UInt16
     public var flags: UInt16
@@ -24,6 +25,12 @@ public struct ZipEntry: Equatable, Sendable {
     public var compressedSize: UInt64
     public var size: UInt64
     public var localHeaderOffset: UInt64
+
+    /// The parts of `path` between "/" bytes, empty parts kept. Split on the byte 0x2F, never on Characters:
+    /// Swift fuses a "/" with a following combining mark or a preceding prepend character into one Character, so
+    /// `String.split(separator: "/")` misses that "/", while every unpacker and the file system see a separator.
+    /// Compare parts with "." and ".." by their `utf8` as well: `==` on Strings is canonical equivalence.
+    public var pathParts: [String] { ZipNames.parts(path) }
 
     /// Traditional (bit 0) or strong (bit 6) encryption: such data cannot be unpacked here.
     public var isEncrypted: Bool { flags & 0x0001 != 0 || flags & 0x0040 != 0 }
@@ -78,7 +85,6 @@ enum ZipFormat {
     /// Info-ZIP's older Unix field: access and modification time (UTC). `ditto` reads only this one and takes
     /// DOS time an hour off in summer without it.
     static let unixExtra: UInt16 = 0x5855
-    static let unicodePathExtra: UInt16 = 0x7075
 
     static let utf8Flag: UInt16 = 0x0800
     static let descriptorFlag: UInt16 = 0x0008
@@ -195,29 +201,23 @@ func rangeEnd(_ offset: UInt64, _ length: UInt64, within limit: UInt64, else dam
 
 // MARK: - Names
 
-/// Name encoding: written as NFC UTF-8 with the UTF-8 flag (bit 11) when not plain ASCII; read as UTF-8 when
-/// flagged, else from an Info-ZIP Unicode path field whose CRC matches the name, else as UTF-8 when the bytes
-/// are valid UTF-8 (byte for byte, so NFD stays NFD), else as CP437 as the format prescribes.
+/// Name encoding: written as NFC UTF-8 with the UTF-8 flag (bit 11) when not plain ASCII; read from the name's
+/// bytes alone (decision 29): as UTF-8 when flagged or when the bytes are valid UTF-8 (byte for byte, so NFD
+/// stays NFD), else as CP437 as the format prescribes. Fields that offer another name (Info-ZIP's `0x7075`) are
+/// ignored: their text could differ from the bytes every other check sees.
 enum ZipNames {
     static func encode(_ name: String) -> (bytes: [UInt8], flags: UInt16) {
         let bytes = Array(name.precomposedStringWithCanonicalMapping.utf8)
         return (bytes, bytes.contains { $0 >= 0x80 } ? ZipFormat.utf8Flag : 0)
     }
 
-    static func decode(_ raw: [UInt8], flags: UInt16, unicodePath: ArraySlice<UInt8>?) -> String {
-        if flags & ZipFormat.utf8Flag == 0, let unicodePath, let name = unicodeName(unicodePath, raw: raw) {
-            return name
-        }
-        return String(validating: raw, as: UTF8.self) ?? cp437(raw)
+    static func decode(_ raw: [UInt8]) -> String {
+        String(validating: raw, as: UTF8.self) ?? cp437(raw)
     }
 
-    /// The Info-ZIP Unicode path field: version 1, CRC-32 of the header's name, the name in UTF-8.
-    private static func unicodeName(_ field: ArraySlice<UInt8>, raw: [UInt8]) -> String? {
-        var reader = FieldReader(field)
-        guard (try? reader.take(1))?.first == 1, let crc = try? reader.u32(), crc == ZipCRC.of(raw) else {
-            return nil
-        }
-        return String(validating: field.suffix(reader.remaining), as: UTF8.self)
+    /// Splits at the byte "/": lossless, because 0x2F never occurs inside a multi-byte UTF-8 sequence.
+    static func parts(_ path: String) -> [String] {
+        path.utf8.split(separator: 0x2F, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
     }
 
     static func cp437(_ raw: [UInt8]) -> String {

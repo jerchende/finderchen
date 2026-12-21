@@ -323,13 +323,14 @@ private struct Header {
         _ path: String, method: UInt16, kind: mode_t, mode: UInt16, modified: Date, offset: UInt64,
         threshold: UInt64, smallLimit: UInt64, dosTime: DOSTime
     ) throws {
-        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
-        let checked = kind == S_IFDIR ? parts.dropLast() : parts[...]
-        guard !path.contains("\0"), !checked.isEmpty, checked.allSatisfy({ !["", ".", ".."].contains($0) }) else {
-            throw ZipWriteError.badName
-        }
         (name, flags) = ZipNames.encode(path)
-        guard name.count <= 0xFFFF else { throw ZipWriteError.badName }
+        // On the bytes that go into the archive: a "/" may be part of a larger Swift Character.
+        let parts = name.split(separator: 0x2F, omittingEmptySubsequences: false)
+        let checked = kind == S_IFDIR ? parts.dropLast() : parts[...]
+        let unsafe: [[UInt8]] = [[], [0x2E], [0x2E, 0x2E]]
+        guard !name.contains(0), name.count <= 0xFFFF, !checked.isEmpty,
+            checked.allSatisfy({ part in !unsafe.contains { part.elementsEqual($0) } })
+        else { throw ZipWriteError.badName }
         self.method = method
         (time, date) = dosTime.fields(modified)
         let permissions = UInt32(mode & 0o7777)

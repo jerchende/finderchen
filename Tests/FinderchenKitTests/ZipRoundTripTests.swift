@@ -285,7 +285,8 @@ final class ZipRoundTripTests: XCTestCase {
         let fd = open(temp.url.appendingPathComponent("a.zip").path, O_RDWR | O_CREAT | O_EXCL, 0o644)
         defer { close(fd) }
         let writer = ZipWriter(fd: fd, control: OperationControl(), onBytes: { _ in })
-        for name in ["", "/abs", "a//b", "a/./b", "../a", "a/..", "a\0b", "a/", String(repeating: "x", count: 65_536)] {
+        let fused = ["../\u{301}x", "x/\u{600}/.."]  // a "/" fused with a combining or prepended character
+        for name in ["", "/abs", "a//b", "a/./b", "../a", "a/..", "a\0b", "a/", String(repeating: "x", count: 65_536)] + fused {
             XCTAssertThrowsError(try writer.addLink(name, target: "x", modified: SampleTree.date, mode: 0o755), name) {
                 XCTAssertEqual($0 as? ZipWriteError, .badName)
             }
