@@ -880,7 +880,7 @@ extension Strings {
 
     // MARK: After a job
 
-    /// The archive is made. `items`: what is in it.
+    /// The archive is made. `count`: how many of the chosen items lie in it; `single`: the one item, if one was chosen.
     static func packed(archive: URL, count: Int, single: URL?, undoable: Bool) -> String {
         let what = single.map(named) ?? objects(count)
         let done = "\(what) in \(named(archive)) gepackt."
@@ -926,14 +926,31 @@ extension Strings {
 
     /// Archives that go to the default program but are not the ones that were looked at any more.
     static func notOpenedChanged(_ urls: [URL]) -> String {
-        if urls.count == 1 { return "\(named(urls[0])) hat sich inzwischen verändert und wird deshalb nicht geöffnet." }
+        if urls.count == 1 {
+            return "\(named(urls[0])) hat sich inzwischen verändert und wird deshalb nicht geöffnet." + notUnpackedWhy(1)
+        }
         return "\(archives(urls.count)) haben sich inzwischen verändert und werden deshalb nicht geöffnet: \(listed(urls))."
+            + notUnpackedWhy(urls.count)
+    }
+
+    /// Why an archive for the default program was not unpacked: said where it is not opened either.
+    private static func notUnpackedWhy(_ count: Int) -> String {
+        count == 1
+            ? " Entpackt wurde es nicht: Es ist verschlüsselt oder mit einem Verfahren gepackt, das finderchen nicht kann."
+            : " Entpackt wurden sie nicht: Sie sind verschlüsselt oder mit einem Verfahren gepackt, das finderchen nicht kann."
+    }
+
+    /// Many archives for the default program, and the window was closed: nobody could be asked.
+    static func notOpenedWindowClosed(_ urls: [URL]) -> String {
+        if urls.count == 1 { return "\(named(urls[0])) wurde nicht geöffnet, weil das Fenster geschlossen wurde." + notUnpackedWhy(1) }
+        return "\(archives(urls.count)) wurden nicht geöffnet, weil das Fenster geschlossen wurde: \(listed(urls))."
+            + notUnpackedWhy(urls.count)
     }
 
     /// Archives the user did not want to open when asked, as for many files.
     static func notOpenedDeclined(_ urls: [URL]) -> String {
-        if urls.count == 1 { return "\(named(urls[0])) wurde auf deinen Wunsch nicht geöffnet." }
-        return "\(archives(urls.count)) wurden auf deinen Wunsch nicht geöffnet: \(listed(urls))."
+        if urls.count == 1 { return "\(named(urls[0])) wurde auf deinen Wunsch nicht geöffnet." + notUnpackedWhy(1) }
+        return "\(archives(urls.count)) wurden auf deinen Wunsch nicht geöffnet: \(listed(urls))." + notUnpackedWhy(urls.count)
     }
 
     /// Unpacking: archives the user skipped after a question.
@@ -1033,7 +1050,8 @@ extension Strings {
         let nothingMade = packing ? " Das Archiv wurde nicht angelegt." : " Von diesem Archiv wurde nichts abgelegt."
         switch (role, failure.reason) {
         case (_, .changed): return "\(name) hat sich inzwischen verändert."
-        case (_, .ejecting): return reasonMessage(for: failure, file: name)
+        case let (_, .ejecting(volume)): return "\(entry(volume)) wird gerade ausgeworfen."
+        case (.source, .nameTooLong), (.folder, .nameTooLong): return "\(name) ist hier als Name oder Pfad zu lang."
         case (.source, .noPermission): return "Dir fehlen die Rechte, um \(name) zu lesen."
         case (.source, .taken): return "\(name) und ein anderes Objekt haben im Archiv denselben Namen. Nur eines passt hinein."
         case (.source, .invalidName):

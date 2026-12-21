@@ -142,6 +142,7 @@ struct JobEnd {
         if !toOpen.isEmpty { parts.append(Strings.openedByDefault(toOpen)) }
         if !plan.changed.isEmpty { parts.append(Strings.notOpenedChanged(plan.changed)) }
         if !plan.declined.isEmpty { parts.append(Strings.notOpenedDeclined(plan.declined)) }
+        if !plan.closed.isEmpty { parts.append(Strings.notOpenedWindowClosed(plan.closed)) }
         if !outcome.skipped.isEmpty {
             parts.append(
                 packing
@@ -161,7 +162,7 @@ struct JobEnd {
         }
         end.status = parts.isEmpty ? nil : parts.joined(separator: " ")
         end.stays = end.status != nil
-            && (outcome.isCancelled || !toOpen.isEmpty || !plan.changed.isEmpty || !plan.declined.isEmpty
+            && (outcome.isCancelled || !toOpen.isEmpty || !plan.changed.isEmpty || !plan.declined.isEmpty || !plan.closed.isEmpty
                 || !outcome.skipped.isEmpty || !refused.isEmpty || !outcome.notUnpacked.isEmpty || !outcome.leftovers.isEmpty)
         end.sheet = archiveSheet(kind, requested: requested, outcome: outcome, refused: refused)
         return end
@@ -176,7 +177,9 @@ struct JobEnd {
         var lines: [String] = []
         var named: URL?
         if let failure = outcome.failure, !outcome.isCancelled {
-            if case .ejecting = failure.reason { return .notice(Strings.message(for: failure)) }
+            if case .ejecting = failure.reason {
+                return .notice(Strings.archiveMessage(failure, role: .folder, packing: kind == .pack))
+            }
             let role = role(of: failure, packing: packing, requested: requested)
             if role == .archive { named = failure.url }
             title = Strings.archiveMessage(failure, role: role, packing: packing)
@@ -216,6 +219,8 @@ struct ArchiveOpening {
     var open: [URL] = []
     var changed: [URL] = []
     var declined: [URL] = []
+    /// Not asked, because the window was closed.
+    var closed: [URL] = []
 }
 
 extension ArchiveRefusal.Reason {

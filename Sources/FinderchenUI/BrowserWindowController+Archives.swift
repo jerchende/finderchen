@@ -9,7 +9,7 @@ extension FileItem {
     }
 }
 
-/// What the user had in front of them at the click: the chosen rows, the filter, and the folder it all was in.
+/// What the user had in front of them at the click: the chosen rows, the filter, and whether a search showed them.
 private struct Click {
     var selected: Set<String>
     var filter: String
@@ -105,7 +105,9 @@ extension BrowserWindowController {
         let urls = items.map { $0.url(in: folder) }
         let before = Self.selection(click.selected, after: old, became: items)
         // The archives as the list showed them: the default program only gets one that still is that file.
-        let ids = Dictionary(items.map { ($0.url(in: folder).path, $0.fileID) }, uniquingKeysWith: { first, _ in first })
+        let ids = Dictionary(
+            items.map { ($0.url(in: folder).path, ArchiveIdentity(fileID: $0.fileID, size: $0.size, modified: $0.modified)) },
+            uniquingKeysWith: { first, _ in first })
         let opener = services.opener
         let plan = OpeningPlan()
         run(.unpack, requested: urls, in: folder, start: { center, dialogs in
@@ -129,37 +131,56 @@ extension BrowserWindowController {
     }
 
     /// Which of the archives for the default program are still the files that were looked at, and whether the user
-    /// wants so many opened (the question for many files, from the same number on).
-    private static func decideOpening(_ wanted: [URL], ids: [String: UInt64], window: BrowserWindowController?) async
+    /// wants so many opened (the question for many files, from the same number on). The look at the files is made
+    /// off the main thread. A window that is closed, or closes while the question is open, asks nobody: the archives
+    /// are then not opened and the text says why.
+    private static func decideOpening(_ wanted: [URL], ids: [String: ArchiveIdentity], window: BrowserWindowController?) async
         -> ArchiveOpening
     {
+        let looked = await Task.detached { wanted.map { ($0, ArchiveIdentity.isStillThere($0.path, as: ids[$0.path])) } }.value
         var plan = ArchiveOpening()
-        var same: [URL] = []
-        for archive in wanted {
-            var info = stat()
-            if lstat(archive.path, &info) == 0, ids[archive.path] == UInt64(info.st_ino) {
-                same.append(archive)
-            } else {
-                plan.changed.append(archive)
-            }
-        }
+        let same = looked.filter(\.1).map(\.0)
+        plan.changed = looked.filter { !$0.1 }.map(\.0)
         guard same.count > openLimit else {
             plan.open = same
             return plan
         }
-        let yes = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            guard let window else {
-                continuation.resume(returning: false)
-                return
+        guard let window, !window.isClosed else {
+            plan.closed = same
+            return plan
+        }
+        let answer = await withCheckedContinuation { (continuation: CheckedContinuation<OpeningAnswer, Never>) in
+            let once = Once(continuation)
+            let waiter = UUID()
+            window.closeWaiters[waiter] = { once.resume(.windowClosed) }
+            let answered: (Bool) -> Void = { [weak window] yes in
+                window?.closeWaiters[waiter] = nil
+                once.resume(yes ? .yes : .no)
             }
             if let confirm = window.confirmOpeningArchives {
-                confirm(same.count) { continuation.resume(returning: $0) }
+                confirm(same.count, answered)
             } else {
-                OpenConfirmation.ask(count: same.count, on: window.window) { continuation.resume(returning: $0) }
+                OpenConfirmation.ask(count: same.count, on: window.window, answer: answered)
             }
         }
-        if yes { plan.open = same } else { plan.declined = same }
+        switch answer {
+        case .yes: plan.open = same
+        case .no: plan.declined = same
+        case .windowClosed: plan.closed = same
+        }
         return plan
+    }
+
+    private enum OpeningAnswer { case yes, no, windowClosed }
+
+    /// Resumes a continuation exactly once, whatever answers first: the question, or the closing of the window.
+    private final class Once {
+        private var continuation: CheckedContinuation<OpeningAnswer, Never>?
+        init(_ continuation: CheckedContinuation<OpeningAnswer, Never>) { self.continuation = continuation }
+        func resume(_ answer: OpeningAnswer) {
+            continuation?.resume(returning: answer)
+            continuation = nil
+        }
     }
 
     // MARK: - The result
@@ -174,11 +195,35 @@ extension BrowserWindowController {
     }
 
     /// Selects what a job made, like a paste: only where the window still shows `folder`, the user chose nothing else
-    /// meanwhile and typed no other filter. The filter of the click would hide the new item, so it gives way.
+    /// meanwhile and typed no other filter (a filter that is gone is no other one). The filter of the click would hide the
+    /// new item, so it gives way.
     private func showResult(_ placed: [URL], in folder: URL, click: Click, selected: Set<String>) {
-        guard !placed.isEmpty, isShowing(folder), Set(list.selectedItems.map(\.key)) == selected, model.filter == click.filter
+        guard !placed.isEmpty, isShowing(folder), Set(list.selectedItems.map(\.key)) == selected, (model.filter == click.filter || model.filter.isEmpty)
         else { return }
         if !model.filter.isEmpty { list.clearFilter() }
         select(placed, in: folder)
+    }
+}
+
+/// What the list showed of an archive at the click. The default program only gets a file that still is that one.
+struct ArchiveIdentity: Sendable {
+    var fileID: UInt64
+    var size: Int64?
+    var modified: Date
+
+    /// Tests see here on which thread the files are looked at.
+    nonisolated(unsafe) static var onLook: (@Sendable () -> Void)?
+
+    /// Looks at the file itself; no file access on the main thread: only called off it. A `fileID` of 0 is unknown,
+    /// then size and date decide.
+    nonisolated static func isStillThere(_ path: String, as identity: ArchiveIdentity?) -> Bool {
+        onLook?()
+        guard let identity else { return false }
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return false }
+        if identity.fileID != 0, UInt64(info.st_ino) != identity.fileID { return false }
+        if let size = identity.size, Int64(info.st_size) != size { return false }
+        let modified = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9
+        return abs(modified - identity.modified.timeIntervalSince1970) < 0.01
     }
 }

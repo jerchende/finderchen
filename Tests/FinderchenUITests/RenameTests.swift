@@ -928,7 +928,7 @@ extension RenameTests {
         let titles = one.items.map(\.title)
         XCTAssertEqual(
             titles,
-            ["Öffnen", "", "Vorschau", "Umbenennen", "", "Kopieren", "Ausschneiden", "Einfügen", "Pfad kopieren", "", "In den Papierkorb", "",
+            ["Öffnen", "", "Vorschau", "Umbenennen", "", "Kopieren", "Ausschneiden", "Einfügen", "Pfad kopieren", "Als ZIP packen", "", "In den Papierkorb", "",
              "Neuer Ordner"])
         one.fire(at: try XCTUnwrap(titles.firstIndex(of: "Umbenennen")))
         XCTAssertEqual(s.window.renameSession?.item.name, "a.txt")

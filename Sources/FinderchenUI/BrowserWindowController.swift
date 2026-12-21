@@ -65,6 +65,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     private var splitObserver: NSObjectProtocol?
     var lastSidebarWidth: Double?
     var isClosed = false
+    /// What waits for the closing of this window (a question about opening archives): run once, when it closes.
+    var closeWaiters: [UUID: () -> Void] = [:]
     /// Shows the sheet for a failed eject; tests replace it.
     var presentSheet: ((NSAlert) -> Void)?
     /// Asks before many items open at once and calls `proceed` on "Öffnen"; tests replace it.
@@ -233,6 +235,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     func windowWillClose(_ notification: Notification) {
         isClosed = true
+        let waiters = closeWaiters
+        closeWaiters = [:]
+        for waiter in waiters.values { waiter() }
         // The scan and the watcher of a search stop with the window.
         model.abandonSearch()
         // What was typed is renamed all the same; a failure is shown on another window.
