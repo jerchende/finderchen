@@ -173,16 +173,18 @@ Messwerte vom 19.12.2026 (Stand vor Stufe 3) auf einem M1 Ultra, ein Lauf auf ei
 
 Das Öffnen mit 10.000 Dateien schwankte am selben Tag zwischen 56 und 141 ms, bei unverändertem Code der App. Die Ursache der langsamen Läufe ist nicht belegt, vermutlich ist es die Last. Der Leerlauf lag in früheren Läufen bei 0,01 bis 0,02 s; zum hohen Wert siehe unten.
 
-Messwerte der Stufe 3 (Suchen, Packen, Entpacken): noch nicht gemessen. Die Werte kommen nach dem nächsten Lauf von `scripts/measure.sh` in diese Tabelle (Median, Rechner und Datum dazu):
+Messwerte der Stufe 3 (Suchen, Packen, Entpacken) vom 21.12.2026 auf demselben Rechner, ein Lauf, während andere Programme ihn stark auslasteten (Load Average 6 bis 7):
 
 | Vorgang | Ziel | Median |
 |---|---|---|
-| Suche, erster Treffer, 100.000 Dateien in 1.111 Ordnern | < 250 ms | noch nicht gemessen |
-| Suche bis fertig, 100.000 Dateien | < 500 ms | noch nicht gemessen |
-| Tastendruck im Suchfeld während einer Suche | < 16 ms | noch nicht gemessen |
-| Leerlauf mit Suchergebnissen, CPU-Zeit in 10 s | < 0,1 s | noch nicht gemessen |
-| Packen, 10.000 kleine Dateien | Information | noch nicht gemessen |
-| Entpacken, dieselben | Information | noch nicht gemessen |
+| Suche, erster Treffer, 100.000 Dateien in 1.111 Ordnern | < 250 ms | 129,9 ms |
+| Suche bis fertig, 100.000 Dateien | < 500 ms | 319,2 ms |
+| Tastendruck im Suchfeld während einer Suche | < 16 ms | 3,8 ms |
+| Leerlauf mit Suchergebnissen, CPU-Zeit in 10 s | < 0,1 s | 11,13 s (verfehlt) |
+| Packen, 10.000 kleine Dateien | Information | 586,2 ms |
+| Entpacken, dieselben | Information | 1.654,6 ms |
+
+Im selben Lauf lagen Öffnen, Scrollen, Umbenennen und App-Start im Ziel; der Filter brauchte 23,9 ms je Tastendruck (verfehlt, am 19.12. 11,7 ms) und der Leerlauf 0,53 s. Den Leerlauf mit Suchergebnissen ließ sich ohne Fenster nicht nachstellen: Dort braucht die App nach der Suche 0,005 s in 5 s, ohne Dateiereignisse, neuen Suchlauf oder neues Anordnen der Liste. Die wahrscheinlichste, nicht belegte Ursache ist ein anderes Programm, das das Fenster über die Bedienungshilfen abfragt: Ein vollständiger Gang durch die Bedienungshilfen-Elemente einer sichtbaren Liste mit 100.000 Treffern dauert über eine Minute.
 
 Während der Messung den Mac nicht benutzen: Das Messfenster liegt vorn und nimmt Klicks an. Der Leerlauf-Wert steigt (beobachtet: bis 0,8 s), wenn ein anderes Programm die App laufend über die Bedienungshilfen abfragt. Das ist keine Arbeit der App, lässt sich in der Messung aber nicht abziehen.
 
