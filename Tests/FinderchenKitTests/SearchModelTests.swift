@@ -552,6 +552,41 @@ final class SearchModelTests: XCTestCase {
         finish(model)
     }
 
+    /// Re-review minor B: an own change shows while a scan of new folders is still running after the scan.
+    func testOwnChangesShowWhileNewFoldersAreSearched() throws {
+        let temp = try TempFolder()
+        for path in ["hit-root.txt", "s1/hit-1.txt"] { try make(temp, path) }
+        let reader = HoldingReader()
+        let clock = ManualClock()
+        let (model, probe) = makeModel(silent: true) { try reader.read($0) }
+        model.searchNow = { clock.now }
+        open(model, probe, temp.url)
+        searchAndWait(model, probe, "hit")
+
+        for path in ["n/hit-n.txt", "n/nsub/x.txt", "n/nsub/ndeep/x.txt"] { try make(temp, path) }
+        let first = expectation(description: "the scan of n holds in nsub")
+        let firstHold = Hold(first)
+        reader.hold("nsub", with: firstHold)
+        model.searchFoldersChanged([temp.url])
+        wait(for: [first], timeout: 30)
+        try make(temp, "s1/hit-2.txt")
+        model.searchFoldersChanged([temp.url.appendingPathComponent("s1", isDirectory: true)])
+        // The next batch of the scan of n is due; it then holds in ndeep.
+        clock.now = 1
+        let second = expectation(description: "the scan of n holds in ndeep")
+        let secondHold = Hold(second)
+        reader.hold("ndeep", with: secondHold)
+        firstHold.release()
+        wait(for: [second], timeout: 30)
+        wait(probe, model, for: "own change shown during the scan of n") { self.keys(model).contains("s1/hit-2.txt") }
+        XCTAssertGreaterThan(model.liveScansForTests, 0, "the scan of n has not ended")
+        secondHold.release()
+        awaitScans(model)
+        drainMainQueue()
+        XCTAssertEqual(keys(model), ["s1/hit-1.txt", "s1/hit-2.txt", "n/hit-n.txt", "hit-root.txt"])
+        finish(model)
+    }
+
     /// Review finding 4: an update of a stopped session already on its way to the main thread is not shown in the
     /// search that follows at once.
     func testALateUpdateOfAnEndedSessionIsDropped() throws {
@@ -602,6 +637,7 @@ final class SearchModelTests: XCTestCase {
     }
 
     func testAnUnreadableStartFolderFails() throws {
+        try XCTSkipIf(geteuid() == 0, "mode 0 does not lock out root")
         let temp = try TempFolder()
         try make(temp, "start/hit.txt")
         let start = temp.url.appendingPathComponent("start", isDirectory: true)

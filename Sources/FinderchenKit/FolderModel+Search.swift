@@ -299,7 +299,13 @@ final class SearchSession: @unchecked Sendable {
         foldersRead += batch.readFolders.count
         unreadable += batch.unreadable
         if batch.isCapped { capped = true }
-        guard ofTheScan else { return }
+        guard ofTheScan else {
+            // A scan of new folders: changes do not wait for its end either; new folders they reveal wait for the next
+            // round of `applyChanges`.
+            _ = applyChanges(searchingNew: false)
+            publish()
+            return
+        }
         if batch.isFinished {
             endScan(failure: batch.failure)
         } else if capped {
@@ -334,17 +340,21 @@ final class SearchSession: @unchecked Sendable {
         changes = []
         lock.unlock()
         if !reported.isEmpty { reconcileNow(reported) }
-        guard searchingNew, !fresh.isEmpty else { return !reported.isEmpty }
-        var seen = Set<String>()
-        let below = fresh.filter { !read.contains($0) && seen.insert($0).inserted }
-        fresh = []
-        if !below.isEmpty, !isStopped {
+        guard searchingNew else { return !reported.isEmpty }
+        var did = !reported.isEmpty
+        // Changes during a scan of new folders may reveal more new folders: one round after the other.
+        while !fresh.isEmpty, !isStopped {
+            var seen = Set<String>()
+            let below = fresh.filter { !read.contains($0) && seen.insert($0).inserted }
+            fresh = []
+            if below.isEmpty { break }
+            did = true
             _ = run(NameScan(
                 root: root, query: query, showHidden: showHidden, below: below, limit: max(0, limit - results.count),
                 reader: reader, now: now, deliver: { [weak self] batch in self?.absorb(batch, ofTheScan: false) }))
             if scanEnded, capped { phase = .capped }
         }
-        return true
+        return did
     }
 
     /// Parents first, so that a folder its parent no longer holds is not read.
