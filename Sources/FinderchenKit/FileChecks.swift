@@ -40,6 +40,20 @@ enum FileChecks {
 
     static func isFolder(_ info: stat) -> Bool { info.st_mode & S_IFMT == S_IFDIR }
 
+    /// The rights a new folder gets from this process, as this volume keeps them, always with `u+rwx`. Throws
+    /// `POSIXError`. The kernel tells by a folder made in `folder` (one of ours, never one the user sees) and
+    /// removed at once: `umask` can only be read by changing it, for every thread of the process.
+    static func usualFolderMode(in folder: Int32) throws -> mode_t {
+        let name = ".finderchen-rights-\(UUID().uuidString)"
+        guard mkdirat(folder, name, 0o777) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { unlinkat(folder, name, AT_REMOVEDIR) }
+        var info = stat()
+        guard fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return info.st_mode & 0o777 | 0o700
+    }
+
     static func isLocked(_ info: stat) -> Bool { info.st_flags & (UInt32(UF_IMMUTABLE) | UInt32(SF_IMMUTABLE)) != 0 }
 
     /// The folder and every folder above it, as the kernel walks `..` (physically, after links), up to the root.
