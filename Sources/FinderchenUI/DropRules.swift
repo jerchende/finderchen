@@ -315,10 +315,10 @@ final class DropCoordinator {
                     case let .value(facts): drag.facts[key] = .some(facts)
                     case .timedOut where ahead:
                         if drag.pointerAsked.contains(key) {
-                            // Second lookup only if the worker finished after this ask's timer took its waiter but
-                            // before this block ran: allowed, it follows a time-out and the target still gets an answer.
                             // The pointer is waiting on this ask: its own request starts now. The lookup is kept
                             // while it runs, so this joins it (no second one) and gets a full time limit.
+                            // Second lookup only if the worker finished after this ask's timer took its waiter but
+                            // before this block ran: allowed, it follows a time-out and the target still gets an answer.
                             if self?.drag === drag { self?.startLookup(drag, target: target, ahead: false) }
                         } else {
                             drag.asked.remove(key)

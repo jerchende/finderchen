@@ -84,7 +84,8 @@ final class DropAheadTests: XCTestCase {
     }
 
     func testEnteringAWindowAsksOnceForEveryTargetInReach() throws {
-        let s = try setup()
+        // No time limit a slow machine could reach: a time-out would start a second lookup.
+        let s = try setup(configure: { $0.checkTimeout = 30 })
         let drag = s.drag(["b/inner"])
         // The pointer comes in over a file row: the folder shown.
         XCTAssertEqual(hover(s, drag, row: row("x.txt", in: s.window)), [])
@@ -108,7 +109,7 @@ final class DropAheadTests: XCTestCase {
     /// decides: the answer waits on the main queue behind that very update. The pointer must not look up again.
     func testAnAnswerNotAppliedYetIsNotAskedForAgainByThePointer() throws {
         // No time limit a stalled machine could reach: a time-out would start the pointer's own lookup.
-        let s = try setup { $0.checkTimeout = 30 }
+        let s = try setup(configure: { $0.checkTimeout = 30 })
         let drag = s.drag(["b/inner"])
         let drops = s.window.drops
         drops.now = {
@@ -211,7 +212,7 @@ final class DropAheadTests: XCTestCase {
     }
 
     func testTheLookupsOfOneDragAreNotSharedWithTheNext() throws {
-        let s = try setup()
+        let s = try setup(configure: { $0.checkTimeout = 30 })
         let first = s.drag(["b/inner"])
         _ = hover(s, first, row: row("x.txt", in: s.window))
         waitUntil { !s.window.drops.isAskingAny(first) }
@@ -292,13 +293,13 @@ final class DropAheadTests: XCTestCase {
     }
 
     private func valveSetup(_ valve: Valve, timeout: TimeInterval = 30, favorites: [String] = ["c"]) throws -> Setup {
-        try setup(favorites: favorites) { services in
+        try setup(favorites: favorites, configure: { services in
             services.checkTimeout = timeout
             services.sameVolume = { item, folder in
                 valve.pass(folder)
                 return OperationEnvironment.sameDevice(item, folder)
             }
-        }
+        })
     }
 
     /// A tall window on a folder with more folder rows in sight than the cap.
