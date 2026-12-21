@@ -43,7 +43,7 @@ final class NameScanTests: XCTestCase {
             batches.flatMap(\.readFolders).sorted(), ["", "a", "a/b", "a/b/c", "a/b/notes"])
         XCTAssertEqual(batches.filter(\.isFinished).count, 1)
         XCTAssertTrue(try XCTUnwrap(batches.last).isFinished)
-        XCTAssertEqual(batches.reduce(0) { $0 + $1.unreadable }, 0)
+        XCTAssertEqual(batches.flatMap(\.unreadable), [])
     }
 
     func testBreadthFirst() throws {
@@ -110,7 +110,7 @@ final class NameScanTests: XCTestCase {
         addTeardownBlock { chmod(locked, 0o700) }
         XCTAssertEqual(chmod(locked, 0), 0)
         let batches = scan(temp.url, "hit")
-        XCTAssertEqual(batches.reduce(0) { $0 + $1.unreadable }, 1)
+        XCTAssertEqual(batches.flatMap(\.unreadable), ["0000"])
         XCTAssertEqual(keys(batches), ["ok/hit.txt"])
         XCTAssertNil(batches.last?.failure)
     }
@@ -191,6 +191,20 @@ final class NameScanTests: XCTestCase {
         try make(temp, "a/b/hit-b.txt")
         try make(temp, "c/hit-c.txt")
         XCTAssertEqual(keys(scan(temp.url, "hit", below: ["a", "a/b"])).sorted(), ["a/b/hit-b.txt", "a/hit-a.txt"])
+    }
+
+    /// Every folder read names the subfolders the scan enters from it, with the number they were listed under.
+    func testTheFoldersToEnterAreDeliveredWithTheirNumbers() throws {
+        let temp = try TempFolder()
+        for path in ["a/b/x.txt", "c/x.txt", "p.app/in/x.txt", ".h/x.txt"] { try make(temp, path) }
+        func number(_ path: String) throws -> UInt64 {
+            var info = stat()
+            XCTAssertEqual(lstat(temp.url.appendingPathComponent(path).path, &info), 0)
+            return info.st_ino
+        }
+        var folderIDs: [String: [String: UInt64]] = [:]
+        for batch in scan(temp.url, "nothing") { folderIDs.merge(batch.folderIDs) { $1 } }
+        XCTAssertEqual(folderIDs, ["": ["a": try number("a"), "c": try number("c")], "a": ["a/b": try number("a/b")]])
     }
 
     /// A folder replaced by a link between its listing and its read is not entered.

@@ -5,8 +5,11 @@ public struct ScanBatch: Sendable {
     public var hits: [FileItem]
     /// The `location` of every folder read since the last delivery; "" is the start folder.
     public var readFolders: [String]
-    /// Folders that could not be read since the last delivery (they are skipped).
-    public var unreadable: Int
+    /// The subfolders the scan enters from each folder in `readFolders` that has any: their `location`s, with the
+    /// number (`FileItem.fileID`) each had in that listing. A subfolder is read after the listing that names it here.
+    public var folderIDs: [String: [String: UInt64]] = [:]
+    /// The `location`s of the folders that could not be read since the last delivery (they are skipped).
+    public var unreadable: [String]
     /// The last delivery of a scan that ran to its end, hit the limit or failed.
     public var isFinished: Bool
     /// The scan stopped because more than `limit` items matched.
@@ -21,9 +24,10 @@ public struct ScanBatch: Sendable {
 /// the start folder's device when it is read (it, or a folder on its way, replaced by a link or a mount since it was
 /// listed) is skipped (`DirectoryReader.isSearchable`): before its read its own part is checked, after its read every
 /// part of its path, so nothing read through a link is kept. Limit: a link that appears in the moment between the check
-/// before the read and the read itself is followed by that read; its result is dropped. `run()` blocks, `cancel()` may come from any thread and is
-/// checked before every folder and every delivery. A delivery that has passed that check may still arrive just after
-/// `cancel()` returned (`deliver` is not called under a lock): the owner must drop batches of a scan it has let go.
+/// before the read and the read itself is followed by that read; its result is dropped. `run()` blocks, `cancel()` may
+/// come from any thread and is checked before every folder and every delivery. A delivery that has passed that check may
+/// still arrive just after `cancel()` returned (`deliver` is not called under a lock): the owner must drop batches of a
+/// scan it has let go.
 /// `cancel()` cannot interrupt a read that hangs; `run()` returns only when that read does, so never wait for `run()`
 /// after cancelling.
 public final class NameScan: @unchecked Sendable {
@@ -72,7 +76,7 @@ public final class NameScan: @unchecked Sendable {
     }
 
     public func run() {
-        var pending = ScanBatch(hits: [], readFolders: [], unreadable: 0, isFinished: false, isCapped: false, failure: nil)
+        var pending = ScanBatch(hits: [], readFolders: [], unreadable: [], isFinished: false, isCapped: false, failure: nil)
         var hitDelivered = false
         var lastDelivery = now()
         var total = 0
@@ -83,13 +87,13 @@ public final class NameScan: @unchecked Sendable {
             if !pending.hits.isEmpty { hitDelivered = true }
             deliver(pending)
             lastDelivery = now()
-            pending = ScanBatch(hits: [], readFolders: [], unreadable: 0, isFinished: false, isCapped: false, failure: nil)
+            pending = ScanBatch(hits: [], readFolders: [], unreadable: [], isFinished: false, isCapped: false, failure: nil)
         }
 
         /// The first hit goes out at once; anything else new (hits, folders read, unreadable folders) goes out when
         /// `spacing` has passed since the last delivery, or since the start.
         func flush() {
-            let isNew = !pending.hits.isEmpty || !pending.readFolders.isEmpty || pending.unreadable > 0
+            let isNew = !pending.hits.isEmpty || !pending.readFolders.isEmpty || !pending.unreadable.isEmpty
             if (!hitDelivered && !pending.hits.isEmpty) || (isNew && now() - lastDelivery >= Self.spacing) {
                 send(false)
             }
@@ -128,13 +132,14 @@ public final class NameScan: @unchecked Sendable {
                     send(true)
                     return
                 }
-                pending.unreadable += 1
+                pending.unreadable.append(location)
                 flush()
                 continue
             }
             if isCancelled { return }
             if !isSearchable(location, fully: true) { continue }
             pending.readFolders.append(location)
+            var folderIDs: [String: UInt64] = [:]
             for var item in items {
                 let isVisible = showHidden || !item.isHidden
                 if isVisible, query.matches(item) {
@@ -149,9 +154,13 @@ public final class NameScan: @unchecked Sendable {
                 }
                 if isVisible, item.kind == .folder, !item.isSymlink, !item.isMountPoint {
                     let child = location.isEmpty ? item.name : location + "/" + item.name
-                    if seen.insert(child).inserted { queue.append(child) }
+                    if seen.insert(child).inserted {
+                        queue.append(child)
+                        folderIDs[child] = item.fileID
+                    }
                 }
             }
+            if !folderIDs.isEmpty { pending.folderIDs[location] = folderIDs }
             flush()
         }
         send(true)

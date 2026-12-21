@@ -9,6 +9,47 @@ private final class SilentWatcher: FolderWatching {
     func stop() {}
 }
 
+/// Lets a test say what a tree watcher says, in place of one.
+private final class TreeReports: @unchecked Sendable {
+    private let lock = NSLock()
+    private var receiver: (@Sendable (TreeChange) -> Void)?
+
+    var receive: (@Sendable (TreeChange) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return receiver }
+        set { lock.lock(); receiver = newValue; lock.unlock() }
+    }
+
+    func report(_ locations: [String]) { receive?(.folders(locations)) }
+}
+
+/// Reads the real tree and notes which folders were read; it can give the folders other file numbers.
+private final class NotingReader: @unchecked Sendable {
+    private let lock = NSLock()
+    private var folders: [String] = []
+    private var change: ((FileItem) -> UInt64)?
+
+    var read: [String] { lock.lock(); defer { lock.unlock() }; return folders }
+    /// The number a listed folder gets instead of its own.
+    var number: ((FileItem) -> UInt64)? {
+        get { lock.lock(); defer { lock.unlock() }; return change }
+        set { lock.lock(); change = newValue; lock.unlock() }
+    }
+
+    func forget() { lock.lock(); folders = []; lock.unlock() }
+
+    func read(_ url: URL) throws -> [FileItem] {
+        lock.lock()
+        folders.append(url.lastPathComponent)
+        let change = change
+        lock.unlock()
+        return try DirectoryReader.read(url).map { item in
+            var item = item
+            if item.kind == .folder, let change { item.fileID = change(item) }
+            return item
+        }
+    }
+}
+
 /// Reads the real tree; a read of a folder of a given name can be held once, until the test lets it go.
 private final class HoldingReader: @unchecked Sendable {
     private let lock = NSLock()
@@ -85,14 +126,18 @@ final class SearchModelTests: XCTestCase {
 
     /// Real folder watcher and real tree watcher unless `silent`.
     private func makeModel(
-        silent: Bool = false, reader: @escaping FolderModel.Reader = { try DirectoryReader.read($0) }
+        silent: Bool = false, reports: TreeReports? = nil,
+        reader: @escaping FolderModel.Reader = { try DirectoryReader.read($0) }
     ) -> (FolderModel, SearchProbe) {
         let model = FolderModel(
             reader: reader, loadingDelay: 30,
             makeWatcher: { folder, onChange in
                 silent ? SilentWatcher() as FolderWatching : DirectoryWatcher(folder: folder, onChange: onChange)
             },
-            makeTreeWatcher: { root, onChange in silent ? SilentWatcher() as FolderWatching : TreeWatcher(root: root, onChange: onChange) })
+            makeTreeWatcher: { root, onChange in
+                reports?.receive = onChange
+                return silent ? SilentWatcher() as FolderWatching : TreeWatcher(root: root, onChange: onChange)
+            })
         return (model, SearchProbe(model))
     }
 
@@ -659,13 +704,14 @@ final class SearchModelTests: XCTestCase {
     /// Opens a tree of `paths` and starts a search for "hit" that holds before it reads `folder`. The scan's batches
     /// go out only when the test moves the clock.
     private func searchHeld(
-        in paths: [String] = SearchModelTests.deepTree, before folder: String, limit: Int? = nil
+        in paths: [String] = SearchModelTests.deepTree, before folder: String, limit: Int? = nil,
+        reports: TreeReports? = nil
     ) throws -> (temp: TempFolder, model: FolderModel, probe: SearchProbe, reader: HoldingReader, clock: ManualClock, hold: Hold) {
         let temp = try TempFolder()
         for path in paths { try make(temp, path) }
         let reader = HoldingReader()
         let clock = ManualClock()
-        let (model, probe) = makeModel(silent: true) { try reader.read($0) }
+        let (model, probe) = makeModel(silent: true, reports: reports) { try reader.read($0) }
         model.searchNow = { clock.now }
         if let limit { model.searchLimit = limit }
         open(model, probe, temp.url)
@@ -840,5 +886,311 @@ final class SearchModelTests: XCTestCase {
         wait(held.probe, model, for: "capped") { model.searchState?.phase == .capped }
         XCTAssertEqual(Set(keys(model)), ["hit-1.txt", "hit-new.txt"])
         finish(model)
+    }
+
+    // MARK: - Folders replaced under their name
+
+    /// Puts another folder with `files` in the place of the folder `path`, by two renames, as "Ersetzen" and tools
+    /// that write beside and swap do. The old folder then lies in `aside`.
+    private func replace(_ path: String, in temp: TempFolder, by files: [String], aside: TempFolder) throws {
+        let name = UUID().uuidString
+        let new = try aside.folder(name + "-new")
+        for file in files { try make(aside, "\(name)-new/\(file)") }
+        let place = temp.url.appendingPathComponent(path).path
+        XCTAssertEqual(rename(place, aside.url.appendingPathComponent(name + "-old").path), 0)
+        XCTAssertEqual(rename(new.path, place), 0)
+    }
+
+    /// Reports `folders` as changed by the window and waits until all that follows from it is shown.
+    private func reconcile(_ model: FolderModel, _ temp: TempFolder, _ folders: [String]) {
+        model.searchFoldersChanged(folders.map { $0.isEmpty ? temp.url : temp.url.appendingPathComponent($0, isDirectory: true) })
+        awaitScans(model)
+        drainMainQueue()
+    }
+
+    /// A swap names only the parent. The hits below show the new folder; a chosen hit whose name is there again stays
+    /// chosen and never leaves the list.
+    func testAFolderReplacedUnderItsNameIsReadAgain() throws {
+        let temp = try TempFolder()
+        let aside = try TempFolder()
+        for path in ["a/hit-old.txt", "a/hit-both.txt", "a/sub/hit-both.txt", "b/hit-b.txt"] { try make(temp, path) }
+        let (model, probe) = makeModel(silent: true)
+        open(model, probe, temp.url)
+        searchAndWait(model, probe, "hit")
+        model.selection = ["a/sub/hit-both.txt"]
+        let oldID = try XCTUnwrap(model.rows.first { $0.key == "a/sub/hit-both.txt" }).fileID
+        probe.onEveryChange { _ in
+            guard model.searchState != nil else { return }
+            XCTAssertTrue(self.keys(model).contains("a/sub/hit-both.txt"), "it does not leave and come back")
+            XCTAssertEqual(model.selection, ["a/sub/hit-both.txt"])
+        }
+
+        try replace("a", in: temp, by: ["hit-both.txt", "hit-new.txt", "sub/hit-both.txt", "new/hit-deep.txt"], aside: aside)
+        reconcile(model, temp, [""])
+        XCTAssertEqual(
+            Set(keys(model)),
+            ["a/hit-both.txt", "a/hit-new.txt", "a/sub/hit-both.txt", "a/new/hit-deep.txt", "b/hit-b.txt"])
+        XCTAssertNotEqual(model.rows.first { $0.key == "a/sub/hit-both.txt" }?.fileID, oldID, "the new file")
+        XCTAssertEqual(keys(model), sorted(model.rows, by: model.sort).map(\.key))
+
+        // Deeper down, and twice before anybody looks.
+        try replace("a/sub", in: temp, by: ["hit-1.txt"], aside: aside)
+        try replace("a/sub", in: temp, by: ["hit-both.txt", "hit-2.txt"], aside: aside)
+        reconcile(model, temp, ["a"])
+        XCTAssertEqual(
+            Set(keys(model)),
+            ["a/hit-both.txt", "a/hit-new.txt", "a/sub/hit-both.txt", "a/sub/hit-2.txt", "a/new/hit-deep.txt", "b/hit-b.txt"])
+        finish(model)
+    }
+
+    /// The same, seen by the real tree watcher.
+    func testAFolderReplacedUnderItsNameIsFollowed() throws {
+        let temp = try TempFolder()
+        let aside = try TempFolder()
+        for path in ["a/hit-old.txt", "a/sub/hit-old.txt"] { try make(temp, path) }
+        let (model, probe) = makeModel()
+        open(model, probe, temp.url)
+        searchAndWait(model, probe, "hit")
+        try replace("a", in: temp, by: ["sub/hit-new.txt"], aside: aside)
+        wait(probe, model, for: "the new folder's hits only") { self.keys(model) == ["a/sub/hit-new.txt"] }
+        finish(model)
+    }
+
+    /// Reading a parent again reads no subfolder that is still the same one.
+    func testAFolderThatIsStillTheSameIsNotReadAgain() throws {
+        let temp = try TempFolder()
+        for path in ["a/hit-a.txt", "a/sub/hit-s.txt"] { try make(temp, path) }
+        let reader = NotingReader()
+        let (model, probe) = makeModel(silent: true) { try reader.read($0) }
+        open(model, probe, temp.url)
+        searchAndWait(model, probe, "hit")
+        reader.forget()
+        try make(temp, "hit-new.txt")
+        reconcile(model, temp, [""])
+        XCTAssertEqual(Set(keys(model)), ["hit-new.txt", "a/hit-a.txt", "a/sub/hit-s.txt"])
+        XCTAssertEqual(reader.read, [temp.url.lastPathComponent])
+        finish(model)
+    }
+
+    /// A volume may number its folders anew at every listing: each report of a parent then reads what is below it once,
+    /// and nothing is read without a report.
+    func testNewNumbersAtEveryListingCostOneReadPerReport() throws {
+        let temp = try TempFolder()
+        for path in ["a/hit-a.txt", "a/sub/hit-s.txt"] { try make(temp, path) }
+        let reader = NotingReader()
+        let next = Counter()
+        reader.number = { _ in next.next() }
+        let (model, probe) = makeModel(silent: true) { try reader.read($0) }
+        open(model, probe, temp.url)
+        searchAndWait(model, probe, "hit")
+        for _ in 0..<2 {
+            reader.forget()
+            reconcile(model, temp, [""])
+            XCTAssertEqual(reader.read, [temp.url.lastPathComponent, "a", "sub"])
+        }
+        reader.forget()
+        reconcile(model, temp, ["a/sub"])
+        XCTAssertEqual(reader.read, ["sub"], "no subfolder there")
+        XCTAssertEqual(Set(keys(model)), ["a/hit-a.txt", "a/sub/hit-s.txt"])
+        finish(model)
+    }
+
+    /// 0 is no number: it tells nothing about the folder.
+    func testAFolderWithoutANumberIsNotTakenForAnother() throws {
+        let temp = try TempFolder()
+        try make(temp, "a/hit-a.txt")
+        let reader = NotingReader()
+        let (model, probe) = makeModel(silent: true) { try reader.read($0) }
+        open(model, probe, temp.url)
+        searchAndWait(model, probe, "hit")
+        for number: ((FileItem) -> UInt64)? in [{ _ in 0 }, nil] {
+            reader.number = number
+            reader.forget()
+            reconcile(model, temp, [""])
+            XCTAssertEqual(reader.read, [temp.url.lastPathComponent])
+        }
+        finish(model)
+    }
+
+    /// Replaced while the scan runs: the old hits leave at once, what the scan still reads on the old way does not
+    /// count, and the new folder is searched when the scan has ended.
+    func testAFolderReplacedWhileTheScanRuns() throws {
+        let aside = try TempFolder()
+        let held = try searchHeld(in: ["hit-root.txt", "a/hit-old.txt", "a/x/y/w/hit-old.txt"], before: "x")
+        let model = held.model
+        try replace("a", in: held.temp, by: ["hit-new.txt", "x/y/hit-gone.txt", "x/y/w/v.txt", "z/hit-z.txt"], aside: aside)
+        model.searchFoldersChanged([held.temp.url])
+        let atY = moveOn(held.reader, held.clock, from: held.hold, to: "y")
+        XCTAssertEqual(keys(model), ["hit-root.txt"], "the old folder's hits left")
+        let atW = moveOn(held.reader, held.clock, from: atY, to: "w")
+        XCTAssertEqual(keys(model), ["hit-root.txt"], "the new `a` is not read yet, so nothing below it counts")
+        // Read by the scan, gone before the new `a` is searched: nothing would name it any more.
+        try FileManager.default.removeItem(at: held.temp.url.appendingPathComponent("a/x"))
+        model.searchFoldersChanged([held.temp.url.appendingPathComponent("a", isDirectory: true)])
+        XCTAssertEqual(model.searchState?.phase, .searching)
+        atW.release()
+        awaitScans(model)
+        drainMainQueue()
+        XCTAssertEqual(Set(keys(model)), ["hit-root.txt", "a/hit-new.txt", "a/z/hit-z.txt"])
+        XCTAssertEqual(model.searchState?.phase, .finished)
+        XCTAssertEqual(model.searchState?.unreadable, 0, "a folder that is gone is not one that cannot be read")
+        finish(model)
+    }
+
+    /// Replaced again while the first replacement is being read.
+    func testAFolderReplacedWhileItIsReadAgain() throws {
+        let temp = try TempFolder()
+        let aside = try TempFolder()
+        for path in ["a/hit-0.txt", "a/sub/hit-0.txt"] { try make(temp, path) }
+        let reader = HoldingReader()
+        let (model, probe) = makeModel(silent: true) { try reader.read($0) }
+        open(model, probe, temp.url)
+        searchAndWait(model, probe, "hit")
+        try replace("a", in: temp, by: ["hit-1.txt", "sub/hit-1.txt"], aside: aside)
+        let atSub = holdRead(of: "sub", reader) { model.searchFoldersChanged([temp.url]) }
+        try replace("a", in: temp, by: ["hit-2.txt", "sub/hit-2.txt"], aside: aside)
+        model.searchFoldersChanged([temp.url])
+        atSub.release()
+        awaitScans(model)
+        drainMainQueue()
+        XCTAssertEqual(Set(keys(model)), ["a/hit-2.txt", "a/sub/hit-2.txt"])
+        finish(model)
+    }
+
+    /// While the new folder is read, hits not read again yet stay, so that nothing leaves and comes back; but not
+    /// longer than `carryTime`, however long the read takes.
+    func testHitsOfAReplacedFolderStayOnlyForAMoment() throws {
+        let temp = try TempFolder()
+        let aside = try TempFolder()
+        for path in ["a/hit-0.txt", "a/s/hit-0.txt", "a/s/t/hit-0.txt"] { try make(temp, path) }
+        let reader = HoldingReader()
+        let clock = ManualClock()
+        let (model, probe) = makeModel(silent: true) { try reader.read($0) }
+        model.searchNow = { clock.now }
+        open(model, probe, temp.url)
+        searchAndWait(model, probe, "hit")
+        try replace("a", in: temp, by: ["hit-1.txt", "s/hit-1.txt", "s/t/hit-0.txt"], aside: aside)
+        let atS = holdRead(of: "s", reader) { model.searchFoldersChanged([temp.url]) }
+        drainMainQueue()
+        XCTAssertEqual(Set(keys(model)), ["a/hit-1.txt", "a/s/hit-0.txt", "a/s/t/hit-0.txt"], "read again: only `a`")
+        let atT = moveOn(reader, clock, from: atS, to: "t")
+        XCTAssertEqual(Set(keys(model)), ["a/hit-1.txt", "a/s/hit-1.txt"], "`t` was not read in time")
+        atT.release()
+        awaitScans(model)
+        drainMainQueue()
+        XCTAssertEqual(Set(keys(model)), ["a/hit-1.txt", "a/s/hit-1.txt", "a/s/t/hit-0.txt"])
+        finish(model)
+    }
+
+    /// The hits of the old folder take no room from those of the new one.
+    func testAReplacedFolderAtTheLimit() throws {
+        let temp = try TempFolder()
+        let aside = try TempFolder()
+        for path in ["hit-root.txt", "b/a/hit-1.txt", "b/a/sub/hit-2.txt"] { try make(temp, path) }
+        let (model, probe) = makeModel(silent: true)
+        model.searchLimit = 3
+        open(model, probe, temp.url)
+        searchAndWait(model, probe, "hit")
+        try replace("b/a", in: temp, by: ["hit-3.txt", "sub/hit-4.txt"], aside: aside)
+        reconcile(model, temp, ["b"])
+        XCTAssertEqual(Set(keys(model)), ["hit-root.txt", "b/a/hit-3.txt", "b/a/sub/hit-4.txt"])
+        XCTAssertEqual(model.searchState?.phase, .finished, "three hits are not too many")
+
+        try replace("b/a", in: temp, by: ["hit-5.txt", "sub/hit-6.txt", "sub/hit-7.txt"], aside: aside)
+        reconcile(model, temp, ["b"])
+        XCTAssertEqual(model.rows.count, 3)
+        XCTAssertFalse(keys(model).contains { $0.contains("hit-3") || $0.contains("hit-4") }, "\(keys(model))")
+        XCTAssertEqual(model.searchState?.phase, .capped)
+        finish(model)
+    }
+
+    /// A folder replaced by a file of its name, and the reverse.
+    func testAFolderReplacedByAFileAndTheReverse() throws {
+        let temp = try TempFolder()
+        for path in ["hit-a/hit-in.txt", "hit-b"] { try make(temp, path) }
+        let (model, probe) = makeModel(silent: true)
+        open(model, probe, temp.url)
+        searchAndWait(model, probe, "hit")
+        XCTAssertEqual(Set(keys(model)), ["hit-a", "hit-a/hit-in.txt", "hit-b"])
+        for name in ["hit-a", "hit-b"] { try FileManager.default.removeItem(at: temp.url.appendingPathComponent(name)) }
+        for path in ["hit-a", "hit-b/hit-in.txt"] { try make(temp, path) }
+        reconcile(model, temp, [""])
+        XCTAssertEqual(Set(keys(model)), ["hit-a", "hit-b", "hit-b/hit-in.txt"])
+        finish(model)
+    }
+
+    /// A folder that cannot be read counts once, however often its parent or the folders above are read again.
+    func testAnUnreadableFolderCountsOnce() throws {
+        let temp = try TempFolder()
+        let aside = try TempFolder()
+        for path in ["a/hit-a.txt", "a/zu/x.txt"] { try make(temp, path) }
+        let (model, probe) = makeModel(silent: true) { url in
+            if url.lastPathComponent == "zu" { throw ReadError.noPermission }
+            return try DirectoryReader.read(url)
+        }
+        open(model, probe, temp.url)
+        searchAndWait(model, probe, "hit")
+        XCTAssertEqual(model.searchState?.unreadable, 1)
+        try replace("a", in: temp, by: ["hit-a.txt", "zu/x.txt"], aside: aside)
+        reconcile(model, temp, [""])
+        reconcile(model, temp, ["a"])
+        XCTAssertEqual(model.searchState?.unreadable, 1)
+        try replace("a", in: temp, by: ["hit-a.txt"], aside: aside)
+        reconcile(model, temp, [""])
+        XCTAssertEqual(model.searchState?.unreadable, 0, "it went with the old folder")
+        finish(model)
+    }
+
+    // MARK: - Changes that concern nothing the search has read
+
+    /// Constant changes in folders the search never read (hidden ones, packages) reach the main thread not at all.
+    func testAChangeInAFolderNeverReadCostsTheMainThreadNothing() throws {
+        let temp = try TempFolder()
+        for path in ["hit.txt", ".verborgen/tief/x.txt"] { try make(temp, path) }
+        let reports = TreeReports()
+        let (model, probe) = makeModel(silent: true, reports: reports)
+        open(model, probe, temp.url)
+        searchAndWait(model, probe, "hit")
+        awaitScans(model)
+        drainMainQueue()
+        let turns = model.searchTurnsForTests
+        reports.report([".verborgen", ".verborgen/tief"])
+        awaitScans(model)
+        drainMainQueue()
+        XCTAssertEqual(model.searchTurnsForTests, turns)
+
+        try make(temp, "hit-2.txt")
+        reports.report([".verborgen", ""])
+        wait(probe, model, for: "a folder the search has read") { self.keys(model) == ["hit-2.txt", "hit.txt"] }
+        finish(model)
+    }
+
+    /// A change in a folder that is read but not delivered yet counts; one in a folder not read yet comes with its read.
+    func testAChangeReportedBeforeItsFolderIsDeliveredCounts() throws {
+        let reports = TreeReports()
+        let held = try searchHeld(before: "e1", reports: reports)
+        let model = held.model
+        XCTAssertFalse(keys(model).contains("s1/hit-1.txt"), "s1 is read, but not delivered")
+        for path in ["s1/hit-2.txt", "d1/e1/f1/hit-g.txt"] { try make(held.temp, path) }
+        reports.report(["s1", "d1/e1/f1"])
+        let atF1 = moveOn(held.reader, held.clock, from: held.hold, to: "f1")
+        XCTAssertEqual(Set(keys(model)), ["hit-root.txt", "s1/hit-1.txt", "s1/hit-2.txt"])
+        atF1.release()
+        wait(held.probe, model, for: "finished") { model.searchState?.phase == .finished }
+        XCTAssertTrue(keys(model).contains("d1/e1/f1/hit-g.txt"))
+        finish(model)
+    }
+}
+
+/// Counts up from 1, from any thread.
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: UInt64 = 0
+
+    func next() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        value += 1
+        return value
     }
 }
