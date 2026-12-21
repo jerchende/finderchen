@@ -10,7 +10,13 @@ struct JobEnd {
     /// The end names something not done, so the message waits to be seen.
     var stays = false
 
+    private init() {}
+
     init(_ kind: JobKind, requested: [URL], outcome: OperationOutcome) {
+        if kind == .pack || kind == .unpack {
+            self = Self.archives(kind, requested: requested, outcome: outcome)
+            return
+        }
         var parts: [String] = []
         if let done = Self.done(kind, requested: requested, outcome: outcome) {
             parts.append(outcome.isCancelled ? "\(Strings.cancelledSoFar) \(done)" : done)
@@ -56,7 +62,7 @@ struct JobEnd {
             // What the center really took back, never the menu title at the key press.
             guard let action = outcome.undone, !outcome.isCancelled, outcome.failure == nil else { return nil }
             return Strings.undone(action)
-        case .newFolder:
+        case .newFolder, .pack, .unpack:
             return nil
         }
     }
@@ -92,8 +98,98 @@ struct JobEnd {
             return .notice(Strings.undoRefused(action, partly: partly), detail: detail)
         case .newFolder:
             return .notice(Strings.newFolderFailed, detail: Strings.message(for: failure))
-        case .trash, .transfer:
+        case .trash, .transfer, .pack, .unpack:
             return .notice(Strings.message(for: failure))
         }
     }
+
+    // MARK: - Packing and unpacking
+
+    /// The archives that go to the default program: those the app cannot unpack (encrypted, or packed another way).
+    /// Never after a cancel: the user wants nothing more to happen then.
+    static func opened(by outcome: OperationOutcome) -> [URL] {
+        outcome.isCancelled ? [] : outcome.archiveRefusals.filter(\.reason.opensByDefault).map(\.archive)
+    }
+
+    /// One report for the whole job: the status line has what was done, what was left and what was not reached; a
+    /// sheet has the reasons, and is one sheet however many archives it is about.
+    private static func archives(_ kind: JobKind, requested: [URL], outcome: OperationOutcome) -> JobEnd {
+        var end = JobEnd()
+        let packing = kind == .pack
+        let openedPaths = Set(opened(by: outcome).map(\.path))
+        let opened = outcome.archiveRefusals.filter { openedPaths.contains($0.archive.path) }
+        let refused = outcome.archiveRefusals.filter { !openedPaths.contains($0.archive.path) }
+        let undoable = outcome.undo.count >= outcome.placed.count
+        var parts: [String] = []
+        var done: String?
+        if packing {
+            if let archive = outcome.placed.first {
+                let skipped = Set(outcome.skipped.map(\.path))
+                done = Strings.packed(archive: archive, items: requested.filter { !skipped.contains($0.path) }, undoable: undoable)
+            }
+        } else if !outcome.placed.isEmpty {
+            done = Strings.unpacked(outcome.placed, undoable: undoable)
+        }
+        if let done { parts.append(outcome.isCancelled ? "\(Strings.cancelledSoFar) \(done)" : done) }
+        if !opened.isEmpty { parts.append(Strings.openedByDefault(opened)) }
+        if !outcome.skipped.isEmpty {
+            parts.append(
+                packing
+                    ? Strings.packSkipped(outcome.skipped, archiveMade: !outcome.placed.isEmpty)
+                    : Strings.archivesSkipped(outcome.skipped))
+        }
+        if !refused.isEmpty { parts.append(Strings.archivesRefused(refused.map(\.archive))) }
+        if !outcome.notUnpacked.isEmpty { parts.append(Strings.notUnpacked(outcome.notUnpacked)) }
+        if !outcome.leftovers.isEmpty { parts.append(Strings.leftovers(outcome.leftovers)) }
+        if outcome.isCancelled, done == nil, !parts.isEmpty { parts.insert(Strings.cancelledFirst, at: 0) }
+        end.status = parts.isEmpty ? nil : parts.joined(separator: " ")
+        end.stays = end.status != nil
+            && (outcome.isCancelled || !opened.isEmpty || !outcome.skipped.isEmpty || !refused.isEmpty
+                || !outcome.notUnpacked.isEmpty || !outcome.leftovers.isEmpty)
+        end.sheet = archiveSheet(
+            kind, requested: requested, outcome: outcome, refused: refused)
+        return end
+    }
+
+    /// A failure that was not a question, and refusals, in one sheet.
+    private static func archiveSheet(
+        _ kind: JobKind, requested: [URL], outcome: OperationOutcome, refused: [ArchiveRefusal]
+    ) -> DialogContent? {
+        let packing = kind == .pack
+        var title: String?
+        var lines: [String] = []
+        if let failure = outcome.failure, !outcome.isCancelled {
+            if case .ejecting = failure.reason { return .notice(Strings.message(for: failure)) }
+            title = Strings.archiveMessage(failure, role: role(of: failure, packing: packing, requested: requested), packing: packing)
+            if !refused.isEmpty { lines += [Strings.alsoNotUnpacked] + Strings.refusalLines(refused) }
+        } else if !refused.isEmpty {
+            title = Strings.refusalTitle(refused)
+            lines += refused.count == 1 ? [Strings.refusalReason(refused[0].reason)] : Strings.refusalLines(refused)
+        }
+        guard let title else { return nil }
+        if packing {
+            if !outcome.skipped.isEmpty { lines.append(Strings.packSkipped(outcome.skipped, archiveMade: !outcome.placed.isEmpty)) }
+        } else {
+            if !outcome.placed.isEmpty { lines.append(Strings.alsoUnpacked(outcome.placed)) }
+            if !outcome.notUnpacked.isEmpty { lines.append(Strings.notUnpacked(outcome.notUnpacked)) }
+        }
+        return .notice(title, detail: lines.isEmpty ? nil : lines.joined(separator: "\n"))
+    }
+
+    /// What a failure is about: found by where its item lies, since a failure carries only an address.
+    private static func role(of failure: FileFailure, packing: Bool, requested: [URL]) -> Strings.ArchiveRole {
+        let path = failure.url.path
+        let folders = Set(requested.map { $0.deletingLastPathComponent().path })
+        if packing {
+            if folders.contains(path) { return .folder }
+            return requested.contains { path == $0.path || path.hasPrefix($0.path + "/") } ? .source : .made
+        }
+        if requested.contains(where: { $0.path == path }) { return .archive }
+        return folders.contains(path) ? .folder : .made
+    }
+}
+
+extension ArchiveRefusal.Reason {
+    /// The archive is for another program: finderchen does not read encrypted data or other ways of packing.
+    var opensByDefault: Bool { self == .encrypted || self == .unsupportedMethod }
 }

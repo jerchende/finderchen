@@ -336,6 +336,31 @@ final class EjectJobTests: XCTestCase {
         waitUntil { !s.manager.sidebar.isEjecting(s.backup) }
         XCTAssertNil(s.manager.sidebar.ejectionRefusal(for: s.url("link"), device: Self.volumeDevice))
     }
+
+    func testAPackAndAnUnpackOnTheVolumeRefuseTheEjectInTheirOwnWords() throws {
+        let s = try setup()
+        try s.scratch.file("vol/Backup/Unterordner/gesperrt.txt", size: 2)
+        try s.scratch.file("vol/Backup/Unterordner/gesperrt.zip", size: 2)
+        for name in ["gesperrt.txt", "gesperrt.zip"] {
+            let path = s.url("vol/Backup/Unterordner/" + name).path
+            XCTAssertEqual(chmod(path, 0), 0)
+            addTeardownBlock { chmod(path, 0o644) }
+        }
+        s.window.reload()
+        waitUntil { s.window.list.items.count == 3 }
+        s.window.pack(s.window.list.items.filter { $0.name == "gesperrt.txt" }, in: s.inside)
+        waitUntil { s.services.recorded.open.count == 1 }
+        XCTAssertEqual(ejectAndWaitForTheSheet(s), "„Backup“ wird noch zum Packen benutzt.")
+        s.services.recorded.open[0].press(.cancel)
+        waitUntil { s.services.isSettled }
+        s.sheets.alerts.removeAll()
+        s.window.unpack(s.window.list.items.filter { $0.name == "gesperrt.zip" }, in: s.inside)
+        waitUntil { s.services.recorded.open.count == 1 }
+        XCTAssertEqual(ejectAndWaitForTheSheet(s), "„Backup“ wird noch zum Entpacken benutzt.")
+        XCTAssertTrue(s.recorder.ejected.isEmpty)
+        s.services.recorded.open[0].press(.cancel)
+        waitUntil { s.services.isSettled }
+    }
 }
 
 /// A decider for jobs that must not ask: every question is a cancel.

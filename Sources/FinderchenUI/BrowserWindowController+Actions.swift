@@ -65,6 +65,9 @@ extension BrowserWindowController {
         actions.newFolder = { [weak self] folder, _ in self?.newFolderFromMenu(in: folder) }
         actions.canNewFolder = { [weak self] in self?.canCreateFolder ?? false }
         actions.canChangeFiles = { [weak self] in self?.canChangeFiles ?? false }
+        actions.pack = { [weak self] folder, items in self?.pack(items, in: folder) }
+        actions.unpack = { [weak self] folder, items in self?.unpack(items, in: folder) }
+        actions.canPack = { [weak self] items in self?.lieInOneFolder(items) ?? false }
         return actions
     }
 
@@ -245,6 +248,8 @@ extension BrowserWindowController {
         // In a text ⌘⌫ and ⌘Z belong to the text; the actions hand them on.
         case #selector(BrowserActions.moveToTrash(_:)):
             return window?.firstResponder is NSTextView || (canChangeFiles && !list.selectedItems.isEmpty)
+        case #selector(BrowserActions.packSelection(_:)): return canPack(list.selectedItems)
+        case #selector(BrowserActions.unpackSelection(_:)): return canUnpack(list.selectedItems)
         case #selector(BrowserActions.undoOperation(_:)): return validateUndo(item)
         // They change no file and need no folder: they act on what is on screen, while another folder opens too.
         case #selector(NSText.copy(_:)), #selector(NSText.cut(_:)): return !list.selectedItems.isEmpty

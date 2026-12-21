@@ -410,4 +410,22 @@ final class JobViewTests: XCTestCase {
         manager.windowBecameVisible(b)
         XCTAssertEqual(b.list.statusBar.jobView.text, "Kopiere 12 von 12 · 1,2 von 4,5 GB")
     }
+
+    func testPackingAndUnpackingHaveTheirOwnLinesInEveryState() {
+        func text(_ item: JobItem) -> String { item.text }
+        XCTAssertEqual(text(.job(job(1, .pack(12)))), "Packe 3 von 12 · 1,2 von 4,5 GB")
+        XCTAssertEqual(text(.job(job(1, .unpack(12)))), "Entpacke 3 von 12 · 1,2 von 4,5 GB")
+        XCTAssertEqual(text(.job(job(1, .pack(12), bytes: 0, totalBytes: 0), kind: .pack)), "Packe 3 von 12")
+        XCTAssertEqual(text(.job(job(1, .unpack(1), items: 0, total: 0, bytes: 0, totalBytes: 0), kind: .unpack)), "Entpacke …")
+        XCTAssertEqual(text(.job(job(1, .pack(2), state: .preparing))), "Packen: Bereite vor …")
+        XCTAssertEqual(text(.job(job(1, .unpack(2), state: .waiting))), "Entpacken: Wartet")
+        XCTAssertEqual(text(.job(job(1, .pack(2), state: .paused))), "Packen: Pausiert")
+        XCTAssertEqual(text(.job(job(1, .unpack(2), state: .asking))), "Entpacken: Wartet auf deine Antwort")
+        XCTAssertEqual(text(.job(job(1, .pack(2), cancelled: true))), "Packen: Wird abgebrochen …")
+        // The undo of either is an undo.
+        XCTAssertEqual(text(.job(job(1, .pack(2), bytes: 0, totalBytes: 0), kind: .undo)), "Nehme zurück 3 von 12")
+        let item = JobItem.job(job(1, .pack(12)))
+        XCTAssertTrue(item.canPause)
+        XCTAssertTrue(item.canCancel)
+    }
 }

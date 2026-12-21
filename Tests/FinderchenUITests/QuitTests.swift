@@ -418,4 +418,50 @@ final class QuitTests: XCTestCase {
         waitUntil { s.services.isSettled }
         XCTAssertEqual(jumps, 2)
     }
+
+    /// A pack of an unreadable file, or an unpack of an unreadable archive, in "ziel": it waits at its question.
+    private func archiveJobThatAsks(_ s: Setup, unpacking: Bool) throws {
+        let name = unpacking ? "gesperrt.zip" : "gesperrt.txt"
+        try s.scratch.file("ziel/" + name, size: 2)
+        XCTAssertEqual(chmod(s.url("ziel/" + name).path, 0), 0)
+        addTeardownBlock { chmod(s.url("ziel/" + name).path, 0o644) }
+        s.window.reload()
+        waitUntil { s.window.list.items.contains { $0.name == name } }
+        let items = s.window.list.items.filter { $0.name == name }
+        let folder = s.url("ziel")
+        if unpacking { s.window.unpack(items, in: folder) } else { s.window.pack(items, in: folder) }
+        waitUntil { s.dialogs.open.count == 1 }
+    }
+
+    func testTheQuestionNamesPackingAndUnpacking() throws {
+        for (unpacking, title, keep) in [(false, "Es wird noch gepackt.", "Weiter packen"), (true, "Es wird noch entpackt.", "Weiter entpacken")] {
+            let s = try setup()
+            try archiveJobThatAsks(s, unpacking: unpacking)
+            XCTAssertEqual(s.quitter.shouldTerminate(), .terminateLater)
+            waitUntil { s.question != nil }
+            let question = try XCTUnwrap(s.question)
+            XCTAssertEqual(question.content.title, title)
+            XCTAssertEqual(question.content.defaultButton?.title, keep)
+            XCTAssertEqual(question.content.buttons.map(\.title), ["Abbrechen und beenden", keep])
+            question.press(.quit)
+            waitUntil { s.replies.answers == [true] }
+        }
+    }
+
+    func testPackingAndUnpackingTogetherAreJustSomethingThatRuns() throws {
+        let s = try setup()
+        try archiveJobThatAsks(s, unpacking: false)
+        try s.scratch.file("ziel/zweit.zip", size: 2)
+        XCTAssertEqual(chmod(s.url("ziel/zweit.zip").path, 0), 0)
+        addTeardownBlock { chmod(s.url("ziel/zweit.zip").path, 0o644) }
+        s.window.reload()
+        waitUntil { s.window.list.items.contains { $0.name == "zweit.zip" } }
+        s.window.unpack(s.window.list.items.filter { $0.name == "zweit.zip" }, in: s.url("ziel"))
+        waitUntil { s.center.jobs.count == 2 }
+        XCTAssertEqual(s.quitter.shouldTerminate(), .terminateLater)
+        waitUntil { s.question != nil }
+        XCTAssertEqual(s.question?.content.title, "Es läuft noch etwas.")
+        s.question?.press(.quit)
+        waitUntil { s.replies.answers == [true] }
+    }
 }

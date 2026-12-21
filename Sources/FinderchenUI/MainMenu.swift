@@ -17,6 +17,8 @@ import AppKit
     func enterPath(_ sender: Any?)
     func newFolder(_ sender: Any?)
     func moveToTrash(_ sender: Any?)
+    func packSelection(_ sender: Any?)
+    func unpackSelection(_ sender: Any?)
     func moveItemsHere(_ sender: Any?)
     func undoOperation(_ sender: Any?)
     func find(_ sender: Any?)
@@ -87,6 +89,9 @@ enum MainMenu {
         add(menu, Strings.showInFolder, #selector(BrowserActions.showInFolder(_:)))
         menu.addItem(.separator())
         add(menu, Strings.copyPath, #selector(BrowserActions.copyPath(_:)), "c", [.command, .option])
+        // No keys: nothing that changes this many files should sit under a key by accident.
+        add(menu, Strings.packAsZip, #selector(BrowserActions.packSelection(_:)))
+        add(menu, Strings.unpack, #selector(BrowserActions.unpackSelection(_:)))
         add(menu, Strings.moveToTrash, #selector(BrowserActions.moveToTrash(_:)), "\u{8}")
         add(menu, Strings.eject, #selector(BrowserActions.ejectVolume(_:)), "e")
         menu.addItem(.separator())

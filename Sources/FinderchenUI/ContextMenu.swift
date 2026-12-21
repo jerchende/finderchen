@@ -23,6 +23,11 @@ enum ContextMenu {
         var cut: ((URL, [FileItem]) -> Void)?
         /// Pastes into the folder the window shows, whatever the menu was built for.
         var paste: ((URL, [FileItem]) -> Void)?
+        /// Without them the menu has no "Als ZIP packen" and no "Entpacken".
+        var pack: ((URL, [FileItem]) -> Void)?
+        var unpack: ((URL, [FileItem]) -> Void)?
+        /// Whether the chosen items can go into one archive (while searching: they lie in one folder).
+        var canPack: ([FileItem]) -> Bool = { _ in true }
         /// The same rule as in the main menu: whether commands that change files are on.
         var canChangeFiles: () -> Bool = { true }
         /// The same rule as in the main menu: whether "Neuer Ordner" is on.
@@ -75,6 +80,11 @@ enum ContextMenu {
             addPaste()
         }
         add(Strings.copyPath, actions.copyPath)
+        // Decided by the rows alone: no file is looked at while the menu opens.
+        if let pack = actions.pack { add(Strings.packAsZip, pack).isEnabled = canChange && actions.canPack(items) }
+        if let unpack = actions.unpack, items.allSatisfy(\.isZipFile) {
+            add(Strings.unpack, unpack).isEnabled = canChange
+        }
         if let trash = actions.trash {
             menu.addItem(.separator())
             add(Strings.moveToTrash, trash).isEnabled = canChange

@@ -8,6 +8,8 @@ enum JobKind: Equatable {
     case transfer(TransferRequest.Kind)
     case undo
     case newFolder
+    case pack
+    case unpack
 }
 
 enum DialogChoice: Equatable {
@@ -106,9 +108,15 @@ struct DialogContent: Equatable {
                 Button(title: Strings.skip, choice: .skip, isDefault: true),
                 Button(title: Strings.cancel, choice: .cancel, isCancel: true),
             ]
+        // The questions of packing are about what is to be packed, those of unpacking about the archive.
+        let title: String
+        switch job {
+        case .pack: title = Strings.archiveMessage(failure, role: .source, packing: true)
+        case .unpack: title = Strings.archiveMessage(failure, role: .archive, packing: false)
+        default: title = Strings.message(for: failure)
+        }
         return DialogContent(
-            title: Strings.message(for: failure),
-            detail: retryHelps ? Strings.failureQuestion : Strings.failureQuestionWithoutRetry, buttons: buttons)
+            title: title, detail: retryHelps ? Strings.failureQuestion : Strings.failureQuestionWithoutRetry, buttons: buttons)
     }
 
     /// Deleting for good is never reached by Enter or Esc.

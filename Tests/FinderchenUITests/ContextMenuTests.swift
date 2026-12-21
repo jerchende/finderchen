@@ -135,4 +135,69 @@ final class ContextMenuTests: XCTestCase {
         menu.fire(at: 0)
         XCTAssertEqual(acted, ["a.txt"])
     }
+
+    // MARK: - Packing and unpacking
+
+    private func archiveActions(log: @escaping (String) -> Void = { _ in }) -> ContextMenu.Actions {
+        var actions = ContextMenu.Actions()
+        actions.pack = { folder, items in log("pack \(folder.path) \(items.map(\.name))") }
+        actions.unpack = { folder, items in log("unpack \(folder.path) \(items.map(\.name))") }
+        actions.trash = { _, _ in }
+        return actions
+    }
+
+    private func tail(_ menu: NSMenu) -> [String] {
+        let all = titles(menu)
+        return Array(all[(all.firstIndex(of: "Pfad kopieren") ?? 0)...])
+    }
+
+    func testPackAndUnpackSitBetweenCopyPathAndTheTrashByWhatIsChosen() {
+        let actions = archiveActions()
+        func menu(_ items: [FileItem]) -> [String] { tail(ContextMenu.menu(for: items, actions: actions)) }
+        XCTAssertEqual(menu([file("a.txt")]), ["Pfad kopieren", "Als ZIP packen", "-", "In den Papierkorb"], "a file")
+        XCTAssertEqual(
+            menu([file("a.zip")]), ["Pfad kopieren", "Als ZIP packen", "Entpacken", "-", "In den Papierkorb"], "a ZIP file")
+        XCTAssertEqual(
+            menu([file("a.zip"), file("b.ZIP"), file("c.zip")]),
+            ["Pfad kopieren", "Als ZIP packen", "Entpacken", "-", "In den Papierkorb"], "three ZIP files")
+        XCTAssertEqual(menu([file("a.zip"), file("b.txt")]), ["Pfad kopieren", "Als ZIP packen", "-", "In den Papierkorb"], "a ZIP and another file")
+        XCTAssertEqual(menu([folder("x.zip")]), ["Pfad kopieren", "Als ZIP packen", "-", "In den Papierkorb"], "a folder named like a ZIP")
+        var link = file("l.zip")
+        link.isSymlink = true
+        XCTAssertEqual(menu([link]), ["Pfad kopieren", "Als ZIP packen", "-", "In den Papierkorb"], "a link named like a ZIP is no file")
+        XCTAssertEqual(menu([package("x.zip")]), ["Pfad kopieren", "Als ZIP packen", "-", "In den Papierkorb"], "a package")
+        XCTAssertEqual(titles(ContextMenu.menu(for: [], actions: actions)), ["Pfad kopieren"], "empty space has neither")
+    }
+
+    func testBothEntriesActOnTheItemsAndTheFolderTheMenuWasBuiltFor() {
+        var log: [String] = []
+        let actions = archiveActions { log.append($0) }
+        let base = URL(fileURLWithPath: "/tmp/demo", isDirectory: true)
+        let menu = ContextMenu.menu(for: [file("a.zip"), file("b.zip")], in: base, actions: actions)
+        let titles = menu.items.map(\.title)
+        menu.fire(at: titles.firstIndex(of: "Als ZIP packen") ?? -1)
+        menu.fire(at: titles.firstIndex(of: "Entpacken") ?? -1)
+        XCTAssertEqual(log, ["pack /tmp/demo [\"a.zip\", \"b.zip\"]", "unpack /tmp/demo [\"a.zip\", \"b.zip\"]"])
+    }
+
+    func testBothEntriesAreOffWhereFilesCannotChangeAndPackingWhereTheWindowSaysSo() {
+        var actions = archiveActions()
+        func enabled(_ title: String, _ items: [FileItem]) -> Bool? {
+            ContextMenu.menu(for: items, actions: actions).items.first { $0.title == title }?.isEnabled
+        }
+        XCTAssertEqual(enabled("Als ZIP packen", [file("a.zip")]), true)
+        XCTAssertEqual(enabled("Entpacken", [file("a.zip")]), true)
+        // Hits from two folders: the window's rule for packing.
+        actions.canPack = { _ in false }
+        XCTAssertEqual(enabled("Als ZIP packen", [file("a.zip")]), false)
+        XCTAssertEqual(enabled("Entpacken", [file("a.zip")]), true, "each result goes beside its own archive")
+        actions.canChangeFiles = { false }
+        XCTAssertEqual(enabled("Entpacken", [file("a.zip")]), false)
+        actions.canPack = { _ in true }
+        XCTAssertEqual(enabled("Als ZIP packen", [file("a.zip")]), false)
+    }
+
+    func testWithoutTheActionsTheMenuHasNeitherEntry() {
+        XCTAssertEqual(titles(ContextMenu.menu(for: [file("a.zip")])), ["Öffnen", "-", "Vorschau", "Pfad kopieren"])
+    }
 }

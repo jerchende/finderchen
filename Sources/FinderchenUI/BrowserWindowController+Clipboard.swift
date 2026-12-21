@@ -8,6 +8,7 @@ extension BrowserWindowController {
     func isFileCommand(_ action: Selector?) -> Bool {
         action == #selector(NSText.copy(_:)) || action == #selector(NSText.cut(_:)) || action == #selector(NSText.paste(_:))
             || action == #selector(BrowserActions.moveItemsHere(_:))
+            || action == #selector(BrowserActions.packSelection(_:)) || action == #selector(BrowserActions.unpackSelection(_:))
     }
 
     /// ⌘C, ⌘X and ⌘V reach the window through the responder chain, so a text that has the focus takes them first.

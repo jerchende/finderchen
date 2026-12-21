@@ -207,7 +207,7 @@ final class Quitter {
         reply(true)
     }
 
-    /// Copies only, moves only, or anything else (receptions, trash, undo, a mix).
+    /// Copies only, moves only, packing only, unpacking only, or anything else (receptions, trash, undo, a mix).
     /// The question before quitting while something runs.
     static func question(_ running: Strings.Running) -> DialogContent {
         DialogContent(
@@ -225,11 +225,15 @@ final class Quitter {
             switch job.action {
             case .copy: return .transfer(.copy)
             case .move: return .transfer(.move)
+            case .pack: return .pack
+            case .unpack: return .unpack
             default: return .trash
             }
         }
         if kinds.allSatisfy({ $0 == .transfer(.copy) }) { return .copying }
         if kinds.allSatisfy({ $0 == .transfer(.move) }) { return .moving }
+        if kinds.allSatisfy({ $0 == .pack }) { return .packing }
+        if kinds.allSatisfy({ $0 == .unpack }) { return .unpacking }
         return .other
     }
 }
