@@ -17,7 +17,9 @@ public struct ScanBatch: Sendable {
 }
 
 /// A breadth first scan for names below a start folder. It follows no link and enters no package and no mount point;
-/// it reads names and attributes only, never contents. `run()` blocks, `cancel()` may come from any thread and is
+/// it reads names and attributes only, never contents. A folder below the start folder that is no longer a folder on
+/// the start folder's device when it is read (replaced by a link or a mount since it was listed) is skipped, before
+/// and after its read (`DirectoryReader.isSearchable`). `run()` blocks, `cancel()` may come from any thread and is
 /// checked before every folder and every delivery. A delivery that has passed that check may still arrive just after
 /// `cancel()` returned (`deliver` is not called under a lock): the owner must drop batches of a scan it has let go.
 /// `cancel()` cannot interrupt a read that hangs; `run()` returns only when that read does, so never wait for `run()`
@@ -91,6 +93,15 @@ public final class NameScan: @unchecked Sendable {
             }
         }
 
+        let device = DirectoryReader.device(of: root)
+        /// Only the last part: the parts above it were checked when they were read.
+        func isSearchable(_ location: String) -> Bool {
+            if location.isEmpty { return true }
+            guard let device else { return false }
+            let depth = SearchResults.parts(location).count
+            return DirectoryReader.isSearchable(location, below: root, device: device, checkingFrom: depth - 1)
+        }
+
         var queue: [String] = []
         var seen = Set<String>()
         for location in below where seen.insert(location).inserted { queue.append(location) }
@@ -101,6 +112,7 @@ public final class NameScan: @unchecked Sendable {
             next += 1
             // Must stay equal to `FileItem.url(in:)` for a folder row: the one way to build such an address.
             let folder = location.isEmpty ? root : root.appendingPathComponent(location, isDirectory: true)
+            if !isSearchable(location) { continue }
             let items: [FileItem]
             do {
                 items = try reader(folder)
@@ -116,6 +128,7 @@ public final class NameScan: @unchecked Sendable {
                 continue
             }
             if isCancelled { return }
+            if !isSearchable(location) { continue }
             pending.readFolders.append(location)
             for var item in items {
                 let isVisible = showHidden || !item.isHidden

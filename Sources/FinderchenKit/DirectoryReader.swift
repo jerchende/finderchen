@@ -268,3 +268,31 @@ public enum DirectoryReader {
         return ext.isEmpty || !packages.isPackage(extension: ext) ? .folder : .package
     }
 }
+
+// MARK: - Checks for the search
+
+extension DirectoryReader {
+    /// `st_dev` of `folder`, following a link as opening it does; `nil` when it cannot be reached.
+    static func device(of folder: URL) -> Int32? {
+        var info = stat()
+        return stat(folder.path, &info) == 0 ? info.st_dev : nil
+    }
+
+    /// Whether the search may enter the folder `location` below `root`: each of its parts from index `firstChecked`
+    /// on is, by `lstat` (a link is the link, never its target), a folder on `device` (a folder on another device is a
+    /// mount point). `read` itself follows a link, as browsing into one does; the search asks this before and after
+    /// it reads a folder below its start folder, so a folder replaced by a link or a mount meanwhile is not entered
+    /// and what was read through one is dropped.
+    static func isSearchable(_ location: String, below root: URL, device: Int32, checkingFrom firstChecked: Int) -> Bool {
+        let parts = SearchResults.parts(location)
+        var path = root.path
+        for (index, part) in parts.enumerated() {
+            if !path.hasSuffix("/") { path += "/" }
+            path += part
+            guard index >= firstChecked else { continue }
+            var info = stat()
+            guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_dev == device else { return false }
+        }
+        return true
+    }
+}

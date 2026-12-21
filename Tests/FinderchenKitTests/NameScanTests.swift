@@ -192,6 +192,27 @@ final class NameScanTests: XCTestCase {
         XCTAssertEqual(keys(scan(temp.url, "hit", below: ["a", "a/b"])).sorted(), ["a/b/hit-b.txt", "a/hit-a.txt"])
     }
 
+    /// A folder replaced by a link between its listing and its read is not entered.
+    func testAFolderReplacedByALinkAfterItsListingIsNotEntered() throws {
+        let temp = try TempFolder()
+        let outside = try TempFolder()
+        try make(temp, "a/hit-a.txt")
+        try make(temp, "hit-root.txt")
+        try outside.file("hit-out.txt")
+        let root = temp.url
+        let a = root.appendingPathComponent("a")
+        let batches = scan(root, "hit", reader: { url in
+            let items = try DirectoryReader.read(url)
+            if url == root {
+                try FileManager.default.removeItem(at: a)
+                try FileManager.default.createSymbolicLink(at: a, withDestinationURL: outside.url)
+            }
+            return items
+        })
+        XCTAssertEqual(keys(batches), ["hit-root.txt"])
+        XCTAssertEqual(batches.flatMap(\.readFolders), [""])
+    }
+
     func testMissingRoot() throws {
         let temp = try TempFolder()
         let batches = scan(temp.url.appendingPathComponent("gone"), "x")
