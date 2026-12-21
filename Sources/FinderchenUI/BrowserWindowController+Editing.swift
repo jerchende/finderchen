@@ -11,7 +11,8 @@ struct RenameStop: Equatable {
 
 /// A rename that was answered, for the moment until the list shows it: a row the caller still holds under the old
 /// key goes by the new name. Rows of a load committed after the answer show the folder as it is, so the entry goes
-/// with the first such load; an entry left longer would send a later action to whatever has the new name by then.
+/// with the first such load; while searching, with the read of the hit's folder it asked for, whatever other reads
+/// still wait. An entry left longer would send a later action to whatever has the new name by then.
 struct AnsweredRename {
     /// The folder the rows are listed for (the start folder of a search).
     var folder: URL
@@ -22,6 +23,8 @@ struct AnsweredRename {
     var new: String
     /// `FolderModel.shownLoad` when the answer came.
     var shownLoad: Int
+    /// While searching, the request that reads the hit's folder again (`FolderModel.showsRead(of:)`).
+    var request: Int?
 
     func covers(_ item: FileItem, in itemFolder: URL) -> Bool {
         renameCovers(folder: folder, key: old, fileID: fileID, item: item, in: itemFolder)
@@ -78,12 +81,14 @@ extension BrowserWindowController {
         session.renamed = { [weak self, weak session] name in
             guard let self else { return }
             if let session, let old = session.committed {
-                self.answeredRenames.append(AnsweredRename(
-                    folder: session.folder, fileID: old.fileID, old: old.key, new: name, shownLoad: self.model.shownLoad))
-                // A search shows the rename once its folder is read again; the entry goes with that read.
+                // A search shows the rename once the hit's folder is read again; the entry goes with that read.
+                var request: Int?
                 if self.model.searchState != nil, self.model.folder.isSamePlace(as: session.folder) {
-                    self.model.searchFoldersChanged([old.url(in: session.folder).deletingLastPathComponent()])
+                    request = self.model.searchFoldersChanged([old.url(in: session.folder).deletingLastPathComponent()])
                 }
+                self.answeredRenames.append(AnsweredRename(
+                    folder: session.folder, fileID: old.fileID, old: old.key, new: name, shownLoad: self.model.shownLoad,
+                    request: request))
             }
             self.showWhereRenamedItemWent(name)
         }
@@ -211,10 +216,13 @@ extension BrowserWindowController {
         return answeredRenames.last { $0.covers(item, in: folder) }?.new ?? item.name
     }
 
-    /// At every change of the list: answered renames go once a load committed after their answer is shown.
+    /// At every change of the list: answered renames go once a load committed after their answer is shown, or, while
+    /// searching, once the hits show the read of their folder.
     func forgetShownRenames() {
         let shown = model.shownLoad
-        answeredRenames.removeAll { $0.shownLoad != shown }
+        answeredRenames.removeAll { entry in
+            entry.shownLoad != shown || entry.request.map { model.showsRead(of: $0) } == true
+        }
     }
 
     /// The list reported a change of the model.

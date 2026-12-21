@@ -62,6 +62,8 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
     private var answerBlocks: [(String?) -> Void] = []
     private var knownKeys: Set<String> = []
     private var verifying = false
+    /// The keys this session asked the model to select before its rename was answered; a failure withdraws only that.
+    private var wish: Set<String>?
     /// A text for the status bar: a failure, or a name problem, when the field is not open any more to say it.
     var report: (String) -> Void = { _ in }
     /// Says a refusal at the field while it stays open; gone when the user types on, the field ends, its row
@@ -312,7 +314,11 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
         // The wish to select the new name goes before the rename, so that the load it causes is started after.
         // A Tab waits for the load that holds the name, shown or not. A search reads the hit's folder for its wish,
         // which is made when the answer is in.
-        if !detaching, let model = list?.model, model.searchState == nil { model.select(whenShown: [item.key(named: name)]) }
+        if !detaching, let model = list?.model, model.searchState == nil {
+            let keys: Set<String> = [item.key(named: name)]
+            model.select(whenShown: keys)
+            wish = keys
+        }
         if phase == .editing {
             phase = .waiting
             selectionBeforeWait = field.currentEditor()?.selectedRange ?? NSRange(location: 0, length: 0)
@@ -378,7 +384,10 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
                 ended()
                 return
             }
-            list?.model.select(whenShown: [])
+            // Only the session's own wish: in a search none is made before the answer, and another one (undo's, for
+            // example) may be waiting.
+            if let wish { list?.model.withdrawSelectionWish(wish) }
+            wish = nil
             if failure.reason == .gone {
                 report(message)
                 finish(.gone)

@@ -3,6 +3,32 @@ import XCTest
 @testable import FinderchenKit
 @testable import FinderchenUI
 
+/// Reads folders for the window; the next read of a folder of a given name waits until the test lets it go.
+private final class FolderHold: @unchecked Sendable {
+    private let lock = NSLock()
+    private let gate = DispatchSemaphore(value: 0)
+    private var armed: String?
+    private var held = false
+
+    var isHolding: Bool { lock.lock(); defer { lock.unlock() }; return held }
+
+    func arm(_ name: String) { lock.lock(); armed = name; lock.unlock() }
+
+    func release() { gate.signal() }
+
+    func read(_ url: URL) throws -> [FileItem] {
+        lock.lock()
+        let hit = armed == url.lastPathComponent
+        if hit {
+            armed = nil
+            held = true
+        }
+        lock.unlock()
+        if hit, gate.wait(timeout: .now() + 30) == .timedOut { XCTFail("a held read was never let go") }
+        return try DirectoryReader.read(url)
+    }
+}
+
 /// The file commands on search hits: two hits share their name, and every command acts on exactly the one the user
 /// chose, in its own folder. A real tree in a throwaway folder, the test's own pasteboard, the fake Trash and a
 /// recording opener; no window is shown.
@@ -32,12 +58,13 @@ final class HitCommandTests: XCTestCase {
     /// Every file of the tree has ".txt", so all of them are hits of "x"; the folders are not.
     private nonisolated static let tree = ["x.txt", "a/x.txt", "b/x.txt"]
 
-    private func setup(files: [String] = tree) throws -> Setup {
+    private func setup(files: [String] = tree, hold: FolderHold? = nil) throws -> Setup {
         let scratch = try Scratch()
         let start = try scratch.folder("s")
         for path in files { try scratch.file("s/" + path, size: 3) }
         let opened = OpenerLog()
-        let services = try testServices(scratch, opened: opened)
+        var services = try testServices(scratch, opened: opened)
+        if let hold { services.folderReader = { try hold.read($0) } }
         let manager = WindowManager(services: services, showsWindows: false)
         let window = manager.newWindow(at: start)
         window.waitForRows(of: start)
@@ -217,18 +244,44 @@ final class HitCommandTests: XCTestCase {
         XCTAssertEqual(s.list.selectedItems.map(\.key), [])
     }
 
+    /// Minor 6: in a search no wish is made before the answer, so a rename that fails withdraws none, also not
+    /// another one that waits (undo's selection, for example).
+    func testAFailedRenameOfAHitLeavesAnotherWish() throws {
+        let hold = FolderHold()
+        let s = try setup(hold: hold)
+        try s.scratch.file("s/a/taken.txt", size: 3)
+        let session = try startRename("a/x.txt", in: s)
+        hold.arm("b")
+        s.model.select(whenShown: ["b/x.txt"])
+        waitUntil { hold.isHolding }
+        type("taken.txt", in: session)
+        enter(session)
+        waitUntil { session.phase == .editing && session.bubbleText != nil }
+        XCTAssertEqual(session.bubbleText, "„taken.txt“ gibt es hier schon.")
+        XCTAssertTrue(s.model.hasSelectionWish, "the other wish still waits")
+        hold.release()
+        waitUntil { !s.model.hasSelectionWish }
+        XCTAssertEqual(s.model.selection, ["b/x.txt"])
+        escape(session)
+    }
+
     func testOwnChangesReadOnlyTheirFoldersAndNeverSearchAgain() throws {
         let s = try setup()
         let scans = s.model.scansStartedForTests
-        let requests = s.model.search?.requests
-        // A look-alike folder next to the start folder: no part of the search.
+        let requests = s.model.lastSearchRequest
+        // The folder above the start folder, and a look-alike next to it whose path only begins with the start
+        // folder's ("…/s2" against "…/s"): no part of the search.
         let sibling = try s.scratch.folder("s2")
         try s.scratch.file("s2/x.txt", size: 3)
+        try s.scratch.file("z.txt", size: 3)
         var renamed: Result<URL, FileFailure>?
         Task { renamed = await s.services.operations.rename(sibling.appendingPathComponent("x.txt"), to: "y.txt") }
         waitUntil { renamed != nil && s.services.isSettled }
+        renamed = nil
+        Task { renamed = await s.services.operations.rename(s.scratch.url.appendingPathComponent("z.txt"), to: "w.txt") }
+        waitUntil { renamed != nil && s.services.isSettled }
         drainMainQueue()
-        XCTAssertEqual(s.model.search?.requests, requests, "nothing outside the start folder is read")
+        XCTAssertEqual(s.model.lastSearchRequest, requests, "nothing outside the start folder is read")
 
         renamed = nil
         Task { renamed = await s.services.operations.rename(s.url("x.txt"), to: "y.txt") }

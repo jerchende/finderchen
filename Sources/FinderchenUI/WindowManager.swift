@@ -195,16 +195,13 @@ final class WindowManager {
     }
 
     /// Every window on one of the folders reads it again at once, not only when its watcher gets to it. A window that
-    /// searches reads again the hits of those folders that lie in its start folder or below it; a reload would start
-    /// its whole search again.
+    /// searches reads again the hits of those folders that lie in its start folder or below it (the model decides,
+    /// by whole path components); a reload would start its whole search again.
     private func reload(_ folders: [URL]) {
         for controller in controllers {
             let model = controller.model
             if model.searchState != nil {
-                // By path components: "/a/bc" does not lie below "/a/b".
-                let start = model.folder.standardizedFileURL.pathComponents
-                let below = folders.filter { $0.standardizedFileURL.pathComponents.starts(with: start) }
-                if !below.isEmpty { model.searchFoldersChanged(below) }
+                model.searchFoldersChanged(folders)
             } else if folders.contains(where: { $0.isSamePlace(as: model.requestedFolder) }) {
                 model.reload()
             }
