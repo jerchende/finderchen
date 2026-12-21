@@ -12,9 +12,11 @@ struct JobEnd {
 
     private init() {}
 
-    init(_ kind: JobKind, requested: [URL], outcome: OperationOutcome) {
+    /// `lies` and `opening` only count for packing and unpacking: where the result lies when the list does not
+    /// show it, and what became of the archives that go to the default program.
+    init(_ kind: JobKind, requested: [URL], outcome: OperationOutcome, lies: String? = nil, opening: ArchiveOpening? = nil) {
         if kind == .pack || kind == .unpack {
-            self = Self.archives(kind, requested: requested, outcome: outcome)
+            self = Self.archives(kind, requested: requested, outcome: outcome, lies: lies, opening: opening)
             return
         }
         var parts: [String] = []
@@ -113,25 +115,33 @@ struct JobEnd {
 
     /// One report for the whole job: the status line has what was done, what was left and what was not reached; a
     /// sheet has the reasons, and is one sheet however many archives it is about.
-    private static func archives(_ kind: JobKind, requested: [URL], outcome: OperationOutcome) -> JobEnd {
+    private static func archives(
+        _ kind: JobKind, requested: [URL], outcome: OperationOutcome, lies: String?, opening: ArchiveOpening?
+    ) -> JobEnd {
         var end = JobEnd()
         let packing = kind == .pack
-        let openedPaths = Set(opened(by: outcome).map(\.path))
-        let opened = outcome.archiveRefusals.filter { openedPaths.contains($0.archive.path) }
-        let refused = outcome.archiveRefusals.filter { !openedPaths.contains($0.archive.path) }
+        let handed = Set(opened(by: outcome).map(\.path))
+        let plan = opening ?? ArchiveOpening(open: opened(by: outcome))
+        let toOpen = outcome.archiveRefusals.filter { plan.open.contains($0.archive) && handed.contains($0.archive.path) }
+        let refused = outcome.archiveRefusals.filter { !handed.contains($0.archive.path) }
         let undoable = outcome.undo.count >= outcome.placed.count
         var parts: [String] = []
         var done: String?
         if packing {
             if let archive = outcome.placed.first {
-                let skipped = Set(outcome.skipped.map(\.path))
-                done = Strings.packed(archive: archive, items: requested.filter { !skipped.contains($0.path) }, undoable: undoable)
+                let single = requested.count == 1 && outcome.packedCount == 1 ? requested[0] : nil
+                done = Strings.packed(archive: archive, count: outcome.packedCount, single: single, undoable: undoable)
             }
         } else if !outcome.placed.isEmpty {
             done = Strings.unpacked(outcome.placed, undoable: undoable)
         }
-        if let done { parts.append(outcome.isCancelled ? "\(Strings.cancelledSoFar) \(done)" : done) }
-        if !opened.isEmpty { parts.append(Strings.openedByDefault(opened)) }
+        if let done {
+            let said = lies.map { done + " " + $0 } ?? done
+            parts.append(outcome.isCancelled ? "\(Strings.cancelledSoFar) \(said)" : said)
+        }
+        if !toOpen.isEmpty { parts.append(Strings.openedByDefault(toOpen)) }
+        if !plan.changed.isEmpty { parts.append(Strings.notOpenedChanged(plan.changed)) }
+        if !plan.declined.isEmpty { parts.append(Strings.notOpenedDeclined(plan.declined)) }
         if !outcome.skipped.isEmpty {
             parts.append(
                 packing
@@ -141,13 +151,19 @@ struct JobEnd {
         if !refused.isEmpty { parts.append(Strings.archivesRefused(refused.map(\.archive))) }
         if !outcome.notUnpacked.isEmpty { parts.append(Strings.notUnpacked(outcome.notUnpacked)) }
         if !outcome.leftovers.isEmpty { parts.append(Strings.leftovers(outcome.leftovers)) }
-        if outcome.isCancelled, done == nil, !parts.isEmpty { parts.insert(Strings.cancelledFirst, at: 0) }
+        // A cancel after which nothing was done, refused or skipped ends as a cancelled copy does: silently, however
+        // many archives were still waiting. Otherwise it says so first.
+        let somethingHappened = done != nil || !refused.isEmpty || !outcome.skipped.isEmpty || !outcome.leftovers.isEmpty
+        if outcome.isCancelled, !somethingHappened {
+            parts = []
+        } else if outcome.isCancelled, done == nil {
+            parts.insert(Strings.cancelledFirst, at: 0)
+        }
         end.status = parts.isEmpty ? nil : parts.joined(separator: " ")
         end.stays = end.status != nil
-            && (outcome.isCancelled || !opened.isEmpty || !outcome.skipped.isEmpty || !refused.isEmpty
-                || !outcome.notUnpacked.isEmpty || !outcome.leftovers.isEmpty)
-        end.sheet = archiveSheet(
-            kind, requested: requested, outcome: outcome, refused: refused)
+            && (outcome.isCancelled || !toOpen.isEmpty || !plan.changed.isEmpty || !plan.declined.isEmpty
+                || !outcome.skipped.isEmpty || !refused.isEmpty || !outcome.notUnpacked.isEmpty || !outcome.leftovers.isEmpty)
+        end.sheet = archiveSheet(kind, requested: requested, outcome: outcome, refused: refused)
         return end
     }
 
@@ -158,9 +174,12 @@ struct JobEnd {
         let packing = kind == .pack
         var title: String?
         var lines: [String] = []
+        var named: URL?
         if let failure = outcome.failure, !outcome.isCancelled {
             if case .ejecting = failure.reason { return .notice(Strings.message(for: failure)) }
-            title = Strings.archiveMessage(failure, role: role(of: failure, packing: packing, requested: requested), packing: packing)
+            let role = role(of: failure, packing: packing, requested: requested)
+            if role == .archive { named = failure.url }
+            title = Strings.archiveMessage(failure, role: role, packing: packing)
             if !refused.isEmpty { lines += [Strings.alsoNotUnpacked] + Strings.refusalLines(refused) }
         } else if !refused.isEmpty {
             title = Strings.refusalTitle(refused)
@@ -168,25 +187,35 @@ struct JobEnd {
         }
         guard let title else { return nil }
         if packing {
-            if !outcome.skipped.isEmpty { lines.append(Strings.packSkipped(outcome.skipped, archiveMade: !outcome.placed.isEmpty)) }
+            if !outcome.skipped.isEmpty { lines.append(Strings.skippedList(outcome.skipped)) }
         } else {
             if !outcome.placed.isEmpty { lines.append(Strings.alsoUnpacked(outcome.placed)) }
-            if !outcome.notUnpacked.isEmpty { lines.append(Strings.notUnpacked(outcome.notUnpacked)) }
+            // The archive the title names is not said again as "not unpacked".
+            let rest = outcome.notUnpacked.filter { $0.path != named?.path }
+            if !rest.isEmpty { lines.append(Strings.notUnpacked(rest)) }
         }
         return .notice(title, detail: lines.isEmpty ? nil : lines.joined(separator: "\n"))
     }
 
-    /// What a failure is about: found by where its item lies, since a failure carries only an address.
+    /// What a failure is about, found by where its item lies, since a failure carries only an address. Packing
+    /// knows only two things here: the folder, or the archive being made. A failure of something to pack is always a
+    /// question and never comes to the sheet; its address may well be the same as that of the archive ("a.zip" packed
+    /// alone is made as "a.zip").
     private static func role(of failure: FileFailure, packing: Bool, requested: [URL]) -> Strings.ArchiveRole {
         let path = failure.url.path
         let folders = Set(requested.map { $0.deletingLastPathComponent().path })
-        if packing {
-            if folders.contains(path) { return .folder }
-            return requested.contains { path == $0.path || path.hasPrefix($0.path + "/") } ? .source : .made
-        }
+        if packing { return folders.contains(path) ? .folder : .made }
         if requested.contains(where: { $0.path == path }) { return .archive }
         return folders.contains(path) ? .folder : .made
     }
+}
+
+/// What became of the archives that go to the default program: those that are opened, those that are not any more
+/// the archive that was looked at, and those the user did not want opened.
+struct ArchiveOpening {
+    var open: [URL] = []
+    var changed: [URL] = []
+    var declined: [URL] = []
 }
 
 extension ArchiveRefusal.Reason {

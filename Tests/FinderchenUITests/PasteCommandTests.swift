@@ -647,13 +647,13 @@ final class PasteCommandTests: XCTestCase {
         let menu = ContextMenu.menu(for: file, in: s.a.model.folder, actions: s.a.list.contextActions)
         XCTAssertEqual(
             titles(menu),
-            ["Öffnen", "-", "Vorschau", "Umbenennen", "-", "Kopieren", "Ausschneiden", "Einfügen", "Pfad kopieren", "-",
-             "In den Papierkorb", "-", "Neuer Ordner"])
+            ["Öffnen", "-", "Vorschau", "Umbenennen", "-", "Kopieren", "Ausschneiden", "Einfügen", "Pfad kopieren", "Als ZIP packen",
+             "-", "In den Papierkorb", "-", "Neuer Ordner"])
         let folder = s.a.model.rows.filter { $0.name == "sub" }
         XCTAssertEqual(
             titles(ContextMenu.menu(for: folder, in: s.a.model.folder, actions: s.a.list.contextActions)),
             ["Öffnen", "In neuem Fenster öffnen", "-", "Vorschau", "Umbenennen", "-", "Kopieren", "Ausschneiden", "Einfügen",
-             "Pfad kopieren", "-", "In den Papierkorb", "-", "Neuer Ordner"])
+             "Pfad kopieren", "Als ZIP packen", "-", "In den Papierkorb", "-", "Neuer Ordner"])
         let empty = ContextMenu.menu(for: [], in: s.a.model.folder, actions: s.a.list.contextActions)
         XCTAssertEqual(titles(empty), ["Einfügen", "Neuer Ordner", "Pfad kopieren"])
         XCTAssertEqual(menu.items.first { $0.title == "Einfügen" }?.isEnabled, false, "nothing to paste")

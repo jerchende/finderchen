@@ -332,8 +332,10 @@ extension Strings {
         return "\(text) Das alte Objekt bleibt darum als \(name) neben dem neuen liegen."
     }
 
-    private static func reasonMessage(for failure: FileFailure) -> String {
-        let file = quoted(failure.url.lastPathComponent)
+    /// `file` is the name as the caller wants it shown (cut and on one line); `reading`: the item is only read, so
+    /// "ändern" would be untrue.
+    private static func reasonMessage(for failure: FileFailure, file shown: String? = nil, reading: Bool = false) -> String {
+        let file = shown ?? quoted(failure.url.lastPathComponent)
         switch failure.reason {
         case .taken: return "\(file) gibt es hier schon."
         case .gone: return "\(file) gibt es nicht mehr."
@@ -357,7 +359,7 @@ extension Strings {
         case .unsupportedKind: return "\(file) ist von einer Art, die finderchen nicht bearbeiten kann."
         case let .ejecting(volume): return "\(quoted(volume)) wird gerade ausgeworfen."
         case let .other(code):
-            return otherMessage(code: Int32(code), file: file)
+            return otherMessage(code: Int32(code), file: file, reading: reading)
         }
     }
 }
@@ -365,17 +367,17 @@ extension Strings {
 extension Strings {
     /// Our own words for the system errors that really happen with files; the text of the system depends on its
     /// language and is never used.
-    fileprivate static func otherMessage(code: Int32, file: String) -> String {
+    fileprivate static func otherMessage(code: Int32, file: String, reading: Bool = false) -> String {
         switch code {
         case 0: return "Mit \(file) ist etwas schiefgegangen."
         case EIO: return "Beim Lesen oder Schreiben von \(file) ist ein Fehler aufgetreten. Das Laufwerk könnte beschädigt sein."
-        case EBUSY: return "\(file) wird gerade benutzt und lässt sich jetzt nicht ändern."
+        case EBUSY: return "\(file) wird gerade benutzt und lässt sich jetzt nicht \(reading ? "lesen" : "ändern")."
         case ETIMEDOUT: return "Das Laufwerk von \(file) antwortet nicht rechtzeitig."
         case ENOTSUP, EOPNOTSUPP: return "Das Laufwerk von \(file) kann das nicht."
         case ENOTCONN, EHOSTDOWN, EHOSTUNREACH, ENETDOWN, ENETUNREACH, ESTALE:
             return "Die Verbindung zum Laufwerk von \(file) ist weg."
         case ENXIO, ENODEV: return "Das Laufwerk von \(file) ist nicht mehr da."
-        case EMFILE, ENFILE: return "Es sind zu viele Dateien offen, um \(file) jetzt zu ändern."
+        case EMFILE, ENFILE: return "Es sind zu viele Dateien offen, um \(file) jetzt zu \(reading ? "lesen" : "ändern")."
         case ELOOP: return "\(file) führt im Kreis auf sich selbst zurück."
         case EINTR, EAGAIN: return "\(file) war kurz nicht zu erreichen. Versuch es noch einmal."
         case ENOTDIR, EISDIR: return "Bei \(file) passen Ordner und Datei nicht zusammen."
@@ -879,20 +881,20 @@ extension Strings {
     // MARK: After a job
 
     /// The archive is made. `items`: what is in it.
-    static func packed(archive: URL, items: [URL], undoable: Bool) -> String {
-        let what = items.count == 1 ? named(items[0]) : objects(items.count)
+    static func packed(archive: URL, count: Int, single: URL?, undoable: Bool) -> String {
+        let what = single.map(named) ?? objects(count)
         let done = "\(what) in \(named(archive)) gepackt."
-        return undoable ? done + " ⌘Z legt das Archiv in den Papierkorb." : done
+        return undoable ? done + " ⌘Z entfernt das Archiv wieder." : done
     }
 
     /// What the unpacking made, one item per archive.
     static func unpacked(_ placed: [URL], undoable: Bool) -> String {
         if placed.count == 1 {
             let done = "\(named(placed[0])) entpackt."
-            return undoable ? done + " ⌘Z legt es in den Papierkorb." : done
+            return undoable ? done + " ⌘Z entfernt es wieder." : done
         }
         let done = "\(archives(placed.count)) entpackt."
-        return undoable ? done + " ⌘Z legt die Ergebnisse in den Papierkorb." : done
+        return undoable ? done + " ⌘Z entfernt die Ergebnisse wieder." : done
     }
 
     /// Said in a sheet that is about something else.
@@ -901,16 +903,37 @@ extension Strings {
     }
 
     /// After a job in a search: where the result lies, since the list does not select it.
-    static func packedLies(in folder: URL) -> String { "Es liegt in \(named(folder))." }
+    static func packedLies(in folder: URL) -> String { "Das Archiv liegt in \(named(folder))." }
     static func unpackedLie(count: Int) -> String {
-        count == 1 ? "Es liegt neben dem Archiv." : "Sie liegen neben ihren Archiven."
+        count == 1 ? "Das Ergebnis liegt neben dem Archiv." : "Die Ergebnisse liegen neben ihren Archiven."
     }
 
     /// Packing: what the user skipped is not in the archive, or there is no archive at all.
     static func packSkipped(_ urls: [URL], archiveMade: Bool) -> String {
-        guard archiveMade else { return "Es wurde kein Archiv angelegt. Übersprungen: \(listed(urls))." }
+        guard archiveMade else {
+            // Only the Finder's notes were chosen: nobody skipped them, they are never packed.
+            if urls.allSatisfy({ $0.lastPathComponent == ".DS_Store" }) {
+                return "Es wurde kein Archiv angelegt: „.DS_Store“ packt finderchen nicht mit."
+            }
+            return "Es wurde kein Archiv angelegt. Übersprungen: \(listed(urls))."
+        }
         if urls.count == 1 { return "\(named(urls[0])) wurde übersprungen und ist nicht im Archiv." }
         return "\(objects(urls.count)) wurden übersprungen und sind nicht im Archiv: \(listed(urls))."
+    }
+
+    /// In the sheet of a failed packing, which already says that no archive was made.
+    static func skippedList(_ urls: [URL]) -> String { "Übersprungen: \(listed(urls))." }
+
+    /// Archives that go to the default program but are not the ones that were looked at any more.
+    static func notOpenedChanged(_ urls: [URL]) -> String {
+        if urls.count == 1 { return "\(named(urls[0])) hat sich inzwischen verändert und wird deshalb nicht geöffnet." }
+        return "\(archives(urls.count)) haben sich inzwischen verändert und werden deshalb nicht geöffnet: \(listed(urls))."
+    }
+
+    /// Archives the user did not want to open when asked, as for many files.
+    static func notOpenedDeclined(_ urls: [URL]) -> String {
+        if urls.count == 1 { return "\(named(urls[0])) wurde auf deinen Wunsch nicht geöffnet." }
+        return "\(archives(urls.count)) wurden auf deinen Wunsch nicht geöffnet: \(listed(urls))."
     }
 
     /// Unpacking: archives the user skipped after a question.
@@ -927,7 +950,7 @@ extension Strings {
 
     /// Archives the job did not get to, or ended at.
     static func notUnpacked(_ urls: [URL]) -> String {
-        "Nicht entpackt, weil der Vorgang vorher endete: \(listed(urls))."
+        "Nicht entpackt: \(listed(urls))."
     }
 
     /// Archives that go to the default program: the app cannot unpack them. Every one of them is opened once.
@@ -949,7 +972,7 @@ extension Strings {
         }
         let shown = urls.prefix(3).map(place)
         let rest = urls.count - shown.count
-        let list = rest > 0 ? shown.joined(separator: ", ") + " und \(rest) " + (rest == 1 ? "weiteres" : "weitere") : joined(shown)
+        let list = rest > 0 ? shown.joined(separator: ", ") + " und \(rest) " + (rest == 1 ? "weiterer" : "weitere") : joined(shown)
         return "\(urls.count) unfertige oder leere Reste von finderchen ließen sich nicht entfernen. Sie liegen versteckt: \(list). Sie können in den Papierkorb."
     }
 
@@ -964,12 +987,12 @@ extension Strings {
         case .unsupportedMethod: return "Es ist mit einem Verfahren gepackt, das finderchen nicht kann."
         case .damaged: return "Es ist beschädigt, abgeschnitten oder gar kein ZIP-Archiv."
         case let .unsafeName(path):
-            return "Der Eintrag \(entry(path)) führt aus dem Zielordner hinaus oder zu versteckten Zusatzdaten einer Datei."
+            return "Der Eintrag \(entry(path)) hat einen Pfad, den finderchen aus Sicherheitsgründen nicht entpackt."
         case let .throughLink(path):
             return "Der Eintrag \(entry(path)) läge hinter einem Link des Archivs. Dorthin schreibt finderchen nicht."
         case let .sameName(first, second):
             if Array(first.utf8) == Array(second.utf8) { return "Es enthält \(entry(first)) zweimal." }
-            return "Die Einträge \(entry(first)) und \(entry(second)) wären auf der Platte derselbe Name: Sie unterscheiden sich nur in Groß- und Kleinschreibung oder darin, wie Umlaute und Akzente geschrieben sind."
+            return "Die Einträge \(entry(first)) und \(entry(second)) unterscheiden sich nur in der Schreibweise. Auf den meisten Laufwerken wären sie ein und dasselbe."
         case let .fileAndFolder(path): return "\(entry(path)) ist darin zugleich eine Datei und ein Ordner."
         case .empty: return "Es enthält nichts."
         case let .nameTooLong(path): return "\(entry(path)) ist hier als Name oder Pfad zu lang."
@@ -979,7 +1002,7 @@ extension Strings {
             return "Der Eintrag \(entry(path)) ist ein Link, und dieses Laufwerk kann keine Links anlegen."
         case let .needsSpace(needed, free):
             return "Zum Entpacken braucht es etwa \(Formatters.size(needed)), auf dem Laufwerk sind \(Formatters.size(free)) frei."
-        case .tooManyEntries: return "Es hat mehr Einträge, Ordner oder längere Pfade, als finderchen entpackt."
+        case .tooManyEntries: return "Es enthält zu viele Einträge oder zu lange Pfade für finderchen."
         case let .attributeName(path):
             return "Der Eintrag \(entry(path)) lässt sich auf diesem Laufwerk nicht ablegen: Namen, die mit „._“ beginnen, sind dort für Zusatzdaten von Dateien reserviert."
         }
@@ -989,7 +1012,7 @@ extension Strings {
     static func refusalLines(_ refusals: [ArchiveRefusal]) -> [String] {
         var lines = refusals.prefix(3).map { "\(named($0.archive)): \(refusalReason($0.reason))" }
         let rest = refusals.count - lines.count
-        if rest > 0 { lines.append("Und \(rest) weitere.") }
+        if rest > 0 { lines.append(rest == 1 ? "Und 1 weiteres." : "Und \(rest) weitere.") }
         return lines
     }
 
@@ -1002,16 +1025,19 @@ extension Strings {
     // MARK: Failures
 
     /// What a failure means for packing or unpacking, by the part of the job it is about. Never "nothing was touched":
-    /// of several archives, the earlier ones may be unpacked already.
+    /// of several archives, the earlier ones may be unpacked already. Every name is on one line and cut in the middle,
+    /// also in the texts the other jobs share.
     static func archiveMessage(_ failure: FileFailure, role: ArchiveRole, packing: Bool) -> String {
         let name = named(failure.url)
+        let reading = role == .source || role == .archive
         let nothingMade = packing ? " Das Archiv wurde nicht angelegt." : " Von diesem Archiv wurde nichts abgelegt."
         switch (role, failure.reason) {
         case (_, .changed): return "\(name) hat sich inzwischen verändert."
+        case (_, .ejecting): return reasonMessage(for: failure, file: name)
         case (.source, .noPermission): return "Dir fehlen die Rechte, um \(name) zu lesen."
         case (.source, .taken): return "\(name) und ein anderes Objekt haben im Archiv denselben Namen. Nur eines passt hinein."
         case (.source, .invalidName):
-            return "Der Name oder der Link-Text von \(name) lässt sich in einem ZIP-Archiv nicht speichern."
+            return "Der Name von \(name) oder das Ziel, auf das es als Link zeigt, lässt sich in einem ZIP-Archiv nicht speichern."
         case (.source, .unsupportedKind): return "\(name) ist von einer Art, die sich nicht packen lässt."
 
         case (.archive, .noPermission): return "Dir fehlen die Rechte, um \(name) zu entpacken."
@@ -1019,27 +1045,32 @@ extension Strings {
         case (.archive, .volumeFull): return "Auf dem Laufwerk ist nicht genug Platz, um \(name) zu entpacken."
         case (.archive, .tooLargeForVolume): return "Eine Datei in \(name) ist zu groß für dieses Laufwerk."
         case (.archive, .nameTooLong):
-            return "Zum Entpacken legt finderchen neben \(name) erst einen Ordner an. Dessen Name wäre hier zu lang."
+            return "\(name) liegt zu tief in Ordnern: Der Pfad zum Entpacken wäre zu lang. Lege das Archiv weiter oben ab."
         case (.archive, .readOnlyVolume):
             return "Das Laufwerk, auf dem \(name) liegt, kann nur gelesen werden. Dort lässt sich nichts entpacken."
+        case (.archive, .locked): return "Der Ordner, in dem \(name) liegt, ist gesperrt. Darin lässt sich nichts entpacken."
         case (.archive, .other(0)):
             return "Beim Entpacken von \(name) hat ein anderes Programm etwas verändert, das finderchen dafür angelegt hatte." + nothingMade
 
-        case (.made, .nameTooLong): return "Der Name \(name) ist zu lang." + nothingMade
+        case (.made, .nameTooLong): return "\(name) ist hier als Name oder Pfad zu lang." + nothingMade
         case (.made, .volumeFull): return "Auf dem Laufwerk ist nicht genug Platz für \(name)." + nothingMade
         case (.made, .tooLargeForVolume): return "\(name) wäre zu groß für dieses Laufwerk." + nothingMade
-        case (.made, .noPermission):
+        case (.made, .noPermission) where packing: return "Dir fehlen die Rechte, um \(name) anzulegen." + nothingMade
+        case (.made, .taken):
             return packing
-                ? "Dir fehlen die Rechte, um \(name) anzulegen." + nothingMade
-                : "Dir fehlen die Rechte, um \(name) abzulegen." + nothingMade
-        case (.made, .taken): return "Für \(name) fand sich kein freier Name." + nothingMade
+                ? "Für \(name) fand sich kein freier Name." + nothingMade
+                : "Für \(name) fand sich kein freier Name. Das Archiv dazu wurde nicht entpackt."
         case (.made, .readOnlyVolume): return "\(name) lässt sich nicht anlegen: Das Laufwerk kann nur gelesen werden." + nothingMade
-        case (.made, .other(0)):
-            return "Beim Schreiben von \(name) ist etwas schiefgegangen. Ein anderes Programm hat vielleicht etwas daran verändert." + nothingMade
+        case (.made, .locked):
+            return packing
+                ? "Der Ordner, in dem \(name) entstehen sollte, ist gesperrt." + nothingMade
+                : "Der Ordner, in dem \(name) abgelegt werden sollte, ist gesperrt." + nothingMade
         case (.made, .gone):
             let verb = packing ? "entstehen" : "abgelegt werden"
-            return "Der Ordner, in dem \(name) \(verb) sollte, gibt es nicht mehr." + nothingMade
-        case (.made, _): return reasonMessage(for: failure) + nothingMade
+            return "Den Ordner, in dem \(name) \(verb) sollte, gibt es nicht mehr." + nothingMade
+        case (.made, .other(0)):
+            return "Beim Schreiben von \(name) ist etwas schiefgegangen. Ein anderes Programm hat vielleicht etwas daran verändert." + nothingMade
+        case (.made, _): return reasonMessage(for: failure, file: name, reading: false) + nothingMade
 
         case (.folder, .noPermission):
             return packing ? "Dir fehlen die Rechte, um in \(name) ein Archiv anzulegen." : "Dir fehlen die Rechte, um in \(name) etwas zu entpacken."
@@ -1053,11 +1084,13 @@ extension Strings {
             return packing
                 ? "\(name) ist nicht mehr der Ordner, in dem das Archiv entstehen sollte." + nothingMade
                 : "\(name) ist nicht mehr der Ordner, in dem entpackt werden sollte. Ab da wurde nichts mehr entpackt."
-        default: return reasonMessage(for: failure)
+        default: return reasonMessage(for: failure, file: name, reading: reading)
         }
     }
 
     // MARK: Undo
 
-    static func archivesStay(_ count: Int) -> String { count == 1 ? " Das Archiv ist geblieben." : " Die Archive sind geblieben." }
+    static func archivesStay(_ count: Int) -> String {
+        count == 1 ? " Am Archiv wurde nichts geändert." : " An den Archiven wurde nichts geändert."
+    }
 }

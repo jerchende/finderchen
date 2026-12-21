@@ -346,8 +346,8 @@ final class BrowserWindowTests: XCTestCase {
         let menu = window.list.contextMenu(forRow: 0)
         XCTAssertEqual(
             menu.items.map(\.title),
-            ["Öffnen", "Paketinhalt zeigen", "", "Vorschau", "Umbenennen", "", "Kopieren", "Ausschneiden", "Einfügen", "Pfad kopieren", "",
-             "In den Papierkorb", "", "Neuer Ordner"])
+            ["Öffnen", "Paketinhalt zeigen", "", "Vorschau", "Umbenennen", "", "Kopieren", "Ausschneiden", "Einfügen", "Pfad kopieren", "Als ZIP packen",
+             "", "In den Papierkorb", "", "Neuer Ordner"])
         menu.fire(at: 1)
         let package = a.appendingPathComponent("Thing.app", isDirectory: true)
         window.waitForRows(of: package)

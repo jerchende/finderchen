@@ -127,6 +127,7 @@ final class ArchiveCommandTests: XCTestCase {
             if undoable { outcome.undo = [.trashCreated(url(archive), stamp: stamp())] }
         }
         outcome.skipped = skipped.map(url)
+        outcome.packedCount = archive == nil ? 0 : names.count - skipped.count
         outcome.leftovers = leftovers.map(url)
         outcome.failure = failure
         outcome.isCancelled = cancelled
@@ -139,11 +140,11 @@ final class ArchiveCommandTests: XCTestCase {
             (.empty, "Es enthält nichts."),
             (.encrypted, "Es ist verschlüsselt."),
             (.unsupportedMethod, "Es ist mit einem Verfahren gepackt, das finderchen nicht kann."),
-            (.unsafeName("../x"), "Der Eintrag „../x“ führt aus dem Zielordner hinaus oder zu versteckten Zusatzdaten einer Datei."),
+            (.unsafeName("../x"), "Der Eintrag „../x“ hat einen Pfad, den finderchen aus Sicherheitsgründen nicht entpackt."),
             (.throughLink("l/x"), "Der Eintrag „l/x“ läge hinter einem Link des Archivs. Dorthin schreibt finderchen nicht."),
             (.fileAndFolder("x"), "„x“ ist darin zugleich eine Datei und ein Ordner."),
             (.needsSpace(4_500_000_000, free: 1_200_000_000), "Zum Entpacken braucht es etwa 4,5 GB, auf dem Laufwerk sind 1,2 GB frei."),
-            (.tooManyEntries, "Es hat mehr Einträge, Ordner oder längere Pfade, als finderchen entpackt."),
+            (.tooManyEntries, "Es enthält zu viele Einträge oder zu lange Pfade für finderchen."),
             (
                 .attributeName("._x"),
                 "Der Eintrag „._x“ lässt sich auf diesem Laufwerk nicht ablegen: Namen, die mit „._“ beginnen, sind dort für Zusatzdaten von Dateien reserviert."
@@ -167,7 +168,7 @@ final class ArchiveCommandTests: XCTestCase {
 
     func testTwoSpellingsOfOneNameSayWhyTheyAreOneAlsoWhenBothLookAlike() {
         let explanation =
-            "wären auf der Platte derselbe Name: Sie unterscheiden sich nur in Groß- und Kleinschreibung oder darin, wie Umlaute und Akzente geschrieben sind."
+            "unterscheiden sich nur in der Schreibweise. Auf den meisten Laufwerken wären sie ein und dasselbe."
         let cases: [(String, String, String)] = [
             ("A.txt", "a.txt", "Die Einträge „A.txt“ und „a.txt“ " + explanation),
             // Composed and decomposed "ä": the same on the screen, different in the archive.
@@ -212,12 +213,12 @@ final class ArchiveCommandTests: XCTestCase {
             failure: FileFailure(url: url("d.zip"), reason: .volumeFull))
         XCTAssertEqual(
             end.status,
-            "„b“ entpackt. ⌘Z legt es in den Papierkorb. 2 Archive wurden nicht entpackt: „a.zip“ und „c.zip“. Nicht entpackt, weil der Vorgang vorher endete: „d.zip“ und „e.zip“.")
+            "„b“ entpackt. ⌘Z entfernt es wieder. 2 Archive wurden nicht entpackt: „a.zip“ und „c.zip“. Nicht entpackt: „d.zip“ und „e.zip“.")
         let sheet = end.sheet
         XCTAssertEqual(sheet?.title, "Auf dem Laufwerk ist nicht genug Platz, um „d.zip“ zu entpacken.")
         XCTAssertEqual(
             sheet?.detail,
-            "Außerdem nicht entpackt:\n„a.zip“: Es ist beschädigt, abgeschnitten oder gar kein ZIP-Archiv.\n„c.zip“: Es enthält nichts.\nEntpackt wurde: „b“.\nNicht entpackt, weil der Vorgang vorher endete: „d.zip“ und „e.zip“.")
+            "Außerdem nicht entpackt:\n„a.zip“: Es ist beschädigt, abgeschnitten oder gar kein ZIP-Archiv.\n„c.zip“: Es enthält nichts.\nEntpackt wurde: „b“.\nNicht entpackt: „e.zip“.")
         XCTAssertTrue(end.stays)
     }
 
@@ -232,7 +233,7 @@ final class ArchiveCommandTests: XCTestCase {
             "„a.zip“: \(damaged)\n„b.zip“: \(damaged)\n„c.zip“: \(damaged)\nUnd 3 weitere.\nEntpackt wurde: „g“.")
         XCTAssertEqual(
             end.status,
-            "„g“ entpackt. ⌘Z legt es in den Papierkorb. 6 Archive wurden nicht entpackt: „a.zip“, „b.zip“, „c.zip“ und 3 weitere.")
+            "„g“ entpackt. ⌘Z entfernt es wieder. 6 Archive wurden nicht entpackt: „a.zip“, „b.zip“, „c.zip“ und 3 weitere.")
     }
 
     func testNamesInAReasonAreOneShortLineWithoutControlCharacters() {
@@ -273,47 +274,52 @@ final class ArchiveCommandTests: XCTestCase {
         var end = unpackEnd(["a.zip", "b.zip"], placed: ["a"], notUnpacked: ["b.zip"], cancelled: true)
         XCTAssertEqual(
             end.status,
-            "Abgebrochen. Bis dahin: „a“ entpackt. ⌘Z legt es in den Papierkorb. Nicht entpackt, weil der Vorgang vorher endete: „b.zip“.")
+            "Abgebrochen. Bis dahin: „a“ entpackt. ⌘Z entfernt es wieder. Nicht entpackt: „b.zip“.")
         XCTAssertNil(end.sheet, "the user cancelled: no sheet")
+        // As a cancelled copy: nothing was done, refused or skipped, so there is nothing to tell, however many waited.
         end = unpackEnd(["a.zip", "b.zip"], notUnpacked: ["a.zip", "b.zip"], cancelled: true)
-        XCTAssertEqual(end.status, "Abgebrochen. Nicht entpackt, weil der Vorgang vorher endete: „a.zip“ und „b.zip“.")
+        XCTAssertNil(end.status)
+        XCTAssertFalse(end.stays)
+        end = unpackEnd(["a.zip", "b.zip"], notUnpacked: ["b.zip"], skipped: ["a.zip"], cancelled: true)
+        XCTAssertEqual(
+            end.status, "Abgebrochen. „a.zip“ wurde übersprungen und nicht entpackt. Nicht entpackt: „b.zip“.")
         end = unpackEnd(["a.zip"], cancelled: true)
         XCTAssertNil(end.status, "a cancel that left nothing to tell is silent")
         end = unpackEnd(["a.zip", "b.zip"], placed: ["b"], skipped: ["a.zip"])
-        XCTAssertEqual(end.status, "„b“ entpackt. ⌘Z legt es in den Papierkorb. „a.zip“ wurde übersprungen und nicht entpackt.")
+        XCTAssertEqual(end.status, "„b“ entpackt. ⌘Z entfernt es wieder. „a.zip“ wurde übersprungen und nicht entpackt.")
         end = unpackEnd(["a.zip", "b.zip", "c.zip"], skipped: ["a.zip", "b.zip", "c.zip"])
         XCTAssertEqual(end.status, "3 Archive wurden übersprungen und nicht entpackt: „a.zip“, „b.zip“ und „c.zip“.")
     }
 
     func testTheResultNeverPromisesCmdZWithoutAStepForIt() {
-        XCTAssertEqual(unpackEnd(["a.zip"], placed: ["a"]).status, "„a“ entpackt. ⌘Z legt es in den Papierkorb.")
+        XCTAssertEqual(unpackEnd(["a.zip"], placed: ["a"]).status, "„a“ entpackt. ⌘Z entfernt es wieder.")
         XCTAssertEqual(unpackEnd(["a.zip"], placed: ["a"], undoable: false).status, "„a“ entpackt.")
         XCTAssertEqual(
-            unpackEnd(["a.zip", "b.zip"], placed: ["a", "b"]).status, "2 Archive entpackt. ⌘Z legt die Ergebnisse in den Papierkorb.")
+            unpackEnd(["a.zip", "b.zip"], placed: ["a", "b"]).status, "2 Archive entpackt. ⌘Z entfernt die Ergebnisse wieder.")
         XCTAssertEqual(unpackEnd(["a.zip", "b.zip"], placed: ["a", "b"], undoable: false).status, "2 Archive entpackt.")
         XCTAssertEqual(
             packEnd(["Bericht.pdf"], archive: "Bericht.zip").status,
-            "„Bericht.pdf“ in „Bericht.zip“ gepackt. ⌘Z legt das Archiv in den Papierkorb.")
+            "„Bericht.pdf“ in „Bericht.zip“ gepackt. ⌘Z entfernt das Archiv wieder.")
         XCTAssertEqual(packEnd(["Bericht.pdf"], archive: "Bericht.zip", undoable: false).status, "„Bericht.pdf“ in „Bericht.zip“ gepackt.")
         XCTAssertEqual(
             packEnd(["a", "b", "c"], archive: "Archiv.zip").status,
-            "3 Objekte in „Archiv.zip“ gepackt. ⌘Z legt das Archiv in den Papierkorb.")
+            "3 Objekte in „Archiv.zip“ gepackt. ⌘Z entfernt das Archiv wieder.")
     }
 
     func testSkippedWhenPackingSaysTheArchiveLacksThemOrThatNoneWasMade() {
         var end = packEnd(["a", "b", "c"], archive: "Archiv.zip", skipped: ["b"])
         XCTAssertEqual(
             end.status,
-            "2 Objekte in „Archiv.zip“ gepackt. ⌘Z legt das Archiv in den Papierkorb. „b“ wurde übersprungen und ist nicht im Archiv.")
+            "2 Objekte in „Archiv.zip“ gepackt. ⌘Z entfernt das Archiv wieder. „b“ wurde übersprungen und ist nicht im Archiv.")
         XCTAssertTrue(end.stays)
         end = packEnd(["a", "b", "c", "d"], archive: "Archiv.zip", skipped: ["a", "b", "c"])
         XCTAssertEqual(
             end.status,
-            "„d“ in „Archiv.zip“ gepackt. ⌘Z legt das Archiv in den Papierkorb. 3 Objekte wurden übersprungen und sind nicht im Archiv: „a“, „b“ und „c“.")
+            "1 Objekt in „Archiv.zip“ gepackt. ⌘Z entfernt das Archiv wieder. 3 Objekte wurden übersprungen und sind nicht im Archiv: „a“, „b“ und „c“.")
         end = packEnd(["a", "b"], skipped: ["a", "b"])
         XCTAssertEqual(end.status, "Es wurde kein Archiv angelegt. Übersprungen: „a“ und „b“.")
         end = packEnd([".DS_Store"], skipped: [".DS_Store"])
-        XCTAssertEqual(end.status, "Es wurde kein Archiv angelegt. Übersprungen: „.DS_Store“.")
+        XCTAssertEqual(end.status, "Es wurde kein Archiv angelegt: „.DS_Store“ packt finderchen nicht mit.")
         end = packEnd(["a", "b"], skipped: ["a"], cancelled: true)
         XCTAssertEqual(end.status, "Abgebrochen. Es wurde kein Archiv angelegt. Übersprungen: „a“.")
         end = packEnd(["a"], cancelled: true)
@@ -324,12 +330,12 @@ final class ArchiveCommandTests: XCTestCase {
         var end = packEnd(["a"], archive: "a.zip", leftovers: [".finderchen-ab"])
         XCTAssertEqual(
             end.status,
-            "„a“ in „a.zip“ gepackt. ⌘Z legt das Archiv in den Papierkorb. Ein unfertiger oder leerer Rest von finderchen ließ sich nicht entfernen. Er liegt versteckt als „.finderchen-ab“ in „ort“ und kann in den Papierkorb.")
+            "„a“ in „a.zip“ gepackt. ⌘Z entfernt das Archiv wieder. Ein unfertiger oder leerer Rest von finderchen ließ sich nicht entfernen. Er liegt versteckt als „.finderchen-ab“ in „ort“ und kann in den Papierkorb.")
         XCTAssertTrue(end.stays)
         end = unpackEnd(["a.zip"], placed: ["a"], leftovers: [".finderchen-ab", "sub/.finderchen-cd"])
         XCTAssertEqual(
             end.status,
-            "„a“ entpackt. ⌘Z legt es in den Papierkorb. 2 unfertige oder leere Reste von finderchen ließen sich nicht entfernen. Sie liegen versteckt: „.finderchen-ab“ in „ort“ und „.finderchen-cd“ in „sub“. Sie können in den Papierkorb.")
+            "„a“ entpackt. ⌘Z entfernt es wieder. 2 unfertige oder leere Reste von finderchen ließen sich nicht entfernen. Sie liegen versteckt: „.finderchen-ab“ in „ort“ und „.finderchen-cd“ in „sub“. Sie können in den Papierkorb.")
         end = packEnd(["a"], leftovers: [".finderchen-ab"], failure: FileFailure(url: url("a.zip"), reason: .volumeFull))
         XCTAssertTrue(end.status?.contains("liegt versteckt als „.finderchen-ab“ in „ort“") ?? false)
     }
@@ -343,21 +349,15 @@ final class ArchiveCommandTests: XCTestCase {
         func pack(_ name: String, _ reason: FileFailure.Reason) -> String? { message(.pack, name, reason, requested: ["x.txt", "y.txt"]) }
         func unpack(_ name: String, _ reason: FileFailure.Reason) -> String? { message(.unpack, name, reason, requested: ["a.zip", "b.zip"]) }
 
-        // Something to be packed.
-        XCTAssertEqual(pack("x.txt", .noPermission), "Dir fehlen die Rechte, um „x.txt“ zu lesen.")
-        XCTAssertEqual(pack("x.txt", .gone), "„x.txt“ gibt es nicht mehr.")
-        XCTAssertEqual(pack("x.txt", .changed), "„x.txt“ hat sich inzwischen verändert.")
-        XCTAssertEqual(pack("x.txt", .taken), "„x.txt“ und ein anderes Objekt haben im Archiv denselben Namen. Nur eines passt hinein.")
+        // A failure of something to pack is a question, never the sheet of an end; its words are in
+        // `testTheQuestionsOfPackingAndUnpackingSayWhatTheItemIs`.
         XCTAssertEqual(
-            pack("x.txt", .invalidName), "Der Name oder der Link-Text von „x.txt“ lässt sich in einem ZIP-Archiv nicht speichern.")
-        XCTAssertEqual(pack("x.txt", .unsupportedKind), "„x.txt“ ist von einer Art, die sich nicht packen lässt.")
-        XCTAssertEqual(
-            pack("x.txt", .other(EIO)), "Beim Lesen oder Schreiben von „x.txt“ ist ein Fehler aufgetreten. Das Laufwerk könnte beschädigt sein.")
-        XCTAssertEqual(pack("x.txt/tief/z.txt", .noPermission), "Dir fehlen die Rechte, um „z.txt“ zu lesen.", "below a chosen folder")
+            pack("x.txt", .noPermission), "Dir fehlen die Rechte, um „x.txt“ anzulegen. Das Archiv wurde nicht angelegt.",
+            "an address below a chosen folder or equal to a source is the archive being made in the sheet")
         // The archive being made.
-        XCTAssertEqual(pack("Archiv.zip", .nameTooLong), "Der Name „Archiv.zip“ ist zu lang. Das Archiv wurde nicht angelegt.")
+        XCTAssertEqual(pack("Archiv.zip", .nameTooLong), "„Archiv.zip“ ist hier als Name oder Pfad zu lang. Das Archiv wurde nicht angelegt.")
         XCTAssertEqual(
-            pack("Archiv 2.zip", .nameTooLong), "Der Name „Archiv 2.zip“ ist zu lang. Das Archiv wurde nicht angelegt.", "late: with its number")
+            pack("Archiv 2.zip", .nameTooLong), "„Archiv 2.zip“ ist hier als Name oder Pfad zu lang. Das Archiv wurde nicht angelegt.", "late: with its number")
         XCTAssertEqual(
             pack("Archiv.zip", .volumeFull), "Auf dem Laufwerk ist nicht genug Platz für „Archiv.zip“. Das Archiv wurde nicht angelegt.")
         XCTAssertEqual(
@@ -382,6 +382,25 @@ final class ArchiveCommandTests: XCTestCase {
         XCTAssertEqual(
             pack("", .targetChanged), "„ort“ ist nicht mehr der Ordner, in dem das Archiv entstehen sollte. Das Archiv wurde nicht angelegt.")
         XCTAssertEqual(pack("", .gone), "„ort“ gibt es nicht mehr.")
+        // Locked while the job ran: the folder is locked, not the archive.
+        XCTAssertEqual(
+            pack("Archiv.zip", .locked), "Der Ordner, in dem „Archiv.zip“ entstehen sollte, ist gesperrt. Das Archiv wurde nicht angelegt.")
+        XCTAssertEqual(
+            unpack("a.zip", .locked), "Der Ordner, in dem „a.zip“ liegt, ist gesperrt. Darin lässt sich nichts entpacken.")
+        XCTAssertEqual(
+            unpack("Fotos", .locked),
+            "Der Ordner, in dem „Fotos“ abgelegt werden sollte, ist gesperrt. Von diesem Archiv wurde nichts abgelegt.")
+        XCTAssertEqual(
+            pack("Archiv.zip", .gone), "Den Ordner, in dem „Archiv.zip“ entstehen sollte, gibt es nicht mehr. Das Archiv wurde nicht angelegt.")
+        // Names with line breaks and bidi characters go through the shared function in every text.
+        XCTAssertEqual(pack("A\nb\u{202E}.zip", .gone), "Den Ordner, in dem „A\u{FFFD}b\u{FFFD}.zip“ entstehen sollte, gibt es nicht mehr. Das Archiv wurde nicht angelegt.")
+        XCTAssertEqual(
+            message(.unpack, "a\n.zip", .gone, requested: ["a\n.zip"]), "„a\u{FFFD}.zip“ gibt es nicht mehr.")
+        XCTAssertEqual(
+            message(.unpack, "a\n.zip", .other(77), requested: ["a\n.zip"]), "Mit „a\u{FFFD}.zip“ ist etwas schiefgegangen (Fehler 77).")
+        // Only read: "ändern" would be untrue.
+        XCTAssertEqual(unpack("a.zip", .other(EBUSY)), "„a.zip“ wird gerade benutzt und lässt sich jetzt nicht lesen.")
+        XCTAssertEqual(unpack("a.zip", .other(EMFILE)), "Es sind zu viele Dateien offen, um „a.zip“ jetzt zu lesen.")
 
         // An archive to be unpacked.
         XCTAssertEqual(unpack("a.zip", .gone), "„a.zip“ gibt es nicht mehr.")
@@ -391,7 +410,7 @@ final class ArchiveCommandTests: XCTestCase {
         XCTAssertEqual(unpack("a.zip", .volumeFull), "Auf dem Laufwerk ist nicht genug Platz, um „a.zip“ zu entpacken.")
         XCTAssertEqual(unpack("a.zip", .tooLargeForVolume), "Eine Datei in „a.zip“ ist zu groß für dieses Laufwerk.")
         XCTAssertEqual(
-            unpack("a.zip", .nameTooLong), "Zum Entpacken legt finderchen neben „a.zip“ erst einen Ordner an. Dessen Name wäre hier zu lang.")
+            unpack("a.zip", .nameTooLong), "„a.zip“ liegt zu tief in Ordnern: Der Pfad zum Entpacken wäre zu lang. Lege das Archiv weiter oben ab.")
         XCTAssertEqual(
             unpack("a.zip", .other(0)),
             "Beim Entpacken von „a.zip“ hat ein anderes Programm etwas verändert, das finderchen dafür angelegt hatte. Von diesem Archiv wurde nichts abgelegt.")
@@ -400,7 +419,7 @@ final class ArchiveCommandTests: XCTestCase {
         XCTAssertEqual(
             unpack("a.zip", .readOnlyVolume), "Das Laufwerk, auf dem „a.zip“ liegt, kann nur gelesen werden. Dort lässt sich nichts entpacken.")
         // What the archive gives, under the name it would get.
-        XCTAssertEqual(unpack("Fotos", .taken), "Für „Fotos“ fand sich kein freier Name. Von diesem Archiv wurde nichts abgelegt.")
+        XCTAssertEqual(unpack("Fotos", .taken), "Für „Fotos“ fand sich kein freier Name. Das Archiv dazu wurde nicht entpackt.")
         // The folder it goes to.
         XCTAssertEqual(unpack("", .noPermission), "Dir fehlen die Rechte, um in „ort“ etwas zu entpacken.")
         XCTAssertEqual(
@@ -413,6 +432,35 @@ final class ArchiveCommandTests: XCTestCase {
         // The volume is being ejected: one sentence for both, nothing else.
         XCTAssertEqual(unpack("a.zip", .ejecting("Stick")), "„Stick“ wird gerade ausgeworfen.")
         XCTAssertEqual(pack("x.txt", .ejecting("Stick")), "„Stick“ wird gerade ausgeworfen.")
+    }
+
+    func testTheQuestionsOfPackingAndUnpackingSayWhatTheItemIs() {
+        func ask(_ job: JobKind, _ name: String, _ reason: FileFailure.Reason) -> String {
+            DialogContent.failure(FileFailure(url: url(name), reason: reason), during: job).title
+        }
+        // Something to be packed.
+        XCTAssertEqual(ask(.pack, "x.txt", .gone), "„x.txt“ gibt es nicht mehr.")
+        XCTAssertEqual(ask(.pack, "x.txt", .noPermission), "Dir fehlen die Rechte, um „x.txt“ zu lesen.")
+        XCTAssertEqual(ask(.pack, "x.txt", .changed), "„x.txt“ hat sich inzwischen verändert.")
+        XCTAssertEqual(
+            ask(.pack, "x.txt", .taken), "„x.txt“ und ein anderes Objekt haben im Archiv denselben Namen. Nur eines passt hinein.")
+        XCTAssertEqual(
+            ask(.pack, "x.txt", .invalidName),
+            "Der Name von „x.txt“ oder das Ziel, auf das es als Link zeigt, lässt sich in einem ZIP-Archiv nicht speichern.")
+        XCTAssertEqual(ask(.pack, "x.txt", .unsupportedKind), "„x.txt“ ist von einer Art, die sich nicht packen lässt.")
+        XCTAssertEqual(
+            ask(.pack, "x.txt", .other(EIO)),
+            "Beim Lesen oder Schreiben von „x.txt“ ist ein Fehler aufgetreten. Das Laufwerk könnte beschädigt sein.")
+        XCTAssertEqual(ask(.pack, "x.txt", .other(EBUSY)), "„x.txt“ wird gerade benutzt und lässt sich jetzt nicht lesen.")
+        XCTAssertEqual(ask(.pack, "x\n.txt", .other(0)), "Mit „x\u{FFFD}.txt“ ist etwas schiefgegangen.")
+        // An archive to unpack.
+        XCTAssertEqual(ask(.unpack, "a.zip", .gone), "„a.zip“ gibt es nicht mehr.")
+        XCTAssertEqual(ask(.unpack, "a.zip", .noPermission), "Dir fehlen die Rechte, um „a.zip“ zu entpacken.")
+        XCTAssertEqual(ask(.unpack, "a.zip", .unsupportedKind), "„a.zip“ ist keine gewöhnliche Datei und lässt sich nicht entpacken.")
+        XCTAssertEqual(
+            ask(.unpack, "a.zip", .other(EIO)),
+            "Beim Lesen oder Schreiben von „a.zip“ ist ein Fehler aufgetreten. Das Laufwerk könnte beschädigt sein.")
+        XCTAssertEqual(ask(.unpack, "a.zip", .other(EMFILE)), "Es sind zu viele Dateien offen, um „a.zip“ jetzt zu lesen.")
     }
 
     func testTheQuestionAboutASourceOrAnArchiveUsesTheWordsOfPackingAndUnpacking() {
@@ -433,8 +481,8 @@ final class ArchiveCommandTests: XCTestCase {
         XCTAssertEqual(Strings.undoTitle(for: .unpack(2)), "Entpacken von 2 Archiven rückgängig")
         XCTAssertEqual(Strings.undoTitle(for: .unpack(1)), "Entpacken von 1 Archiv rückgängig")
         XCTAssertEqual(Strings.undone(.pack(3)), "Packen von 3 Objekten rückgängig gemacht.")
-        XCTAssertEqual(Strings.undone(.unpack(2)), "Entpacken von 2 Archiven rückgängig gemacht. Die Archive sind geblieben.")
-        XCTAssertEqual(Strings.undone(.unpack(1)), "Entpacken von 1 Archiv rückgängig gemacht. Das Archiv ist geblieben.")
+        XCTAssertEqual(Strings.undone(.unpack(2)), "Entpacken von 2 Archiven rückgängig gemacht. An den Archiven wurde nichts geändert.")
+        XCTAssertEqual(Strings.undone(.unpack(1)), "Entpacken von 1 Archiv rückgängig gemacht. Am Archiv wurde nichts geändert.")
         XCTAssertEqual(Strings.undoRefused(.pack(3), partly: false), "Das Packen von 3 Objekten ließ sich nicht rückgängig machen.")
         XCTAssertEqual(Strings.undoRefused(.unpack(2), partly: true), "Das Entpacken von 2 Archiven ließ sich nur zum Teil rückgängig machen.")
     }
@@ -516,8 +564,9 @@ final class ArchiveCommandTests: XCTestCase {
         s.idle()
         XCTAssertEqual(s.names(), ["Bericht.pdf", "Bericht.zip", "andere.txt"])
         XCTAssertEqual(try s.entries("Bericht.zip"), ["Bericht.pdf"])
+        waitUntil { s.selected == ["Bericht.zip"] }
         XCTAssertEqual(s.selected, ["Bericht.zip"])
-        XCTAssertEqual(s.message, "„Bericht.pdf“ in „Bericht.zip“ gepackt. ⌘Z legt das Archiv in den Papierkorb.")
+        XCTAssertEqual(s.message, "„Bericht.pdf“ in „Bericht.zip“ gepackt. ⌘Z entfernt das Archiv wieder.")
         XCTAssertEqual(s.beeps.count, 0)
         XCTAssertTrue(s.dialogs.shown.isEmpty)
     }
@@ -529,8 +578,9 @@ final class ArchiveCommandTests: XCTestCase {
         s.idle()
         XCTAssertEqual(s.names(), ["Archiv.zip", "a.txt", "b.txt", "c.txt"])
         XCTAssertEqual(Set(try s.entries("Archiv.zip")), ["a.txt", "b.txt"])
+        waitUntil { s.selected == ["Archiv.zip"] }
         XCTAssertEqual(s.selected, ["Archiv.zip"])
-        XCTAssertEqual(s.message, "2 Objekte in „Archiv.zip“ gepackt. ⌘Z legt das Archiv in den Papierkorb.")
+        XCTAssertEqual(s.message, "2 Objekte in „Archiv.zip“ gepackt. ⌘Z entfernt das Archiv wieder.")
         let undo = undoItem
         XCTAssertTrue(isOn(undo, in: s))
         XCTAssertEqual(undo.title, "Packen von 2 Objekten rückgängig")
@@ -542,7 +592,18 @@ final class ArchiveCommandTests: XCTestCase {
         XCTAssertEqual(s.beeps.count, 0)
     }
 
-    func testAFolderIsPackedWithItsNameAndTheFilterGivesWayForTheResult() throws {
+    func testAFolderIsPackedWithItsContentAndNamedAfterItself() throws {
+        let s = try setup(files: ["dir/in.txt", "andere.txt"])
+        s.select(["dir"])
+        XCTAssertTrue(perform(packItem, in: s))
+        s.idle()
+        XCTAssertEqual(s.names(), ["andere.txt", "dir", "dir.zip"])
+        XCTAssertEqual(try s.entries("dir.zip"), ["dir", "dir/in.txt"])
+        waitUntil { s.selected == ["dir.zip"] }
+        XCTAssertEqual(s.message, "„dir“ in „dir.zip“ gepackt. ⌘Z entfernt das Archiv wieder.")
+    }
+
+    func testTheFilterOfTheClickGivesWayForTheResult() throws {
         let s = try setup(files: ["dir/in.txt", "Bericht.pdf"])
         s.window.model.filter = "pdf"
         waitUntil { s.window.list.items.map(\.key) == ["Bericht.pdf"] }
@@ -606,8 +667,9 @@ final class ArchiveCommandTests: XCTestCase {
         s.idle()
         XCTAssertEqual(s.names(), ["Fotos", "Fotos.zip", "z.zip"])
         XCTAssertEqual(s.names("Fotos"), ["a.txt", "b.txt"])
+        waitUntil { s.selected == ["Fotos"] }
         XCTAssertEqual(s.selected, ["Fotos"])
-        XCTAssertEqual(s.message, "„Fotos“ entpackt. ⌘Z legt es in den Papierkorb.")
+        XCTAssertEqual(s.message, "„Fotos“ entpackt. ⌘Z entfernt es wieder.")
         let undo = undoItem
         XCTAssertTrue(isOn(undo, in: s))
         XCTAssertEqual(undo.title, "Entpacken von 1 Archiv rückgängig")
@@ -615,7 +677,7 @@ final class ArchiveCommandTests: XCTestCase {
         s.idle()
         XCTAssertEqual(s.trashed, ["Fotos"])
         XCTAssertEqual(s.names(), ["Fotos.zip", "z.zip"], "the archive itself is still there")
-        XCTAssertEqual(s.message, "Entpacken von 1 Archiv rückgängig gemacht. Das Archiv ist geblieben.")
+        XCTAssertEqual(s.message, "Entpacken von 1 Archiv rückgängig gemacht. Am Archiv wurde nichts geändert.")
         // Several entries without a common first part go into a folder named after the archive.
         s.select(["z.zip"])
         XCTAssertTrue(perform(unpackItem, in: s))
@@ -631,8 +693,9 @@ final class ArchiveCommandTests: XCTestCase {
         s.select(["a.zip", "b.zip", "c.zip"])
         XCTAssertTrue(perform(unpackItem, in: s))
         s.idle()
+        waitUntil { s.selected == ["A.txt", "B.txt", "C.txt"] }
         XCTAssertEqual(s.selected, ["A.txt", "B.txt", "C.txt"])
-        XCTAssertEqual(s.message, "3 Archive entpackt. ⌘Z legt die Ergebnisse in den Papierkorb.")
+        XCTAssertEqual(s.message, "3 Archive entpackt. ⌘Z entfernt die Ergebnisse wieder.")
         let undo = undoItem
         XCTAssertTrue(isOn(undo, in: s))
         XCTAssertEqual(undo.title, "Entpacken von 3 Archiven rückgängig")
@@ -679,14 +742,14 @@ final class ArchiveCommandTests: XCTestCase {
         let cases: [(String, [TestZip.Entry]?, String)] = [
             ("kaputt.zip", nil, "Es ist beschädigt, abgeschnitten oder gar kein ZIP-Archiv."),
             ("leer.zip", [], "Es enthält nichts."),
-            ("raus.zip", [.file("../x")], "Der Eintrag „../x“ führt aus dem Zielordner hinaus oder zu versteckten Zusatzdaten einer Datei."),
+            ("raus.zip", [.file("../x")], "Der Eintrag „../x“ hat einen Pfad, den finderchen aus Sicherheitsgründen nicht entpackt."),
             (
                 "link.zip", [.link("l", to: "/tmp"), .file("l/x")],
                 "Der Eintrag „l/x“ läge hinter einem Link des Archivs. Dorthin schreibt finderchen nicht."
             ),
             (
                 "gleich.zip", [.file("A.txt"), .file("a.txt")],
-                "Die Einträge „A.txt“ und „a.txt“ wären auf der Platte derselbe Name: Sie unterscheiden sich nur in Groß- und Kleinschreibung oder darin, wie Umlaute und Akzente geschrieben sind."
+                "Die Einträge „A.txt“ und „a.txt“ unterscheiden sich nur in der Schreibweise. Auf den meisten Laufwerken wären sie ein und dasselbe."
             ),
             ("beides.zip", [.file("x"), .folder("x")], "„x“ ist darin zugleich eine Datei und ein Ordner."),
         ]
@@ -721,12 +784,13 @@ final class ArchiveCommandTests: XCTestCase {
         XCTAssertEqual(s.opened.urls, [s.url("enc.zip")], "once")
         XCTAssertEqual(
             s.message,
-            "„Brief.txt“ entpackt. ⌘Z legt es in den Papierkorb. „enc.zip“ ist verschlüsselt und wird mit dem Standardprogramm geöffnet. 2 Archive wurden nicht entpackt: „bad.zip“ und „leer.zip“.")
+            "„Brief.txt“ entpackt. ⌘Z entfernt es wieder. „enc.zip“ ist verschlüsselt und wird mit dem Standardprogramm geöffnet. 2 Archive wurden nicht entpackt: „bad.zip“ und „leer.zip“.")
         XCTAssertEqual(s.dialogs.shown.count, 1, "one sheet, not one per archive")
         XCTAssertEqual(s.dialogs.shown.first?.content.title, "2 Archive wurden nicht entpackt.")
         XCTAssertEqual(
             s.dialogs.shown.first?.content.detail,
             "„bad.zip“: Es ist beschädigt, abgeschnitten oder gar kein ZIP-Archiv.\n„leer.zip“: Es enthält nichts.\nEntpackt wurde: „Brief.txt“.")
+        waitUntil { s.selected == ["Brief.txt"] }
         XCTAssertEqual(s.selected, ["Brief.txt"])
     }
 
@@ -762,7 +826,7 @@ final class ArchiveCommandTests: XCTestCase {
         XCTAssertTrue(perform(packItem, in: s))
         s.idle()
         XCTAssertEqual(s.names("b"), ["Archiv.zip", "x.zip", "x1.txt", "x2.txt"])
-        XCTAssertEqual(s.message, "2 Objekte in „Archiv.zip“ gepackt. ⌘Z legt das Archiv in den Papierkorb. Es liegt in „b“.")
+        XCTAssertEqual(s.message, "2 Objekte in „Archiv.zip“ gepackt. ⌘Z entfernt das Archiv wieder. Das Archiv liegt in „b“.")
         XCTAssertEqual(s.selected, before, "as after a copy in a search: the hits stay chosen")
         // Unpacking: each result beside its archive.
         s.select(["b/x.zip", "c/xx.zip"])
@@ -772,14 +836,290 @@ final class ArchiveCommandTests: XCTestCase {
         XCTAssertEqual(s.names("b"), ["Archiv.zip", "Inhalt.txt", "x.zip", "x1.txt", "x2.txt"])
         XCTAssertEqual(s.names("c"), ["Zwei.txt", "x3.txt", "xx.zip"])
         XCTAssertEqual(
-            s.message, "2 Archive entpackt. ⌘Z legt die Ergebnisse in den Papierkorb. Sie liegen neben ihren Archiven.")
+            s.message, "2 Archive entpackt. ⌘Z entfernt die Ergebnisse wieder. Die Ergebnisse liegen neben ihren Archiven.")
         XCTAssertEqual(s.selected, ["b/x.zip", "c/xx.zip"])
         // One archive alone.
         try FileManager.default.removeItem(at: s.url("b/Inhalt.txt"))
         s.select(["b/x.zip"])
         XCTAssertTrue(perform(unpackItem, in: s))
         s.idle()
-        XCTAssertTrue(s.message?.hasSuffix(" Es liegt neben dem Archiv.") ?? false, s.message ?? "nil")
+        XCTAssertTrue(s.message?.hasSuffix(" Das Ergebnis liegt neben dem Archiv.") ?? false, s.message ?? "nil")
         XCTAssertEqual(s.beeps.count, 0)
+    }
+
+    func testTheSmallTextsOfTheEndsAreTrueAndInTheRightPlace() {
+        // Where the result lies comes right after what was done, not after what was skipped or refused.
+        var outcome = OperationOutcome()
+        outcome.placed = [url("b/Archiv.zip")]
+        outcome.undo = [.trashCreated(url("b/Archiv.zip"), stamp: stamp())]
+        outcome.packedCount = 2
+        outcome.skipped = [url("b/x")]
+        var end = JobEnd(.pack, requested: ["b/x", "b/y", "b/z"].map(url), outcome: outcome, lies: Strings.packedLies(in: url("b")))
+        XCTAssertEqual(
+            end.status,
+            "2 Objekte in „Archiv.zip“ gepackt. ⌘Z entfernt das Archiv wieder. Das Archiv liegt in „b“. „x“ wurde übersprungen und ist nicht im Archiv.")
+        XCTAssertEqual(Strings.unpackedLie(count: 1), "Das Ergebnis liegt neben dem Archiv.")
+        XCTAssertEqual(Strings.unpackedLie(count: 2), "Die Ergebnisse liegen neben ihren Archiven.")
+        // Four refused: "weitere" counts one as "weiteres".
+        let names = ["a.zip", "b.zip", "c.zip", "d.zip"]
+        end = unpackEnd(names, refused: names.map { refusal($0, .damaged) })
+        XCTAssertTrue(end.sheet?.detail?.contains("\nUnd 1 weiteres.") ?? false)
+        XCTAssertTrue(end.status?.hasSuffix("„a.zip“, „b.zip“, „c.zip“ und 1 weiteres.") ?? false, end.status ?? "nil")
+        end = packEnd(["a"], archive: "a.zip", leftovers: [".f-a", ".f-b", ".f-c", ".f-d"])
+        XCTAssertTrue(end.status?.contains("„.f-c“ in „ort“ und 1 weiterer. Sie können") ?? false, end.status ?? "nil")
+        // Archives for the default program that are not opened.
+        XCTAssertEqual(Strings.notOpenedChanged([url("a.zip")]), "„a.zip“ hat sich inzwischen verändert und wird deshalb nicht geöffnet.")
+        XCTAssertEqual(
+            Strings.notOpenedChanged([url("a.zip"), url("b.zip")]),
+            "2 Archive haben sich inzwischen verändert und werden deshalb nicht geöffnet: „a.zip“ und „b.zip“.")
+        XCTAssertEqual(Strings.notOpenedDeclined([url("a.zip")]), "„a.zip“ wurde auf deinen Wunsch nicht geöffnet.")
+        XCTAssertEqual(
+            Strings.notOpenedDeclined([url("a.zip"), url("b.zip")]),
+            "2 Archive wurden auf deinen Wunsch nicht geöffnet: „a.zip“ und „b.zip“.")
+        // A failed packing says once that no archive was made, and lists what was skipped in the detail.
+        outcome = OperationOutcome()
+        outcome.skipped = [url("a"), url("b")]
+        outcome.failure = FileFailure(url: url("Archiv.zip"), reason: .volumeFull)
+        end = JobEnd(.pack, requested: [url("a"), url("b"), url("c")], outcome: outcome)
+        XCTAssertEqual(end.sheet?.title, "Auf dem Laufwerk ist nicht genug Platz für „Archiv.zip“. Das Archiv wurde nicht angelegt.")
+        XCTAssertEqual(end.sheet?.detail, "Übersprungen: „a“ und „b“.")
+        // The archive named in the title is not said again as "not unpacked".
+        end = unpackEnd(["a.zip"], notUnpacked: ["a.zip"], failure: FileFailure(url: url("a.zip"), reason: .volumeFull))
+        XCTAssertNil(end.sheet?.detail)
+        XCTAssertEqual(end.status, "Nicht entpackt: „a.zip“.")
+    }
+
+    // MARK: - The real job through the window
+
+    /// Holds every job of the center before it looks at anything, until `release` is called.
+    private final class Hold: @unchecked Sendable {
+        let gate = DispatchSemaphore(value: 0)
+        func release() { gate.signal() }
+    }
+
+    private func hold(_ s: Setup) -> Hold {
+        let hold = Hold()
+        s.services.operations.hooks.beforePrepare = { _ in hold.gate.wait() }
+        addTeardownBlock { hold.release() }
+        return hold
+    }
+
+    func testOneUnpackedOneRefusedAndTwoNotReachedAreOneReportFromTheRealJob() throws {
+        let s = try setup(archives: [
+            "a.zip": [.file("A.txt")], "c.zip": [.link("l", to: "A.txt"), .file("C.txt")], "d.zip": [.file("D.txt")],
+        ])
+        try Data("kein ZIP".utf8).write(to: s.url("b.zip"))
+        s.window.reload()
+        waitUntil { s.window.list.items.count == 4 }
+        // A volume that cannot make links in the middle of the job ends it with an error, which is no refusal.
+        s.services.operations.hooks.archives.makeLink = { _, _, _ in
+            errno = EIO
+            return -1
+        }
+        s.select(["a.zip", "b.zip", "c.zip", "d.zip"])
+        XCTAssertTrue(perform(unpackItem, in: s))
+        waitUntil { s.dialogs.shown.count == 1 }
+        s.idle()
+        XCTAssertEqual(s.names(), ["A.txt", "a.zip", "b.zip", "c.zip", "d.zip"])
+        XCTAssertEqual(
+            s.message,
+            "„A.txt“ entpackt. ⌘Z entfernt es wieder. „b.zip“ wurde nicht entpackt. Nicht entpackt: „c.zip“ und „d.zip“.")
+        let sheet = try XCTUnwrap(s.dialogs.shown.first?.content)
+        XCTAssertEqual(
+            sheet.title, "Beim Lesen oder Schreiben von „c.zip“ ist ein Fehler aufgetreten. Das Laufwerk könnte beschädigt sein.")
+        XCTAssertEqual(
+            sheet.detail,
+            "Außerdem nicht entpackt:\n„b.zip“: Es ist beschädigt, abgeschnitten oder gar kein ZIP-Archiv.\nEntpackt wurde: „A.txt“.\nNicht entpackt: „d.zip“.")
+    }
+
+    func testACancelWithNothingDoneIsSilentAsForACopyAndOtherwiseSaysWhatWasDone() throws {
+        let s = try setup(archives: ["a.zip": [.file("A.txt")], "b.zip": [.file("B.txt")], "z.zip": [.file("Z.txt")]])
+        for name in ["b.zip", "z.zip"] {
+            XCTAssertEqual(chmod(s.url(name).path, 0), 0)
+            addTeardownBlock { chmod(s.url(name).path, 0o644) }
+        }
+        // Alone: the question is the only thing there is, and the cancel ends without a word.
+        s.select(["z.zip"])
+        XCTAssertTrue(perform(unpackItem, in: s))
+        waitUntil { s.dialogs.open.count == 1 }
+        s.dialogs.open[0].press(.cancel)
+        s.idle()
+        XCTAssertEqual(s.names(), ["a.zip", "b.zip", "z.zip"])
+        XCTAssertNil(s.message, "a cancel that left nothing to tell is silent")
+        XCTAssertEqual(s.dialogs.shown.count, 1, "the question only")
+        // Several: the archives are looked at before any is unpacked, so a cancel at the question of the second one
+        // has unpacked none, and ends as silent as before.
+        s.select(["a.zip", "b.zip", "z.zip"])
+        XCTAssertTrue(perform(unpackItem, in: s))
+        waitUntil { s.dialogs.open.count == 1 }
+        s.dialogs.open[0].press(.cancel)
+        s.idle()
+        XCTAssertNil(s.message)
+        XCTAssertEqual(s.names(), ["a.zip", "b.zip", "z.zip"])
+        XCTAssertEqual(s.dialogs.shown.count, 2, "no sheet for a cancel")
+        XCTAssertTrue(s.opened.urls.isEmpty)
+    }
+
+    func testTheFinderNotesStayOutAndThePackCountsWhatReallyLiesInTheArchive() throws {
+        let s = try setup(files: ["a.txt", ".DS_Store"])
+        s.window.model.showHidden = true
+        waitUntil { s.window.list.items.count == 2 }
+        s.select([".DS_Store", "a.txt"])
+        XCTAssertTrue(perform(packItem, in: s))
+        s.idle()
+        XCTAssertEqual(try s.entries("a.zip"), ["a.txt"])
+        XCTAssertEqual(s.message, "1 Objekt in „a.zip“ gepackt. ⌘Z entfernt das Archiv wieder.")
+        let undo = undoItem
+        XCTAssertTrue(isOn(undo, in: s))
+        XCTAssertEqual(undo.title, "Packen von 1 Objekt rückgängig")
+        XCTAssertTrue(perform(undo, in: s))
+        s.idle()
+        XCTAssertEqual(s.message, "Packen von 1 Objekt rückgängig gemacht.")
+        // Chosen alone, they are no archive and the text says why.
+        waitUntil { s.window.list.items.count == 2 }
+        s.select([".DS_Store"])
+        XCTAssertTrue(perform(packItem, in: s))
+        s.idle()
+        XCTAssertEqual(s.message, "Es wurde kein Archiv angelegt: „.DS_Store“ packt finderchen nicht mit.")
+        XCTAssertEqual(s.names(), [".DS_Store", "a.txt"])
+        XCTAssertEqual(s.dialogs.shown.count, 0)
+    }
+
+    func testAnArchiveThatCannotBePlacedIsTheArchiveBeingMadeEvenWhenItsNameIsThatOfASource() throws {
+        let s = try setup(files: ["a.txt"])
+        try Data("alt".utf8).write(to: s.url("a.zip"))
+        s.window.reload()
+        waitUntil { s.window.list.items.count == 2 }
+        let folder = s.folder
+        // The folder loses its rights between the writing and the placing.
+        s.services.operations.hooks.archives.beforeTakingName = { _ in chmod(folder.path, 0o555) }
+        addTeardownBlock { chmod(folder.path, 0o755) }
+        s.select(["a.zip"])
+        XCTAssertTrue(perform(packItem, in: s))
+        waitUntil { s.dialogs.shown.count == 1 }
+        s.idle()
+        let title = try XCTUnwrap(s.dialogs.shown.first?.content.title)
+        XCTAssertTrue(title.hasSuffix("anzulegen. Das Archiv wurde nicht angelegt."), title)
+        XCTAssertFalse(title.contains("zu lesen"), title)
+    }
+
+    // MARK: - What happens when the end comes
+
+    func testTheResultIsNotSelectedWhenTheUserChoseSomethingElseMeanwhile() throws {
+        let s = try setup(files: ["x.txt", "y.txt"])
+        let gate = hold(s)
+        s.select(["x.txt"])
+        XCTAssertTrue(perform(packItem, in: s))
+        waitUntil { !s.services.operations.jobs.isEmpty }
+        s.select(["y.txt"])
+        gate.release()
+        s.idle()
+        waitUntil { s.names().contains("x.zip") }
+        waitUntil { s.window.list.items.contains { $0.key == "x.zip" } }
+        XCTAssertEqual(s.selected, ["y.txt"])
+    }
+
+    func testAFilterTypedAfterTheClickStaysAndTheResultIsNotSelected() throws {
+        let s = try setup(files: ["x.txt", "y.txt"])
+        let gate = hold(s)
+        s.select(["x.txt"])
+        XCTAssertTrue(perform(packItem, in: s))
+        waitUntil { !s.services.operations.jobs.isEmpty }
+        s.window.model.filter = "x."
+        waitUntil { s.window.list.items.map(\.key) == ["x.txt"] }
+        s.select(["x.txt"])
+        gate.release()
+        s.idle()
+        waitUntil { s.names().contains("x.zip") }
+        waitUntil { s.window.list.items.map(\.key) == ["x.txt", "x.zip"] }
+        XCTAssertEqual(s.window.model.filter, "x.", "the user is typing: it is not taken away")
+        XCTAssertEqual(s.selected, ["x.txt"])
+    }
+
+    func testTheResultIsNotSelectedInAnotherFolder() throws {
+        let s = try setup(files: ["x.txt"])
+        let other = try s.scratch.folder("b")
+        let gate = hold(s)
+        s.select(["x.txt"])
+        XCTAssertTrue(perform(packItem, in: s))
+        waitUntil { !s.services.operations.jobs.isEmpty }
+        s.window.go(to: other)
+        s.window.waitForRows(of: other)
+        gate.release()
+        s.idle()
+        waitUntil { s.names().contains("x.zip") }
+        XCTAssertEqual(s.selected, [])
+        XCTAssertTrue(s.window.model.folder.isSamePlace(as: other))
+    }
+
+    func testTheDefaultProgramGetsTheArchiveAlsoWhenTheWindowIsClosed() throws {
+        let s = try setup(archives: ["e.zip": [TestZip.Entry(name: "x", flags: 1)]])
+        let gate = hold(s)
+        s.select(["e.zip"])
+        XCTAssertTrue(perform(unpackItem, in: s))
+        waitUntil { !s.services.operations.jobs.isEmpty }
+        s.window.window?.close()
+        XCTAssertTrue(s.window.isClosed)
+        gate.release()
+        waitUntil { s.opened.urls == [s.url("e.zip")] }
+        XCTAssertEqual(s.names(), ["e.zip"])
+    }
+
+    // MARK: - Many archives for the default program
+
+    private func manyEncrypted(_ count: Int) throws -> (Setup, [String]) {
+        var archives: [String: [TestZip.Entry]] = [:]
+        let names = (1...count).map { "e\($0).zip" }
+        for name in names { archives[name] = [TestZip.Entry(name: "x", flags: 1)] }
+        let s = try setup(archives: archives)
+        waitUntil { s.window.list.items.count == count }
+        return (s, names)
+    }
+
+    func testTenArchivesOpenWithoutAQuestionAndMoreAskLikeFiles() throws {
+        let (s, names) = try manyEncrypted(11)
+        var asked: [Int] = []
+        s.window.confirmOpeningArchives = { count, answer in
+            asked.append(count)
+            answer(false)
+        }
+        s.select(Set(names.prefix(10)))
+        XCTAssertTrue(perform(unpackItem, in: s))
+        s.idle()
+        waitUntil { s.opened.urls.count == 10 }
+        XCTAssertEqual(asked, [], "ten are not asked about")
+        // Eleven: the same question as for files; no opens the none.
+        s.opened.urls.removeAll()
+        s.select(Set(names))
+        XCTAssertTrue(perform(unpackItem, in: s))
+        waitUntil { s.message?.hasPrefix("11 Archive wurden auf deinen Wunsch nicht geöffnet") ?? false }
+        XCTAssertEqual(asked, [11])
+        XCTAssertTrue(s.opened.urls.isEmpty)
+        XCTAssertEqual(s.names().count, 11, "nothing was written")
+        // And yes opens each once.
+        s.window.confirmOpeningArchives = { _, answer in answer(true) }
+        XCTAssertTrue(perform(unpackItem, in: s))
+        waitUntil { s.opened.urls.count == 11 }
+        XCTAssertEqual(Set(s.opened.urls), Set(names.map(s.url)))
+        XCTAssertEqual(
+            s.message,
+            "„e1.zip“, „e2.zip“, „e3.zip“ und 8 weitere werden mit dem Standardprogramm geöffnet: finderchen kann sie nicht entpacken (verschlüsselt oder mit einem anderen Verfahren gepackt).")
+    }
+
+    func testAnArchiveThatIsAnotherFileByTheEndIsNotOpened() throws {
+        let s = try setup(archives: ["e.zip": [TestZip.Entry(name: "x", flags: 1)], "f.zip": [TestZip.Entry(name: "x", flags: 1)]])
+        let gate = hold(s)
+        s.select(["e.zip", "f.zip"])
+        XCTAssertTrue(perform(unpackItem, in: s))
+        waitUntil { !s.services.operations.jobs.isEmpty }
+        // Another file takes the place of "e.zip" while the job waits.
+        try FileManager.default.removeItem(at: s.url("e.zip"))
+        try TestZip.bytes([TestZip.Entry(name: "x", flags: 1)]).write(to: s.url("e.zip"))
+        gate.release()
+        s.idle()
+        waitUntil { s.opened.urls == [s.url("f.zip")] }
+        XCTAssertEqual(
+            s.message,
+            "„f.zip“ ist verschlüsselt und wird mit dem Standardprogramm geöffnet. „e.zip“ hat sich inzwischen verändert und wird deshalb nicht geöffnet.")
     }
 }

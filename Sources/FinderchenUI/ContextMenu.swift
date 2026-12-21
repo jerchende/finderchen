@@ -119,13 +119,18 @@ enum OpenConfirmation {
 
     @MainActor
     static func ask(count: Int, on window: NSWindow?, proceed: @escaping () -> Void) {
+        ask(count: count, on: window) { yes in if yes { proceed() } }
+    }
+
+    /// The same question, answered with yes or no; without a window the answer is no, and the user hears it.
+    @MainActor
+    static func ask(count: Int, on window: NSWindow?, answer: @escaping (Bool) -> Void) {
         let alert = alert(count: count)
         guard let window else {
             beep()
+            answer(false)
             return
         }
-        alert.beginSheetModal(for: window) { response in
-            if response == .alertFirstButtonReturn { proceed() }
-        }
+        alert.beginSheetModal(for: window) { response in answer(response == .alertFirstButtonReturn) }
     }
 }

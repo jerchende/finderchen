@@ -532,7 +532,8 @@ extension BrowserWindowController {
         _ kind: JobKind, requested: [URL], in folder: URL, note: String? = nil,
         start: @escaping @MainActor (OperationCenter, OperationDialogs) async -> OperationOutcome?,
         ended: @escaping @MainActor (OperationOutcome, OperationDialogs.GivenUp) -> Void = { _, _ in },
-        endNote: (@MainActor (OperationOutcome) -> String?)? = nil
+        endNote: (@MainActor (OperationOutcome) -> String?)? = nil,
+        opening: (@MainActor (OperationOutcome) async -> ArchiveOpening)? = nil
     ) {
         // The app quits: nothing new starts. The hand-off of a reception is no new job: it places files that have
         // arrived already, which would be lost otherwise.
@@ -554,11 +555,9 @@ extension BrowserWindowController {
                 self?.beep()
                 return
             }
-            var end = JobEnd(kind, requested: requested, outcome: outcome)
-            // Said by what the job made: it names where a result lies, which is known only now.
-            if let late = endNote?(outcome), end.sheet == nil || end.status != nil {
-                end.status = [end.status, late].compactMap { $0 }.joined(separator: " ")
-            }
+            // What goes to the default program is settled first: the message must say what really happens.
+            let plan = await opening?(outcome)
+            var end = JobEnd(kind, requested: requested, outcome: outcome, lies: endNote?(outcome), opening: plan)
             if let note {
                 end.status = [end.status, note].compactMap { $0 }.joined(separator: " ")
                 // A note names what did not arrive or where it lies.
