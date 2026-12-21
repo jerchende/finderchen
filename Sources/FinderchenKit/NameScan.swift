@@ -18,8 +18,10 @@ public struct ScanBatch: Sendable {
 
 /// A breadth first scan for names below a start folder. It follows no link and enters no package and no mount point;
 /// it reads names and attributes only, never contents. A folder below the start folder that is no longer a folder on
-/// the start folder's device when it is read (replaced by a link or a mount since it was listed) is skipped, before
-/// and after its read (`DirectoryReader.isSearchable`). `run()` blocks, `cancel()` may come from any thread and is
+/// the start folder's device when it is read (it, or a folder on its way, replaced by a link or a mount since it was
+/// listed) is skipped (`DirectoryReader.isSearchable`): before its read its own part is checked, after its read every
+/// part of its path, so nothing read through a link is kept. Limit: a link that appears in the moment between the check
+/// before the read and the read itself is followed by that read; its result is dropped. `run()` blocks, `cancel()` may come from any thread and is
 /// checked before every folder and every delivery. A delivery that has passed that check may still arrive just after
 /// `cancel()` returned (`deliver` is not called under a lock): the owner must drop batches of a scan it has let go.
 /// `cancel()` cannot interrupt a read that hangs; `run()` returns only when that read does, so never wait for `run()`
@@ -94,12 +96,15 @@ public final class NameScan: @unchecked Sendable {
         }
 
         let device = DirectoryReader.device(of: root)
-        /// Only the last part: the parts above it were checked when they were read.
-        func isSearchable(_ location: String) -> Bool {
+        /// `fully` checks every part of the path; otherwise only the last one, a cheap first look before the read. A
+        /// folder on the way may have been replaced by a link long after it was read (breadth first, its children
+        /// come much later), and `lstat` follows a link in the middle of a path.
+        func isSearchable(_ location: String, fully: Bool) -> Bool {
             if location.isEmpty { return true }
             guard let device else { return false }
             let depth = SearchResults.parts(location).count
-            return DirectoryReader.isSearchable(location, below: root, device: device, checkingFrom: depth - 1)
+            return DirectoryReader.isSearchable(
+                location, below: root, device: device, checkingFrom: fully ? 0 : depth - 1)
         }
 
         var queue: [String] = []
@@ -112,7 +117,7 @@ public final class NameScan: @unchecked Sendable {
             next += 1
             // Must stay equal to `FileItem.url(in:)` for a folder row: the one way to build such an address.
             let folder = location.isEmpty ? root : root.appendingPathComponent(location, isDirectory: true)
-            if !isSearchable(location) { continue }
+            if !isSearchable(location, fully: false) { continue }
             let items: [FileItem]
             do {
                 items = try reader(folder)
@@ -128,7 +133,7 @@ public final class NameScan: @unchecked Sendable {
                 continue
             }
             if isCancelled { return }
-            if !isSearchable(location) { continue }
+            if !isSearchable(location, fully: true) { continue }
             pending.readFolders.append(location)
             for var item in items {
                 let isVisible = showHidden || !item.isHidden

@@ -102,6 +102,7 @@ final class NameScanTests: XCTestCase {
     }
 
     func testUnreadableFoldersAreCounted() throws {
+        try XCTSkipIf(geteuid() == 0, "mode 0 does not lock out root")
         let temp = try TempFolder()
         try make(temp, "ok/hit.txt")
         try make(temp, "0000/hit-no.txt")
@@ -211,6 +212,29 @@ final class NameScanTests: XCTestCase {
         })
         XCTAssertEqual(keys(batches), ["hit-root.txt"])
         XCTAssertEqual(batches.flatMap(\.readFolders), [""])
+    }
+
+    /// A folder already read, replaced by a link before its subfolders are read: nothing read through the link is kept,
+    /// and nothing below it is entered.
+    func testAParentReplacedByALinkAfterItsReadIsNotFollowed() throws {
+        let temp = try TempFolder()
+        let outside = try TempFolder()
+        try make(temp, "a/b/x.txt")
+        try make(outside, "b/hit-out.txt")
+        try make(outside, "b/c/hit-deep.txt")
+        let root = temp.url
+        let a = root.appendingPathComponent("a")
+        // `a` is replaced when the read of `a/b` begins: after `a` was read and checked, after the cheap check of
+        // `a/b`, so that read goes through the link and only the check after it can tell.
+        let batches = scan(root, "hit", reader: { url in
+            if url.lastPathComponent == "b" {
+                try FileManager.default.removeItem(at: a)
+                try FileManager.default.createSymbolicLink(at: a, withDestinationURL: outside.url)
+            }
+            return try DirectoryReader.read(url)
+        })
+        XCTAssertEqual(keys(batches), [])
+        XCTAssertEqual(batches.flatMap(\.readFolders).sorted(), ["", "a"])
     }
 
     func testMissingRoot() throws {
