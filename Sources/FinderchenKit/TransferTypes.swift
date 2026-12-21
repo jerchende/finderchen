@@ -210,6 +210,11 @@ public struct OperationOutcome: Sendable {
     /// Trash only: the items the Trash refused for missing rights, which went to the Finder; `nil` when there were
     /// none.
     public var finder: FinderHandOver?
+    /// Unpacking only: the archives that were not unpacked, and why; nothing of them was left on the disk.
+    public var archiveRefusals: [ArchiveRefusal] = []
+    /// Packing and unpacking only: hidden files and folders of ours that could not be removed after a cancel or a
+    /// failure, where they lie now. They are half-made, never anything of the user's.
+    public var leftovers: [URL] = []
     /// Originals of a move across volumes that stayed, completely or in part, because something in them
     /// changed, was skipped or could not be removed. The copy is complete in either case.
     public var keptOriginals: [URL] = []

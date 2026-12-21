@@ -241,7 +241,7 @@ final class JobRecord {
     enum Kind {
         /// Rename and new folder: short, never cancelled.
         case quick
-        case transfer, trash, undo
+        case transfer, trash, undo, archive
     }
 
     enum Phase {

@@ -133,9 +133,13 @@ final class TransferFixture {
     func transfer(_ kind: TransferRequest.Kind, _ sources: [String], to folder: String, decider: ScriptedDecider) -> Transfer {
         let request = TransferRequest(kind: kind, sources: sources.map(url), folder: url(folder))
         return Transfer(request, environment: environment, control: control, decider: decider) { [unowned self] in
-            progress.append($0)
-            onProgress($0)
+            note($0)
         }
+    }
+
+    func note(_ value: TransferProgress) {
+        progress.append(value)
+        onProgress(value)
     }
 
     /// Prepares and runs.

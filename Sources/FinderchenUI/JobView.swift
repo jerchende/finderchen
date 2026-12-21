@@ -49,6 +49,8 @@ struct JobItem: Equatable {
             case .trash: return .trash
             case .rename: return .rename
             case .newFolder: return .newFolder
+            case .pack: return .pack
+            case .unpack: return .unpack
             }
         }
     }

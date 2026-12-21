@@ -15,7 +15,7 @@ public final class OperationCenter {
 
     public struct Job: Identifiable, Equatable {
         public let id: Int
-        /// For a transfer the count of its sources until it ends.
+        /// For a transfer, packing and unpacking the count of its sources until it ends.
         public var action: UndoEntry.Action
         public var folder: URL
         public var state: State
@@ -52,6 +52,8 @@ public final class OperationCenter {
         var beforePrepare: (@Sendable (Int) -> Void)?
         /// For every progress value the work reports, after the gate has it.
         var progressOffered: (@Sendable (Int, TransferProgress) -> Void)?
+        /// Packing and unpacking, see `ArchiveJob.Hooks`.
+        var archives = ArchiveJob.Hooks()
         var beforeCleaning: (@Sendable (URL) -> Void)?
         var afterCleaning: (@Sendable (URL) -> Void)?
     }

@@ -205,6 +205,8 @@ enum Strings {
         case .creatingFolder: purpose = "für einen neuen Ordner"
         case .receiving: purpose = "zum Empfangen"
         case .undoing: purpose = "zum Zurücknehmen"
+        case .packing: purpose = "zum Packen"
+        case .unpacking: purpose = "zum Entpacken"
         }
         return "\u{201E}\(name)\u{201C} wird noch \(purpose) benutzt."
     }
@@ -396,6 +398,9 @@ extension Strings {
     /// "1 Objekt", "3 Objekten" (after "von").
     private static func objectsDative(_ count: Int) -> String { count == 1 ? "1 Objekt" : "\(count) Objekten" }
 
+    /// "1 Archiv", "3 Archiven" (after "von").
+    private static func archivesDative(_ count: Int) -> String { count == 1 ? "1 Archiv" : "\(count) Archiven" }
+
     /// The undo item of the Edit menu for the entry ⌘Z takes back next; "Rückgängig" without one.
     static func undoTitle(for action: UndoEntry.Action?) -> String {
         switch action {
@@ -405,6 +410,8 @@ extension Strings {
         case let .copy(count): "Kopieren von \(objectsDative(count)) rückgängig"
         case let .trash(count): "Papierkorb: \(objects(count)) zurückholen"
         case .newFolder: "Neuer Ordner rückgängig"
+        case let .pack(count): "Packen von \(objectsDative(count)) rückgängig"
+        case let .unpack(count): "Entpacken von \(archivesDative(count)) rückgängig"
         }
     }
 
@@ -512,6 +519,8 @@ extension Strings {
         case let .copy(count): "Kopieren von \(objectsDative(count)) rückgängig gemacht."
         case let .trash(count): "\(objects(count)) aus dem Papierkorb zurückgeholt."
         case .newFolder: "Neuer Ordner rückgängig gemacht."
+        case let .pack(count): "Packen von \(objectsDative(count)) rückgängig gemacht."
+        case let .unpack(count): "Entpacken von \(archivesDative(count)) rückgängig gemacht."
         }
     }
 
@@ -533,7 +542,7 @@ extension Strings {
     static let of = "von"
 
     enum JobWhat {
-        case copy, move, trash, undo, rename, newFolder, receive
+        case copy, move, trash, undo, rename, newFolder, receive, pack, unpack
     }
 
     /// "Kopiere", as the start of "Kopiere 3 von 12".
@@ -546,6 +555,8 @@ extension Strings {
         case .rename: "Benenne um"
         case .newFolder: "Lege Ordner an"
         case .receive: "Empfange"
+        case .pack: "Packe"
+        case .unpack: "Entpacke"
         }
     }
 
@@ -559,6 +570,8 @@ extension Strings {
         case .rename: "Umbenennen"
         case .newFolder: "Neuer Ordner"
         case .receive: "Empfangen"
+        case .pack: "Packen"
+        case .unpack: "Entpacken"
         }
     }
 
@@ -739,6 +752,8 @@ extension Strings {
         case let .copy(count): what = "Das Kopieren von \(objectsDative(count))"
         case let .trash(count): what = "Das Zurückholen von \(objectsDative(count)) aus dem Papierkorb"
         case .newFolder: what = "Das Anlegen des neuen Ordners"
+        case let .pack(count): what = "Das Packen von \(objectsDative(count))"
+        case let .unpack(count): what = "Das Entpacken von \(archivesDative(count))"
         }
         return partly ? "\(what) ließ sich nur zum Teil rückgängig machen." : "\(what) ließ sich nicht rückgängig machen."
     }

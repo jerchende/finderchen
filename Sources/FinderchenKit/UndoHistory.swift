@@ -5,6 +5,8 @@ public struct UndoEntry: Equatable, Sendable {
     /// The counts are the number of items the action touched, for the menu text.
     public enum Action: Equatable, Sendable {
         case rename, move(Int), copy(Int), trash(Int), newFolder
+        /// The number of items in the archive, and of archives unpacked.
+        case pack(Int), unpack(Int)
     }
 
     public var action: Action

@@ -38,7 +38,7 @@ final class SidebarSource {
 
     /// What a job or a reception does with a volume, for the sentence that refuses the eject.
     enum VolumeUse: Equatable {
-        case copying, moving, trashing, renaming, creatingFolder, receiving, undoing
+        case copying, moving, trashing, renaming, creatingFolder, receiving, undoing, packing, unpacking
 
         /// By what the window asked for when it is known (an undo, a receive), else by the job's action.
         init(_ action: UndoEntry.Action, kind: JobKind? = nil) {
@@ -58,6 +58,8 @@ final class SidebarSource {
             case .trash: self = .trashing
             case .rename: self = .renaming
             case .newFolder: self = .creatingFolder
+            case .pack: self = .packing
+            case .unpack: self = .unpacking
             }
         }
     }
