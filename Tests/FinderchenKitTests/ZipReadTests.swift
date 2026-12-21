@@ -472,6 +472,41 @@ final class ZipReadTests: XCTestCase {
         XCTAssertEqual(try readDamage(builder.bytes, in: temp.url), .tooManyEntries)
     }
 
+    func testDirectorySizeLimit() throws {
+        let temp = try TempFolder()
+        let long = String(repeating: "n", count: 0xFFFF)
+        let layout = ZipBuilder(entries: [.stored(long, "1"), .stored("b", "2")]).build()
+        let size = layout.directoryEnd - layout.directoryOffset
+        XCTAssertNil(try readDamage(layout.bytes, in: temp.url, maxDirectorySize: size))
+        XCTAssertEqual(try readDamage(layout.bytes, in: temp.url, maxDirectorySize: size - 1), .tooManyEntries)
+        // Refused before a record is parsed: a broken first record does not matter any more.
+        var broken = layout.bytes
+        broken[Int(layout.directoryOffset)] = 0
+        XCTAssertEqual(try readDamage(broken, in: temp.url, maxDirectorySize: size), .badHeader)
+        XCTAssertEqual(try readDamage(broken, in: temp.url, maxDirectorySize: size - 1), .tooManyEntries)
+    }
+
+    func testDirectorySizeLimitByDefaultIs256MB() throws {
+        let temp = try TempFolder()
+        let limit: UInt32 = 256 << 20
+        for (size, damage) in [(limit, ZipDamage.badHeader), (limit + 1, .tooManyEntries)] {
+            // A sparse file: a hole where the directory should be, then the end record.
+            var builder = ZipBuilder(entries: [])
+            builder.count = 1
+            builder.directorySize = size
+            let url = temp.url.appendingPathComponent("\(size).zip")
+            XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: nil))
+            let file = try FileHandle(forWritingTo: url)
+            try file.seek(toOffset: UInt64(size))
+            try file.write(contentsOf: builder.bytes)
+            try file.close()
+            let archive = try OpenArchive(url)
+            XCTAssertThrowsError(try ZipDirectory.read(fd: archive.fd, size: archive.size)) {
+                XCTAssertEqual($0 as? ZipDamage, damage, "\(size)")
+            }
+        }
+    }
+
     func testTrailingBytesAfterTheEndRecord() throws {
         let temp = try TempFolder()
         let bytes = ZipBuilder(entries: [.stored("a.txt", "abc")]).bytes

@@ -64,7 +64,8 @@ public enum ZipDamage: Error, Equatable, Sendable {
     case badHeader
     /// Entry data that does not unpack to its size and CRC, or cannot be unpacked here at all.
     case badData
-    /// More entries than the reader takes (`maxEntries` of `ZipDirectory.read`).
+    /// More entries or a larger directory than the reader takes (`maxEntries` and `maxDirectorySize` of
+    /// `ZipDirectory.read`).
     case tooManyEntries
 }
 

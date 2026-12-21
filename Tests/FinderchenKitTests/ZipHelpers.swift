@@ -385,11 +385,14 @@ func archiveFile(_ bytes: [UInt8], in folder: URL, name: String = "test.zip") th
 }
 
 /// The damage `ZipDirectory.read` reports, or `nil` when it reads the archive.
-func readDamage(_ bytes: [UInt8], in folder: URL, maxEntries: Int = 1_000_000) throws -> ZipDamage? {
+func readDamage(
+    _ bytes: [UInt8], in folder: URL, maxEntries: Int = 1_000_000, maxDirectorySize: UInt64 = 256 << 20
+) throws -> ZipDamage? {
     let (url, archive) = try archiveFile(bytes, in: folder)
     defer { unlink(url.path) }
     do {
-        _ = try ZipDirectory.read(fd: archive.fd, size: archive.size, maxEntries: maxEntries)
+        _ = try ZipDirectory.read(
+            fd: archive.fd, size: archive.size, maxEntries: maxEntries, maxDirectorySize: maxDirectorySize)
         return nil
     } catch let damage as ZipDamage {
         return damage
