@@ -48,8 +48,14 @@ final class AppMenuTests: XCTestCase {
     func testNoTwoItemsShareAKeyEquivalent() {
         var seen: [String: String] = [:]
         for item in allItems(MainMenu.build()) where !item.keyEquivalent.isEmpty {
-            let mask = item.keyEquivalentModifierMask.intersection(.deviceIndependentFlagsMask).rawValue
-            let id = "\(item.keyEquivalent.unicodeScalars.map(\.value))/\(mask)"
+            // An uppercase letter with ⌘ is ⇧⌘ and the lowercase letter.
+            var mask = item.keyEquivalentModifierMask.intersection(.deviceIndependentFlagsMask)
+            var key = item.keyEquivalent
+            if key != key.lowercased() {
+                key = key.lowercased()
+                mask.insert(.shift)
+            }
+            let id = "\(key.unicodeScalars.map(\.value))/\(mask.rawValue)"
             if let other = seen[id] { XCTFail("\(item.title) and \(other) share a key equivalent") }
             seen[id] = item.title
         }

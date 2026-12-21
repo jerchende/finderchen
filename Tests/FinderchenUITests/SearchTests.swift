@@ -144,6 +144,8 @@ final class SearchTests: XCTestCase {
         s.list.table.keyDown(with: event)
     }
 
+    private func window_makeFieldFirst(_ s: Setup) { s.window.window?.makeFirstResponder(s.field) }
+
     private func focusList(_ s: Setup) { s.window.window?.makeFirstResponder(s.list.table) }
 
     /// The hits of `text` are all shown and the scan has ended.
@@ -157,9 +159,8 @@ final class SearchTests: XCTestCase {
 
     /// ⌘↑ the way the app gets it: through the main menu's key equivalents, whose items ask the window.
     @discardableResult
-    private func commandUp(_ s: Setup) throws -> Bool {
-        // In the search field ⌘↑ belongs to its text; the key is the list's.
-        focusList(s)
+    private func commandUp(_ s: Setup, focusingList: Bool = true) throws -> Bool {
+        if focusingList { focusList(s) }
         let menu = MainMenu.build()
         func target(_ menu: NSMenu) {
             for item in menu.items {
@@ -241,8 +242,9 @@ final class SearchTests: XCTestCase {
 
     func testDownAndReturnInTheFieldChooseTheFirstHitAndOpenNothing() throws {
         let s = try setup()
-        try search("rech", in: s)
-        waitForHits(Self.hits, of: "rech", in: s)
+        try search("rechn", in: s)
+        // Files only: what a wrong Return would open is recorded.
+        waitForHits(["rechnung.txt", "a/b/rechnung2.txt"], of: "rechn", in: s)
         let first = try XCTUnwrap(s.list.items.first).key
         try fieldCommand(#selector(NSResponder.moveDown(_:)), in: s)
         XCTAssertEqual(s.list.selectedItems.map(\.key), [first])
@@ -320,14 +322,37 @@ final class SearchTests: XCTestCase {
         s.window.moveToTrash(nil)
         waitUntil { s.services.isSettled && !s.exists("rechnung.txt") }
         waitUntil { !s.keys.contains("rechnung.txt") }
-        waitUntil { s.model.state == .loaded }
         let token = s.model.loadToken
         focusList(s)
         try press("\u{1B}", code: 53, in: s)
         XCTAssertNil(s.model.searchState)
-        // At once, before the run loop turns: a read of the start folder began with the end of the search, not the
-        // folder's own watcher some time later.
-        XCTAssertEqual(s.model.loadToken, token + 1, "the end of the search reads the start folder")
+        // At once, before the run loop turns: a read of the start folder began with the end of the search, or waits
+        // for the one the folder's own watcher has running (it cannot start two). Not the watcher's read some time later.
+        XCTAssertTrue(s.model.loadToken == token + 1 || s.model.reloadQueuedForTests, "the end of the search reads the start folder")
+        waitUntil { s.model.state == .loaded && s.keys == ["a", "c", "d"] }
+    }
+
+    func testTheEndOfTheSearchQueuesItsReadWhileAnotherReadOfTheStartFolderRuns() throws {
+        _ = ExpectedEffects(self, expecting: [.movedToTrash])
+        let s = try setup()
+        try search("rech", in: s)
+        waitForHits(Self.hits, of: "rech", in: s)
+        focusList(s)
+        s.list.showSelection(["rechnung.txt"])
+        s.window.moveToTrash(nil)
+        waitUntil { s.services.isSettled && !s.exists("rechnung.txt") }
+        waitUntil { !s.keys.contains("rechnung.txt") }
+        // The search is finished: the only read of "s" now is the load this starts, and it holds.
+        waitUntil { s.model.searchState?.phase == .finished }
+        s.reader.arm("s")
+        s.model.startLoadForTests()
+        waitUntil { s.reader.isHolding }
+        let token = s.model.loadToken
+        focusList(s)
+        try press("\u{1B}", code: 53, in: s)
+        XCTAssertNil(s.model.searchState)
+        XCTAssertTrue(s.model.loadToken == token + 1 || s.model.reloadQueuedForTests, "the end of the search reads the start folder")
+        s.reader.release()
         waitUntil { s.model.state == .loaded && s.keys == ["a", "c", "d"] }
     }
 
@@ -577,6 +602,42 @@ final class SearchTests: XCTestCase {
         XCTAssertEqual(s.list.selectedItems.map(\.key), ["rechnung.txt"])
         XCTAssertFalse(s.window.pathBar.isSearchShown)
         waitForNothingRunning(s)
+    }
+
+    func testCommandUpInTheSearchFieldGoesUpAndEndsTheSearchWithNoHitChosen() throws {
+        let s = try setup()
+        try search("rech", in: s)
+        waitForHits(Self.hits, of: "rech", in: s)
+        XCTAssertNotNil(s.field.currentEditor(), "the cursor is in the search field")
+        XCTAssertTrue(try commandUp(s, focusingList: false))
+        assertEnded(s, at: s.start.deletingLastPathComponent())
+    }
+
+    func testCommandUpInTheSearchFieldWithOneHitChosenShowsItsFolder() throws {
+        let s = try setup()
+        try search("rech", in: s)
+        waitForHits(Self.hits, of: "rech", in: s)
+        s.list.showSelection(["a/rechts.txt"])
+        window_makeFieldFirst(s)
+        XCTAssertNotNil(s.field.currentEditor(), "the cursor is in the search field")
+        XCTAssertTrue(try commandUp(s, focusingList: false))
+        s.window.waitForRows(of: s.url("a"))
+        XCTAssertNil(s.model.searchState)
+        waitUntil { s.list.selectedItems.map(\.key) == ["rechts.txt"] }
+        waitForNothingRunning(s)
+    }
+
+    func testCommandUpInTheRenameFieldStaysInTheText() throws {
+        let s = try setup()
+        focusList(s)
+        s.list.showSelection(["a"])
+        s.window.renameSelection(nil)
+        let session = try XCTUnwrap(s.window.renameSession)
+        XCTAssertNotNil(session.field.currentEditor())
+        _ = try commandUp(s, focusingList: false)
+        drainMainQueue()
+        XCTAssertEqual(s.model.requestedFolder.standardizedFileURL, s.start.standardizedFileURL, "the text keeps the key")
+        XCTAssertNotNil(s.window.renameSession)
     }
 
     func testCommandUpWithOneHitChosenShowsItsFolder() throws {
@@ -888,5 +949,19 @@ final class SearchTests: XCTestCase {
         XCTAssertNil(s.model.searchState)
         waitUntil { s.list.selectedItems.map(\.key) == ["c"] }
         waitForNothingRunning(s)
+    }
+
+    func testNoStatusTextCountsRowsOfAnotherTextOnceTheScanHasEnded() {
+        func text(_ phase: SearchState.Phase, ofText: Bool, hits: Int = 4, selected: Int = 0) -> String {
+            Strings.searchStatus(
+                SearchState(text: "x", phase: phase, hits: hits, foldersRead: 0, unreadable: 0, showsHitsOfText: ofText),
+                selected: selected)
+        }
+        // The scan ended, the rows wait for their re-sort: they are the text before's.
+        XCTAssertEqual(text(.finished, ofText: false), "Es wird gesucht …")
+        XCTAssertEqual(text(.finished, ofText: false, selected: 2), "Es wird gesucht …")
+        XCTAssertEqual(text(.capped, ofText: false), "Es wird gesucht …")
+        XCTAssertEqual(text(.finished, ofText: true), "4 Treffer")
+        XCTAssertEqual(text(.finished, ofText: false, hits: 0), "Es wird gesucht …")
     }
 }

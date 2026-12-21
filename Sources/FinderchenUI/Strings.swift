@@ -267,7 +267,10 @@ extension Strings {
     /// says "keiner gefunden" before the first answer of the scan or while it still runs.
     static func searchStatus(_ state: SearchState, selected: Int) -> String {
         var text: String
-        switch state.phase {
+        // A scan that has ended while its rows wait for their re-sort: the rows shown are still the text before's.
+        var phase = state.phase
+        if !state.showsHitsOfText, phase == .finished || phase == .capped { phase = .searching }
+        switch phase {
         case .starting, .searching:
             var details: [String] = []
             // The rows of the text before are not hits of this one.

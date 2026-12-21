@@ -75,7 +75,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         case .loaded:
             if let search = model.searchState {
                 // Not "empty folder": a search that is still going has nothing to say here, the status bar does.
-                return items.isEmpty && search.phase == .finished ? Strings.noHits : nil
+                return items.isEmpty && search.phase == .finished && search.showsHitsOfText ? Strings.noHits : nil
             }
             return items.isEmpty ? (model.totalCount == 0 ? Strings.emptyFolder : Strings.noMatch) : nil
         }

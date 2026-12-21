@@ -212,6 +212,12 @@ extension BrowserWindowController {
         // the move command has no meaning in it.
         if isFileCommand(item.action), textHasFocus { return true }
         guard window?.firstResponder is NSText, let key = item.keyEquivalent.unicodeScalars.first else { return false }
+        // The search field is the one text that gives ⌘↑ up: it acts as in the list (up, or a chosen hit's folder).
+        if item.action == #selector(BrowserActions.goToEnclosingFolder(_:)), let editor = pathBar.searchField.currentEditor(),
+            window?.firstResponder === editor
+        {
+            return false
+        }
         let arrows = [NSUpArrowFunctionKey, NSDownArrowFunctionKey, NSLeftArrowFunctionKey, NSRightArrowFunctionKey]
         return arrows.contains { Int(key.value) == $0 }
     }
