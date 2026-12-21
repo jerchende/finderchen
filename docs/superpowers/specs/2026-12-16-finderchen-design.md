@@ -2,7 +2,7 @@
 
 **Wunsch:** Ein einfacher Dateimanager, der sich sofort anfühlt. Der Finder gefällt nicht, Path Finder ist träge geworden und hat viel, was nie gebraucht wird. Im Alltag geht es um Umbenennen, Verschieben, Kopieren und Einfügen, ab und zu Suchen, dazu Favoriten und das Auswerfen von Laufwerken.
 
-**Stand:** Umfang und Bedienung sind an einem klickbaren Mockup abgestimmt. Es gibt noch keinen Code. Was mit „(Entwurf)“ markiert ist, hat der Entwurf festgelegt und nicht der Nutzer.
+**Stand:** Umfang und Bedienung sind an einem klickbaren Mockup abgestimmt. Die Stufen 1 bis 3 sind gebaut, Stufe 4 fehlt noch (siehe „Reihenfolge“). Was mit „(Entwurf)“ markiert ist, hat der Entwurf festgelegt und nicht der Nutzer.
 
 ## Ziele
 
@@ -75,7 +75,7 @@ Kompakte Zeilen (24 pt), Pfadleiste oben in der Titelzeile, Statusleiste unten. 
 | ⇧⌘R | Umbenennen; markiert ist der Name ohne Endung (bei Ordnern ganz) |
 | Tab / ⇧Tab beim Umbenennen | übernehmen und nächste / vorige Zeile umbenennen, in der Reihenfolge vor dem Umbenennen |
 | Enter, Doppelklick, ⌘↓ | Öffnen |
-| ⌘↑ | übergeordneter Ordner, der verlassene ist dort markiert |
+| ⌘↑ | übergeordneter Ordner, der verlassene ist dort markiert; in einer Suche mit genau einem markierten Treffer dessen Ordner |
 | ⌘[ / ⌘] | Zurück / Vor, mit alter Auswahl und Scrollposition |
 | Leertaste | Quick Look. Während man einen Filter tippt, ein Leerzeichen; nach einer Pfeiltaste wieder Quick Look |
 | ⌘C, ⌘X, ⌘V | Kopieren, Ausschneiden, Einfügen |
@@ -84,13 +84,15 @@ Kompakte Zeilen (24 pt), Pfadleiste oben in der Titelzeile, Statusleiste unten. 
 | ⌘Z | Rückgängig |
 | ⇧⌘N | Neuer Ordner, Name gleich im Bearbeiten |
 | ⌥⌘C | Pfad kopieren |
-| ⌘R | Ordner neu laden |
+| ⌘R | Ordner neu laden; in einer Suche: neu suchen |
+| ⌘F | Suchen im Ordner und allen Unterordnern |
+| Esc in der Suche | Suche beenden, der Ordner erscheint mit der Auswahl von vorher |
 
 - Einfügen liest auch Dateien, die im Finder oder anderen Programmen kopiert wurden, und umgekehrt. Ausgeschnittenes erscheint blass und bleibt liegen, bis es eingefügt ist.
 - Ziehen verschiebt auf demselben Laufwerk und kopiert auf ein anderes; ⌥ erzwingt Kopieren, ⌘ Verschieben.
 - Einfügen in denselben Ordner erzeugt „Name Kopie“, „Name Kopie 2“.
 - Gibt es den neuen Namen schon, bleibt das Feld offen und sagt es. Eine geänderte Endung wird ohne Rückfrage übernommen (Entwurf; ⌘Z hilft).
-- Kontextmenü: Öffnen, Öffnen mit, bei Paketen Paketinhalt zeigen, Vorschau, Umbenennen, Kopieren, Ausschneiden, Einfügen, Pfad kopieren, Als ZIP packen oder Entpacken, In den Papierkorb, Neuer Ordner.
+- Kontextmenü: Öffnen, Öffnen mit, bei Paketen Paketinhalt zeigen, in einer Suche Im Ordner zeigen, Vorschau, Umbenennen, Kopieren, Ausschneiden, Einfügen, Pfad kopieren, Als ZIP packen, bei ZIP-Archiven dazu Entpacken, In den Papierkorb, Neuer Ordner.
 
 ### „Öffnen mit“ und Standardprogramm (vom Nutzer gewünscht)
 
@@ -116,7 +118,7 @@ Viele Dateitypen öffnen sich mit dem falschen Programm, und in Path Finder blei
 - **Rückgängig** gilt für Umbenennen, Verschieben, Kopieren, Papierkorb, neuen Ordner, Packen und Entpacken, für alle Fenster gemeinsam, bis zum Beenden. Kopien wandern dabei in den Papierkorb. Wurde etwas inzwischen verändert oder ist der Platz belegt, bricht finderchen ab und sagt warum, statt zu überschreiben.
 - **Fehler** nennen Datei und Grund. Ein Fehler bei einer Datei hält den Auftrag an: Überspringen, Nochmal, Abbrechen.
 - **Beenden** mit laufendem Auftrag fragt nach.
-- **ZIP:** Packen legt das Archiv daneben („Name.zip“, bei mehreren „Archiv.zip“), ohne Mac-Zusatzordner `__MACOSX`. Entpacken legt einen Ordner mit dem Archivnamen an; enthält das Archiv nur ein Element, landet dieses direkt daneben. Nichts darf außerhalb des Ziels landen. Verschlüsselte Archive öffnet das Standardprogramm. Ein Doppelklick auf ein ZIP öffnet es wie bisher mit dem Standardprogramm.
+- **ZIP:** Packen legt das Archiv daneben („Name.zip“, bei mehreren „Archiv.zip“), ohne Mac-Zusatzordner `__MACOSX`. Entpacken legt einen Ordner mit dem Archivnamen an; enthält das Archiv nur ein Element, landet dieses direkt daneben. Nichts darf außerhalb des Ziels landen. Beschädigte und unsichere Archive lehnt finderchen als Ganzes ab und nennt den Grund. Verschlüsselte Archive und solche mit einem anderen Packverfahren als „gespeichert“ und DEFLATE öffnet das Standardprogramm. Ein Doppelklick auf ein ZIP öffnet es wie bisher mit dem Standardprogramm.
 
 ### Aktuell bleiben
 
@@ -146,6 +148,10 @@ Gemessen auf dem M1 Ultra, Release-Build, Cache warm (Entwurf):
 | Scrollen bei 100.000 Dateien | ohne Aussetzer |
 | Start bis zum benutzbaren Fenster | unter 500 ms |
 | Leerlauf | keine messbare CPU-Last |
+| Suche bis zum ersten Treffer, 100.000 Dateien in 1.111 Ordnern | unter 250 ms |
+| Suche bis fertig, 100.000 Dateien | unter 500 ms |
+| Tastendruck im Suchfeld während einer Suche | unter 16 ms |
+| Leerlauf mit Suchergebnissen, CPU-Zeit in 10 s | unter 0,1 s |
 
 Regeln dafür: kein Dateizugriff auf dem Hauptthread, Lesen mit `getattrlistbulk`, Icons nach Dateityp aus dem Cache und echte Icons nur für sichtbare Zeilen, vorberechnete Sortierschlüssel. Antwortet ein Laufwerk nicht, bleibt das Fenster bedienbar und zeigt nach einer Sekunde „Lädt…“. Die Ziele prüft ein Messskript, nicht das Gefühl.
 
@@ -169,4 +175,4 @@ Jede Stufe ist für sich benutzbar:
 
 ## Dem Umsetzer überlassen
 
-Klassenschnitt, genaue Abstände und Symbole, Texte der Meldungen, Dateiformat der Einstellungen, ZIP-Werkzeug (Systemmittel), Verfahren zum Beobachten von Ordnern.
+Klassenschnitt, genaue Abstände und Symbole, Texte der Meldungen, Dateiformat der Einstellungen, ZIP (gebaut als eigener Leser und Schreiber auf Compression und libz), Verfahren zum Beobachten von Ordnern.
