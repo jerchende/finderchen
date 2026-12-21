@@ -7,8 +7,7 @@ public struct ArchiveRefusal: Equatable, Sendable {
     /// Strings is canonical equivalence.
     public enum Reason: Error, Equatable, Sendable {
         case encrypted, unsupportedMethod, damaged
-        /// Absolute, with an empty part, ".", ".." or NUL, with a part that leads to a resource fork, or longer than
-        /// any path of the system.
+        /// Absolute, with an empty part, ".", ".." or NUL, or with a part that leads to a resource fork.
         case unsafeName(String)
         /// This entry lies below another entry that is a link.
         case throughLink(String)
@@ -17,6 +16,11 @@ public struct ArchiveRefusal: Equatable, Sendable {
         /// This name is a file and also a folder.
         case fileAndFolder(String)
         case empty
+        /// The name or the whole path of this entry is longer than the system or the volume takes in this place.
+        case nameTooLong(String)
+        /// The volume did not take the name of this entry: it allows no such name, or takes it for another one that is
+        /// in the archive too.
+        case nameNotStorable(String)
         case needsSpace(Int64, free: Int64)
         /// More entries, longer paths altogether or more folders in them than are taken on.
         case tooManyEntries
@@ -76,7 +80,7 @@ struct ArchivePlan: Sendable {
         var tree = PlanTree(maxParts: maxParts, maxFolders: maxFolders)
         for (index, entry) in directory.entries.enumerated() {
             if index % 4096 == 0 { try control?.checkpoint() }
-            guard entry.path.utf8.count < Int(PATH_MAX) else { throw ArchiveRefusal.Reason.unsafeName(entry.path) }
+            guard entry.path.utf8.count < Int(PATH_MAX) else { throw ArchiveRefusal.Reason.nameTooLong(entry.path) }
             let parts = entry.pathParts
             guard parts.allSatisfy(isSafe) else { throw ArchiveRefusal.Reason.unsafeName(entry.path) }
             if isMacMetadata(entry) { continue }

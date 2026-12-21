@@ -28,7 +28,8 @@ struct ArchiveExtractor {
     /// `quarantine`: the archive's `com.apple.quarantine`, put on every file and folder (not on links, which run
     /// nothing, and not on `folder` itself).
     ///
-    /// Throws `ZipDamage` for data that does not unpack, `POSIXError` when a step fails and `Cancelled`. On a
+    /// Throws `ZipDamage` for data that does not unpack, `POSIXError` when a step fails and `Cancelled`. When an item
+    /// could not be made under its name, the error has the item's path in the archive as `NSFilePathErrorKey`. On a
     /// throw `folder` holds what was made until then; removing it is the caller's job. Folders there are `0700`, or
     /// have the archive's rights when they were finished already, always with `u+rwx`: each can be listed and emptied.
     func extract(_ plan: ArchivePlan, archive: Int32, into folder: Int32, quarantine: Data?) throws {
@@ -54,9 +55,20 @@ struct ArchiveExtractor {
                 throw POSIXError(.EINVAL)  // no plan of `ArchivePlan.make`
             }
             let length = item.components.reduce(base) { $0 + 1 + $1.utf8.count }
-            guard length < Int(PATH_MAX) else { throw POSIXError(.ENAMETOOLONG) }
+            guard length < Int(PATH_MAX) else { throw POSIXError(.ENAMETOOLONG, of: item) }
         }
     }
+}
+
+extension POSIXError {
+    fileprivate init(_ code: POSIXErrorCode, of item: ArchivePlan.Item) {
+        self.init(code, userInfo: [NSFilePathErrorKey: item.components.joined(separator: "/")])
+    }
+}
+
+/// An item could not be made under its name; every later step of an item fails with a plain `POSIXError`.
+private struct NameRefused: Error {
+    let code: POSIXErrorCode
 }
 
 /// One call of `extract`. Besides the caller's descriptors it holds at most `maxOpen` folders on the way to the one
@@ -113,10 +125,14 @@ private final class ExtractRun {
         try extractor.control.checkpoint()
         let parent = try folder(item.components.dropLast())
         guard let name = item.components.last else { throw POSIXError(.EINVAL) }  // checked by `checkReach`
-        switch item.entry {
-        case let entry? where entry.kind == .file: try createFile(entry, name, in: parent.fd)
-        case let entry? where entry.kind == .link: try createLink(entry, name, in: parent.fd)
-        default: try createFolder(name, in: parent)
+        do {
+            switch item.entry {
+            case let entry? where entry.kind == .file: try createFile(entry, name, in: parent.fd)
+            case let entry? where entry.kind == .link: try createLink(entry, name, in: parent.fd)
+            default: try createFolder(name, in: parent)
+            }
+        } catch let refused as NameRefused {
+            throw POSIXError(refused.code, of: item)
         }
         extractor.afterItem?()
     }
@@ -128,7 +144,7 @@ private final class ExtractRun {
         // Without rights of its own the kernel applies the umask to the usual ones.
         let fd = openat(
             parent, name, O_CREAT | O_EXCL | O_NOFOLLOW | O_WRONLY | O_CLOEXEC, entry.mode == nil ? 0o666 : 0o600)
-        guard fd >= 0 else { throw failure() }
+        guard fd >= 0 else { throw NameRefused(code: failure().code) }
         var isOpen = true
         defer { if isOpen { close(fd) } }
         try setQuarantine(fd)
@@ -145,7 +161,7 @@ private final class ExtractRun {
         let text = try ZipData.contents(of: entry, from: archive, limit: ArchivePlan.maxLinkLength)
         guard !text.isEmpty, !text.contains(0) else { throw ZipDamage.badData }
         let target = text.map { CChar(bitPattern: $0) } + [0]
-        guard symlinkat(target, parent, name) == 0 else { throw failure() }
+        guard symlinkat(target, parent, name) == 0 else { throw NameRefused(code: failure().code) }
         extractor.onBytes(Int64(text.count))
         // Not every volume can date a link itself. Nobody misses that date, so it never fails a whole archive.
         var times = Self.times(entry.modified)
@@ -156,7 +172,7 @@ private final class ExtractRun {
 
     /// `0700` until everything is in it.
     private func createFolder(_ name: String, in parent: OpenFolder) throws {
-        guard mkdirat(parent.fd, name, 0o700) == 0 else { throw failure() }
+        guard mkdirat(parent.fd, name, 0o700) == 0 else { throw NameRefused(code: failure().code) }
         extractor.afterMkdir?()
         let fd = try openFolder(name, in: parent.fd)
         defer { close(fd) }
