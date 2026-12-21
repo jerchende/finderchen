@@ -190,6 +190,8 @@ public final class FolderModel {
     var isSwitchingSearch = false
     /// For tests: a lower limit of hits.
     var searchLimit = NameScan.hitLimit
+    /// For tests: the clock that spaces the scan's batches.
+    var searchNow: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     /// For tests: how many search sessions (scans of a text) have started.
     var scansStartedForTests = 0
 

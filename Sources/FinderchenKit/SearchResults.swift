@@ -133,6 +133,11 @@ struct SearchResults: Sendable {
 
     var count: Int { items.count }
 
+    /// How many items lie directly in `locations`.
+    func count(in locations: Set<String>) -> Int {
+        locations.reduce(0) { $0 + (counts[$1] ?? 0) }
+    }
+
     private mutating func removeAll(where gone: (FileItem) -> Bool) {
         var keptItems: [FileItem] = []
         var keptKeys: [[UInt8]?] = []

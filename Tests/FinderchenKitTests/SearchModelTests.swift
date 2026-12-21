@@ -30,6 +30,34 @@ private final class HoldingReader: @unchecked Sendable {
     }
 }
 
+/// A clock the test moves by hand, for the spacing of the scan's batches.
+private final class ManualClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var time: TimeInterval = 0
+
+    var now: TimeInterval {
+        get { lock.lock(); defer { lock.unlock() }; return time }
+        set { lock.lock(); time = newValue; lock.unlock() }
+    }
+}
+
+/// Wraps the real tree watcher and counts how often it was really told to stop.
+private final class StopCountingWatcher: FolderWatching, @unchecked Sendable {
+    private let inner: FolderWatching
+    private let log: Log<String>
+
+    init(_ inner: FolderWatching, log: Log<String>) {
+        self.inner = inner
+        self.log = log
+        log.append("created")
+    }
+
+    func stop() {
+        log.append("stopped")
+        inner.stop()
+    }
+}
+
 @MainActor
 private final class SearchProbe {
     private(set) var changes: [FolderModel.Change] = []
@@ -103,17 +131,30 @@ final class SearchModelTests: XCTestCase {
     /// Waits until every scan and reconcile has returned. They report nothing to the model, so the run loop turns
     /// until the count is 0 or the deadline passed.
     private func settle(_ model: FolderModel, file: StaticString = #filePath, line: UInt = #line) {
+        awaitScans(model, file: file, line: line)
+        XCTAssertEqual(model.liveWatchersForTests, 0, "watchers left", file: file, line: line)
+    }
+
+    /// Waits, turning the run loop, until every scan and reconcile has returned; the search may go on.
+    private func awaitScans(_ model: FolderModel, file: StaticString = #filePath, line: UInt = #line) {
         let deadline = Date().addingTimeInterval(30)
         while model.liveScansForTests > 0 && Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.005))
         }
         XCTAssertEqual(model.liveScansForTests, 0, "scans left", file: file, line: line)
-        XCTAssertEqual(model.liveWatchersForTests, 0, "watchers left", file: file, line: line)
     }
 
     private func real(_ url: URL) -> String {
         var buffer = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
         return realpath(url.path, &buffer) == nil ? url.standardizedFileURL.path : String(cString: buffer)
+    }
+
+    /// Waits on the main thread, without turning the run loop, until every scan has returned: what they sent to the
+    /// main queue is then queued but not yet applied.
+    private func awaitScansWithoutApplying(_ model: FolderModel) {
+        let deadline = Date().addingTimeInterval(30)
+        while model.liveScansForTests > 0 && Date() < deadline { usleep(1_000) }
+        XCTAssertEqual(model.liveScansForTests, 0, "the scan returned")
     }
 
     private func drainMainQueue() {
@@ -337,6 +378,8 @@ final class SearchModelTests: XCTestCase {
 
         try make(temp, "hit-2.txt")
         model.reload()
+        XCTAssertEqual(model.searchState?.phase, .starting)
+        XCTAssertEqual(probe.changes.last, .state, "searching again is reported")
         wait(probe, model, for: "reload searched again") { self.keys(model) == ["hit-1.txt", "hit-2.txt"] }
         XCTAssertEqual(model.selection, ["hit-1.txt"])
         finish(model)
@@ -391,17 +434,184 @@ final class SearchModelTests: XCTestCase {
     func testNothingRunsWithoutASearch() throws {
         let temp = try TempFolder()
         try make(temp, "sub/hit.txt")
-        let (model, probe) = makeModel()
+        let watchers = Log<String>()
+        let model = FolderModel(
+            reader: { try DirectoryReader.read($0) }, loadingDelay: 30,
+            makeWatcher: { folder, onChange in DirectoryWatcher(folder: folder, onChange: onChange) },
+            makeTreeWatcher: { root, onChange in
+                StopCountingWatcher(TreeWatcher(root: root, onChange: onChange), log: watchers)
+            })
+        let probe = SearchProbe(model)
         open(model, probe, temp.url)
         XCTAssertEqual(model.scansStartedForTests, 0)
         XCTAssertEqual(model.liveScansForTests, 0)
         XCTAssertEqual(model.liveWatchersForTests, 0)
 
+        XCTAssertEqual(watchers.items, [])
         searchAndWait(model, probe, "hit")
         XCTAssertEqual(model.liveWatchersForTests, 1)
+        XCTAssertEqual(watchers.items, ["created"])
         model.endSearch()
         XCTAssertEqual(model.liveWatchersForTests, 0)
+        XCTAssertEqual(watchers.items, ["created", "stopped"], "the tree watcher itself was told to stop")
         settle(model)
         XCTAssertEqual(model.scansStartedForTests, 1)
+    }
+
+    // MARK: - Fix round 1
+
+    /// A searched folder replaced by a link: reading it again follows no link, also not into the link's subfolders.
+    func testALinkThatReplacedASearchedFolderIsNotFollowed() throws {
+        let temp = try TempFolder()
+        let outside = try TempFolder()
+        for path in ["a/hit-a.txt", "b/hit-b.txt"] { try make(temp, path) }
+        try make(outside, "hit-out.txt")
+        try make(outside, "deep/hit-deep.txt")
+        let (model, probe) = makeModel(silent: true)
+        open(model, probe, temp.url)
+        searchAndWait(model, probe, "hit")
+        XCTAssertEqual(keys(model), ["a/hit-a.txt", "b/hit-b.txt"])
+        probe.onEveryChange { _ in
+            XCTAssertFalse(self.keys(model).contains { $0.contains("hit-out") || $0.contains("hit-deep") }, "\(self.keys(model))")
+        }
+
+        let a = temp.url.appendingPathComponent("a", isDirectory: true)
+        try FileManager.default.removeItem(at: a)
+        try FileManager.default.createSymbolicLink(at: a, withDestinationURL: outside.url)
+        model.searchFoldersChanged([a])
+        wait(probe, model, for: "the folder's hits left") { !self.keys(model).contains("a/hit-a.txt") }
+        model.searchFoldersChanged([temp.url, a])
+        awaitScans(model)
+        drainMainQueue()
+        XCTAssertEqual(keys(model), ["b/hit-b.txt"])
+        finish(model)
+    }
+
+    /// Review finding 2, path (b): hits carried into a search again are sorted into the order chosen meanwhile.
+    func testCarriedHitsTakeTheNewOrder() throws {
+        let temp = try TempFolder()
+        for path in ["hit-r.txt", "s1/hit-a.txt", "s2/hit-b.txt", "s3/hit-c.txt", "d/e/x.txt"] { try make(temp, path) }
+        let reader = HoldingReader()
+        let (model, probe) = makeModel(silent: true) { try reader.read($0) }
+        open(model, probe, temp.url)
+        searchAndWait(model, probe, "hit")
+        XCTAssertEqual(keys(model), ["s1/hit-a.txt", "s2/hit-b.txt", "s3/hit-c.txt", "hit-r.txt"])
+        probe.onEveryChange { change in
+            guard change == .updated else { return }
+            XCTAssertEqual(self.keys(model), sorted(model.rows, by: model.sort).map(\.key), "sorted at every update")
+        }
+
+        // Unseen by the silent watcher: the search again finds it in its first folder, so its first update merges into
+        // the carried hits while those of the other folders still wait for their read.
+        try make(temp, "hit-z.txt")
+        let reached = expectation(description: "the search again holds in e")
+        let hold = Hold(reached)
+        reader.hold("e", with: hold)
+        model.search(for: "hitx")
+        let descending = FinderchenKit.SortOrder(key: .name, ascending: false)
+        model.sort = descending
+        model.search(for: "hit")
+        wait(for: [reached], timeout: 30)
+        wait(probe, model, for: "carried hits shown again") { model.searchState?.phase == .searching }
+        drainMainQueue()
+        hold.release()
+        wait(probe, model, for: "finished") { model.searchState?.phase == .finished }
+        XCTAssertEqual(keys(model), ["hit-z.txt", "hit-r.txt", "s3/hit-c.txt", "s2/hit-b.txt", "s1/hit-a.txt"])
+        finish(model)
+    }
+
+    /// Review finding 3: the window's own change in a folder already read shows while the scan is still running.
+    func testOwnChangesShowWhileTheScanRuns() throws {
+        let temp = try TempFolder()
+        for path in ["hit-root.txt", "s1/hit-1.txt", "d1/e1/f1/x.txt"] { try make(temp, path) }
+        let reader = HoldingReader()
+        let clock = ManualClock()
+        let (model, probe) = makeModel(silent: true) { try reader.read($0) }
+        model.searchNow = { clock.now }
+        open(model, probe, temp.url)
+
+        let first = expectation(description: "the scan holds in e1")
+        let firstHold = Hold(first)
+        reader.hold("e1", with: firstHold)
+        model.search(for: "hit")
+        wait(for: [first], timeout: 30)
+        try make(temp, "s1/hit-2.txt")
+        model.searchFoldersChanged([temp.url.appendingPathComponent("s1", isDirectory: true)])
+        // The scan's next batch is due: breadth first, s1 was read before e1, f1 comes after it.
+        clock.now = 1
+        let second = expectation(description: "the scan holds in f1")
+        let secondHold = Hold(second)
+        reader.hold("f1", with: secondHold)
+        firstHold.release()
+        wait(for: [second], timeout: 30)
+        wait(probe, model, for: "own change shown during the scan") { self.keys(model).contains("s1/hit-2.txt") }
+        XCTAssertEqual(model.searchState?.phase, .searching, "the scan has not ended")
+        secondHold.release()
+        wait(probe, model, for: "finished") { model.searchState?.phase == .finished }
+        XCTAssertEqual(keys(model), ["hit-1.txt", "hit-2.txt", "hit-root.txt"].map { $0 == "hit-root.txt" ? $0 : "s1/" + $0 })
+        finish(model)
+    }
+
+    /// Review finding 4: an update of a stopped session already on its way to the main thread is not shown in the
+    /// search that follows at once.
+    func testALateUpdateOfAnEndedSessionIsDropped() throws {
+        let temp = try TempFolder()
+        for path in ["hit-1.txt", "other.txt"] { try make(temp, path) }
+        let reader = HoldingReader()
+        let (model, probe) = makeModel(silent: true) { try reader.read($0) }
+        open(model, probe, temp.url)
+        probe.onEveryChange { _ in
+            guard model.searchState != nil else { return }
+            XCTAssertFalse(self.keys(model).contains("hit-1.txt"), "an old hit was shown")
+        }
+
+        let reached = expectation(description: "the scan reads")
+        let hold = Hold(reached)
+        reader.hold(temp.url.lastPathComponent, with: hold)
+        model.search(for: "hit")
+        wait(for: [reached], timeout: 30)
+        hold.release()
+        awaitScansWithoutApplying(model)
+        model.search(for: "other")
+        drainMainQueue()
+        XCTAssertFalse(keys(model).contains("hit-1.txt"))
+        wait(probe, model, for: "the new text's hits") { self.keys(model) == ["other.txt"] }
+        finish(model)
+    }
+
+    /// Minor 3 and 4: at the limit the search says so and no path adds more hits.
+    func testACappedSearchStaysWithinTheLimit() throws {
+        let temp = try TempFolder()
+        for index in 0..<5 { try make(temp, "hit-\(index).txt") }
+        try make(temp, "sub/hit-sub.txt")
+        let (model, probe) = makeModel(silent: true)
+        model.searchLimit = 3
+        open(model, probe, temp.url)
+        model.search(for: "hit")
+        wait(probe, model, for: "capped") { model.searchState?.phase == .capped }
+        XCTAssertEqual(model.rows.count, 3)
+        XCTAssertEqual(model.searchState?.hits, 3)
+
+        try make(temp, "hit-5.txt")
+        model.searchFoldersChanged([temp.url])
+        awaitScans(model)
+        drainMainQueue()
+        XCTAssertEqual(model.rows.count, 3, "a reconcile adds no hit past the limit")
+        XCTAssertEqual(model.searchState?.phase, .capped)
+        finish(model)
+    }
+
+    func testAnUnreadableStartFolderFails() throws {
+        let temp = try TempFolder()
+        try make(temp, "start/hit.txt")
+        let start = temp.url.appendingPathComponent("start", isDirectory: true)
+        let (model, probe) = makeModel(silent: true)
+        open(model, probe, start)
+        addTeardownBlock { chmod(start.path, 0o700) }
+        XCTAssertEqual(chmod(start.path, 0), 0)
+        model.search(for: "hit")
+        wait(probe, model, for: "failed") { model.searchState?.phase == .failed(.noPermission) }
+        XCTAssertEqual(model.rows, [])
+        finish(model)
     }
 }
