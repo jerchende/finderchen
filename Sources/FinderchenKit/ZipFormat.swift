@@ -56,7 +56,8 @@ public struct ZipEntry: Equatable, Sendable {
 /// What is wrong with an archive. Reading never trusts a number from the archive: whatever does not fit is one
 /// of these, never a crash and never a read outside the file.
 public enum ZipDamage: Error, Equatable, Sendable {
-    /// No end record that reaches exactly to the end of the file: not a ZIP archive, or cut off.
+    /// No end record that reaches exactly to the end of the file, and none before it that names a directory:
+    /// not a ZIP archive, or cut off.
     case noDirectory
     /// A record or data that the archive places beyond the end of the file.
     case truncated

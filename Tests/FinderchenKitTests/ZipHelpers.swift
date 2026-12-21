@@ -294,9 +294,10 @@ struct ZipBuilder {
         }
 
         /// A stored file.
-        static func stored(_ name: String, _ text: String) -> Entry {
-            let bytes = Array(text.utf8)
-            return Entry(
+        static func stored(_ name: String, _ text: String) -> Entry { stored(name, Array(text.utf8)) }
+
+        static func stored(_ name: String, _ bytes: [UInt8]) -> Entry {
+            Entry(
                 name: Array(name.utf8), data: bytes, crc: ZipCRC.of(bytes), compressedSize: UInt64(bytes.count),
                 size: UInt64(bytes.count))
         }

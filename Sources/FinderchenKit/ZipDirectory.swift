@@ -16,9 +16,13 @@ public struct ZipDirectory: Sendable {
     /// Reads with `pread` only, never at or past `size`; does not use or move the file position and does not
     /// close `fd`. Throws `ZipDamage` for a damaged or unsupported archive, `POSIXError` when reading fails.
     ///
+    /// Bytes after the end record are accepted when no end record reaches the end of the file and exactly one
+    /// names a directory: not empty, in the file before the record, starting with a directory entry.
+    ///
     /// Besides the format's own rules it rejects as `.badHeader`: two end records that both reach the end of
-    /// the file (readers would disagree which one counts), several disks, a local header that disagrees with
-    /// the directory, and entries whose bytes overlap each other or reach into the directory.
+    /// the file, or two that both name a directory when none reaches it (readers would disagree which one
+    /// counts), several disks, a local header that disagrees with the directory, and entries whose bytes overlap
+    /// each other or reach into the directory.
     public static func read(
         fd: Int32, size: UInt64, maxEntries: Int = 1_000_000, maxDirectorySize: UInt64 = 256 << 20
     ) throws -> ZipDirectory {
@@ -196,11 +200,17 @@ struct DirectoryLocation {
             return try location(ofRecordAt: recordIndex, in: tail, tailStart: tailStart, source: &source)
         }
         // Bytes after the end record (padding, a signature): taken only when exactly one record's directory lies
-        // in the file before it.
+        // in the file before it, is not empty and starts like one. Ranges alone would not do: the end record of a
+        // ZIP stored inside the archive counts from its own start, so its small numbers fit almost anywhere.
         var fitting: [DirectoryLocation] = []
         for recordIndex in inside {
             do {
-                fitting.append(try location(ofRecordAt: recordIndex, in: tail, tailStart: tailStart, source: &source))
+                let candidate = try location(
+                    ofRecordAt: recordIndex, in: tail, tailStart: tailStart, source: &source)
+                guard candidate.size > 0 else { continue }
+                var start = FieldReader(try source.exactBytes(at: candidate.offset, count: 4)[...])
+                guard try start.u32() == ZipFormat.centralHeader else { continue }
+                fitting.append(candidate)
             } catch is ZipDamage {
                 continue
             }

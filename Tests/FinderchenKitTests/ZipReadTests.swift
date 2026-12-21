@@ -517,6 +517,38 @@ final class ZipReadTests: XCTestCase {
         XCTAssertEqual(try readDamage(junk + junk, in: temp.url), .noDirectory)
     }
 
+    func testTrailingBytesAfterAZip64Archive() throws {
+        let temp = try TempFolder()
+        var builder = ZipBuilder(entries: [.stored("a.txt", "abc")])
+        builder.count = 0xFFFF
+        builder.beforeEnd = zip64(builder, count: 1)
+        let read = try archiveFile(builder.bytes + [UInt8](repeating: 0, count: 100), in: temp.url).archive.directory()
+        XCTAssertEqual(read.entries.map(\.path), ["a.txt"])
+    }
+
+    /// The end record of a ZIP stored inside an archive counts from that ZIP's own start.
+    func testStoredZipInsideIsNotTakenForTheArchive() throws {
+        let temp = try TempFolder()
+        let inner = ZipBuilder(entries: [.stored("inner.txt", "abc")]).bytes
+        let empty = ZipBuilder(entries: []).bytes
+        let junk = [UInt8](repeating: 0, count: 100)
+        let outer = ZipBuilder(entries: [.stored("inner.zip", inner), .stored("empty.zip", empty), .stored("b", "x")])
+        let read = try archiveFile(outer.bytes + junk, in: temp.url).archive.directory()
+        XCTAssertEqual(read.entries.map(\.path), ["inner.zip", "empty.zip", "b"], "trailing bytes")
+    }
+
+    func testCutArchiveWithAStoredZipInsideIsDamaged() throws {
+        let temp = try TempFolder()
+        let inner = ZipBuilder(entries: [.stored("inner.txt", "abc")]).bytes
+        let empty = ZipBuilder(entries: []).bytes
+        // Cut off before the directory: only the inner end record is left, with the last entry after it.
+        for (name, zip) in [("empty", empty), ("not empty", inner)] {
+            let cut = ZipBuilder(entries: [.stored("inside.zip", zip), .stored("b", "x")]).build()
+            let bytes = Array(cut.bytes[..<Int(cut.directoryOffset)])
+            XCTAssertEqual(try readDamage(bytes, in: temp.url), .noDirectory, "\(name) ZIP in a cut archive")
+        }
+    }
+
     func testOffsetsAndSizesNearTheLimitDoNotOverflow() throws {
         let temp = try TempFolder()
         var far = ZipBuilder.Entry.stored("a.txt", "abc")
