@@ -2,20 +2,40 @@ import Foundation
 
 /// Selecting what an operation placed, once a load shows it.
 extension FolderModel {
-    /// Selects `names` with the first load started after this call that finishes and holds at least one of them:
-    /// what is shown of them is selected, the rest is given up. A load already running at the call counts only
-    /// when it holds them all. Any selection by the user, typing in the filter and any change of folder drop the
+    /// Selects `names` (row keys) with the first load started after this call that finishes and holds at least one
+    /// of them: what is shown of them is selected, the rest is given up. A load already running at the call counts
+    /// only when it holds them all. Any selection by the user, typing in the filter and any change of folder drop the
     /// wish.
+    ///
+    /// While searching, the folders of the keys are read again at once; once the hits shown come from that read, what
+    /// is shown of the keys is selected, and when none is (a hit that no longer matches its new name left the list),
+    /// the wish is given up and nothing is selected. A new search text, the end of the search and any selection by
+    /// the user drop the wish too.
     public func select(whenShown names: Set<String>) {
-        pendingSelection = names.isEmpty ? nil : (names, loadToken)
+        guard var mode = search else {
+            pendingSelection = names.isEmpty ? nil : (names, loadToken)
+            return
+        }
+        guard !names.isEmpty else {
+            pendingSelection = nil
+            return
+        }
+        mode.requests += 1
+        let request = mode.requests
+        search = mode
+        pendingSelection = (names, request)
+        let folders = Set(names.map { SearchResults.parts($0).dropLast().joined(separator: "/") })
+        // Without a session the one that starts reads every folder, after this request.
+        mode.session?.reconcile(Array(folders), request: request)
     }
 
     /// Whether a wish of `select(whenShown:)` is still waiting for the load that holds its names.
     public var hasSelectionWish: Bool { pendingSelection != nil }
 
-    /// Grows with every load whose rows are committed: rows shown under a larger number were read later.
-    public var shownLoad: Int { committingLoad }
-
+    /// Grows whenever the rows shown come from a later read: a load of the folder whose rows are committed, the start
+    /// and the end of a search, and while searching hits that show every folder change the window asked for so far
+    /// (`searchFoldersChanged`, `select(whenShown:)`) read. Rows shown under a larger number were read later.
+    public var shownLoad: Int { shownReads }
 
     /// After a load of the current folder has committed its rows.
     func applyPendingSelection(raw: [FileItem]) {

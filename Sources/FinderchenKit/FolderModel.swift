@@ -75,8 +75,8 @@ public final class FolderModel {
     /// parent opens in its place; without it the current order carries over.
     public var sortFor: ((URL) -> SortOrder)?
 
-    /// File names. Changes made by the view are not reported. Setting it is a choice of the user and drops a
-    /// wish of `select(whenShown:)`.
+    /// Row keys (`FileItem.key`): file names in a folder, paths below the start folder while searching. Changes made
+    /// by the view are not reported. Setting it is a choice of the user and drops a wish of `select(whenShown:)`.
     public var selection: Set<String> {
         get { storedSelection }
         set {
@@ -87,11 +87,13 @@ public final class FolderModel {
 
     /// The selection as the model changes it itself.
     var storedSelection: Set<String> = []
-    /// Names to select once a load shows them, with the last load started before the wish; see
-    /// `select(whenShown:)`.
+    /// Keys to select once a load shows them, with the last load started before the wish; while searching, with the
+    /// number of the request that reads their folders again. See `select(whenShown:)`.
     var pendingSelection: (names: Set<String>, after: Int)?
     /// The load whose rows are being committed.
     var committingLoad = 0
+    /// Grows whenever the rows shown come from a later read; see `shownLoad`.
+    var shownReads = 0
     public var onChange: ((Change) -> Void)?
 
     private struct Prepared: Sendable {
@@ -339,6 +341,8 @@ public final class FolderModel {
                 return
             }
             committingLoad = token
+            // The hits shown while searching did not come from this load.
+            if search == nil { shownReads += 1 }
             openFallback = nil
             finishLoad {
                 commit(folder: target, raw: raw, prepared: prepared, state: .loaded, device: device)

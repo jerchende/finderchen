@@ -39,6 +39,12 @@ struct SearchMode {
     /// The folder's selection and order when the search began; both come back when it ends.
     let folderSelection: Set<String>
     let folderSort: SortOrder
+    /// The number of the last request to read folders again (`searchFoldersChanged`, `select(whenShown:)`).
+    var requests = 0
+    /// Every request up to this one is read in the hits `rows` show.
+    var shownMark = 0
+    /// `shownMark` when `shownLoad` grew last.
+    var steppedMark = 0
 }
 
 /// Counts for tests, shared with the work of the sessions.
@@ -86,6 +92,8 @@ struct SearchUpdate: Sendable {
     var foldersRead: Int
     var unreadable: Int
     var scanEnded: Bool
+    /// Every numbered request to read folders again up to this one is read in `results`.
+    var handledUpTo: Int
 }
 
 /// One scan of one text below one folder, with the tree watcher that keeps its hits current. Scan, sorting, merging
@@ -97,6 +105,10 @@ struct SearchUpdate: Sendable {
 /// its batches, so a change in a folder already read shows with the scan's next batch (at most 0.1 s apart while
 /// folders are read) after the watcher's 0.2 s; new subfolders they reveal are searched when the scan has ended. While
 /// a read of the scan hangs, nothing of this session moves; Esc, a new text or a search again start a new session.
+///
+/// The window's own requests to read folders again carry growing numbers; every update says up to which number all of
+/// them are read (`handledUpTo`). A request is read when its folders are read again, or, for a folder the scan has not
+/// read yet, when the scan reads it or ends. Requests made before the session are read when its scan ends.
 final class SearchSession: @unchecked Sendable {
     enum Event: Sendable {
         case update(SearchUpdate)
@@ -122,8 +134,8 @@ final class SearchSession: @unchecked Sendable {
     private var scan: NameScan?
     private var watcher: FolderWatching?
     private var wantedOrder: SortOrder
-    /// Reported folders not yet read again.
-    private var changes: [String] = []
+    /// Reported folders not yet read again, with the number of their request (0 for the tree watcher's).
+    private var changes: [(location: String, request: Int)] = []
 
     // Only touched on `queue`.
     private var results: SearchResults
@@ -142,14 +154,24 @@ final class SearchSession: @unchecked Sendable {
     private var foldersRead = 0
     private var unreadable = 0
     private var scanEnded = false
+    /// Requests made before this session, and how many of them were read in the hits it starts with.
+    private let requestsBefore: Int
+    private let carriedMark: Int
+    /// The highest request number taken from `changes`.
+    private var lastRequest = 0
+    /// Requests whose folder the scan has not read yet: read when it does, or when it ends.
+    private var waiting: [(location: String, request: Int)] = []
 
-    /// `results` are in `order`; the session sorts them into `wanted` first.
+    /// `results` are in `order`; the session sorts them into `wanted` first. `mark` of the `requests` made before it
+    /// are read in `results`.
     init(
         id: Int, text: String, root: URL, showHidden: Bool, limit: Int, results: SearchResults, order: SortOrder,
-        wanted: SortOrder, reader: @escaping FolderModel.Reader, now: @escaping @Sendable () -> TimeInterval,
-        makeWatcher: @escaping FolderModel.TreeWatcherFactory, counters: SearchCounters,
-        send: @escaping @Sendable (Event) -> Void
+        wanted: SortOrder, requests: Int, mark: Int, reader: @escaping FolderModel.Reader,
+        now: @escaping @Sendable () -> TimeInterval, makeWatcher: @escaping FolderModel.TreeWatcherFactory,
+        counters: SearchCounters, send: @escaping @Sendable (Event) -> Void
     ) {
+        requestsBefore = requests
+        carriedMark = min(mark, requests)
         self.id = id
         self.text = text
         self.root = root
@@ -197,8 +219,9 @@ final class SearchSession: @unchecked Sendable {
                 deliver: { [weak self] batch in self?.absorb(batch, ofTheScan: true) }))
             guard ran, !isStopped else { return }
             // The scan was cancelled at the limit by the session itself: it sent no last batch.
-            if !scanEnded { endScan(failure: nil) }
-            if applyChanges(searchingNew: true) { publish() }
+            let endedHere = !scanEnded
+            if endedHere { endScan(failure: nil) }
+            if applyChanges(searchingNew: true) || endedHere { publish() }
         }
     }
 
@@ -230,10 +253,11 @@ final class SearchSession: @unchecked Sendable {
         }
     }
 
-    /// Reads these folders again (`location`s): between the scan's batches, or at once when it has ended.
-    func reconcile(_ locations: [String]) {
+    /// Reads these folders again (`location`s): between the scan's batches, or at once when it has ended. `request` is
+    /// the window's number for it (0: not numbered), counted in `SearchUpdate.handledUpTo`.
+    func reconcile(_ locations: [String], request: Int = 0) {
         lock.lock()
-        changes += locations
+        changes += locations.map { ($0, request) }
         lock.unlock()
         counters.addScans(1)
         queue.async { [self] in
@@ -287,6 +311,7 @@ final class SearchSession: @unchecked Sendable {
         takeWantedOrder()
         let located = Set(batch.readFolders)
         for location in batch.readFolders { noteRead(location) }
+        waiting.removeAll { located.contains($0.location) }
         // Hits carried from before that the scan has not confirmed go first when the limit is near.
         if results.count + batch.hits.count > limit { results.keepOnly(in: read) }
         let room = limit - (results.count - results.count(in: located))
@@ -330,6 +355,8 @@ final class SearchSession: @unchecked Sendable {
         // What the search started with and did not find again is gone.
         results.keepOnly(in: read)
         scanEnded = true
+        // A folder the scan did not read holds no hit.
+        waiting = []
     }
 
     /// Reads the waiting changes; with `searchingNew`, also searches the new subfolders found so far. True when there
@@ -358,9 +385,15 @@ final class SearchSession: @unchecked Sendable {
     }
 
     /// Parents first, so that a folder its parent no longer holds is not read.
-    private func reconcileNow(_ reported: [String]) {
+    private func reconcileNow(_ requested: [(location: String, request: Int)]) {
+        for change in requested where change.request > 0 {
+            lastRequest = max(lastRequest, change.request)
+            // Not read yet: the scan reads it later or never (it ends then).
+            if !scanEnded, !read.contains(change.location) { waiting.append(change) }
+        }
         guard let device else { return }
         takeWantedOrder()
+        let reported = requested.map(\.location)
         var seenReported = Set<String>()
         let ordered = reported.filter { seenReported.insert($0).inserted }
             .map { (location: $0, depth: SearchResults.parts($0).count) }
@@ -443,10 +476,19 @@ final class SearchSession: @unchecked Sendable {
         SearchResults.parts(location).dropLast().joined(separator: "/")
     }
 
+    /// Requests are taken in the order they were made; one that waits for the scan holds back the later ones.
+    private var handledUpTo: Int {
+        // Those made before the session are read when its scan has read every folder.
+        if !scanEnded, carriedMark < requestsBefore { return carriedMark }
+        let top = max(requestsBefore, lastRequest)
+        guard let lowest = waiting.map(\.request).min() else { return top }
+        return min(top, lowest - 1)
+    }
+
     private func publish() {
         send(.update(SearchUpdate(
             results: results, order: order, phase: phase, foldersRead: foldersRead, unreadable: unreadable,
-            scanEnded: scanEnded)))
+            scanEnded: scanEnded, handledUpTo: handledUpTo)))
     }
 }
 
@@ -476,6 +518,8 @@ extension FolderModel {
             mode.session?.stop()
             mode.session = nil
             mode.text = text
+            // A new text is the user's choice: a wish to select something goes.
+            pendingSelection = nil
             mode.phase = .starting
             mode.foldersRead = 0
             mode.unreadable = 0
@@ -487,6 +531,7 @@ extension FolderModel {
             isSwitchingSearch = false
             search = SearchMode(text: text, resultsOrder: sort, folderSelection: storedSelection, folderSort: sort)
             pendingSelection = nil
+            shownReads += 1
             rows = []
             totalCount = 0
             storedSelection = []
@@ -510,12 +555,16 @@ extension FolderModel {
     }
 
     /// The window changed these folders itself: their hits are read again at once, without waiting for the watcher.
+    /// Folders outside the start folder are ignored.
     public func searchFoldersChanged(_ folders: [URL]) {
-        guard let session = search?.session else { return }
+        guard var mode = search, let session = mode.session else { return }
         let locations = folders.compactMap { url in
             url.isSamePlace(as: folder) ? "" : FileItem.key(of: url, below: folder)
         }
-        if !locations.isEmpty { session.reconcile(locations) }
+        guard !locations.isEmpty else { return }
+        mode.requests += 1
+        search = mode
+        session.reconcile(locations, request: mode.requests)
     }
 
     /// For tests: scans and reconciles queued or running, also those of ended searches until their read returns.
@@ -538,6 +587,7 @@ extension FolderModel {
         storedSelection = mode.folderSelection
         // A wish made while searching names hits, not the folder's items.
         pendingSelection = nil
+        shownReads += 1
         refilter()
     }
 
@@ -567,7 +617,8 @@ extension FolderModel {
         let session = SearchSession(
             id: id, text: mode.text, root: folder, showHidden: showHidden, limit: searchLimit,
             results: carrying ? mode.results : SearchResults(), order: carrying ? mode.resultsOrder : sort, wanted: sort,
-            reader: reader, now: searchNow, makeWatcher: makeTreeWatcher, counters: searchCounters, send: send)
+            requests: mode.requests, mark: mode.shownMark, reader: reader, now: searchNow, makeWatcher: makeTreeWatcher,
+            counters: searchCounters, send: send)
         mode.session = session
         if carrying { mode.shown = (id, mode.results.version) }
         mode.phase = .starting
@@ -611,11 +662,27 @@ extension FolderModel {
             storedSelection = storedSelection.filter { update.results.keys.contains($0) }
             rowsChanged = true
         }
+        var wishSettled = false
+        if mode.shown?.session == id, mode.shown?.version == update.results.version {
+            // `rows` show what this update read.
+            mode.shownMark = max(mode.shownMark, update.handledUpTo)
+            if mode.shownMark >= mode.requests, mode.shownMark > mode.steppedMark {
+                mode.steppedMark = mode.shownMark
+                shownReads += 1
+            }
+            if let (keys, after) = pendingSelection, mode.shownMark >= after {
+                pendingSelection = nil
+                wishSettled = true
+                let shown = keys.filter { update.results.keys.contains($0) }
+                if !shown.isEmpty { storedSelection = shown }
+            }
+        }
         mode.phase = update.phase
         mode.foldersRead = update.foldersRead
         mode.unreadable = update.unreadable
         search = mode
-        if rowsChanged || storedSelection != selectionBefore {
+        // A settled wish is news also when nothing else changed: a rename waits for it to go on.
+        if rowsChanged || storedSelection != selectionBefore || wishSettled {
             onChange?(.updated)
         } else if searchState != before {
             onChange?(.state)
