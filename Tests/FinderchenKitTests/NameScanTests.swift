@@ -144,9 +144,12 @@ final class NameScanTests: XCTestCase {
 
     func testBatchesAreSpaced() throws {
         let temp = try TempFolder()
-        for index in 1...5 { try make(temp, "d\(index)/hit-\(index).txt") }
-        try make(temp, "hit-0.txt")
-        let times: [TimeInterval] = [0, 0.05, 0.09, 0.11, 0.15, 0.25]
+        for index in 1...3 {
+            try make(temp, "d\(index)/hit-\(index).txt")
+            try make(temp, "d\(index)/e/other.txt")
+        }
+        // Reads in order: the start folder, three folders with a hit, three without; the clock moves per read.
+        let times: [TimeInterval] = [0.15, 0.16, 0.2, 0.27, 0.3, 0.38, 0.39]
         let clock = Log<TimeInterval>()
         let reads = Log<Int>()
         let batches = scan(
@@ -157,9 +160,11 @@ final class NameScanTests: XCTestCase {
                 return try DirectoryReader.read(url)
             },
             now: { clock.items.last ?? 0 })
-        XCTAssertEqual(batches.map(\.hits.count), [1, 3, 2, 0])
-        XCTAssertEqual(batches.map(\.isFinished), [false, false, false, true])
-        XCTAssertEqual(batches.flatMap(\.readFolders).count, 6)
+        // 0.15: progress only, 0.1 after the start; 0.16: first hit at once; 0.2: too soon; 0.27: 0.11 after the last;
+        // 0.3 and 0.38: no hit, 0.38 is 0.11 after the last; 0.39: nothing new until the final one.
+        XCTAssertEqual(batches.map(\.hits.count), [0, 1, 2, 0, 0])
+        XCTAssertEqual(batches.map(\.readFolders.count), [1, 1, 2, 2, 1])
+        XCTAssertEqual(batches.map(\.isFinished), [false, false, false, false, true])
     }
 
     func testStopsAtTheLimit() throws {

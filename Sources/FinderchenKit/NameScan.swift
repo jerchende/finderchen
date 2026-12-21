@@ -11,16 +11,20 @@ public struct ScanBatch: Sendable {
     public var isFinished: Bool
     /// The scan stopped because more than `limit` items matched.
     public var isCapped: Bool
-    /// Only when the start folder itself could not be read.
+    /// Set only when the start folder itself (location "") is read and fails; with `below` not containing "" a
+    /// missing folder counts in `unreadable` instead.
     public var failure: ReadError?
 }
 
 /// A breadth first scan for names below a start folder. It follows no link and enters no package and no mount point;
 /// it reads names and attributes only, never contents. `run()` blocks, `cancel()` may come from any thread and is
-/// checked before every folder and every delivery: after it, nothing more is delivered.
+/// checked before every folder and every delivery. A delivery that has passed that check may still arrive just after
+/// `cancel()` returned (`deliver` is not called under a lock): the owner must drop batches of a scan it has let go.
+/// `cancel()` cannot interrupt a read that hangs; `run()` returns only when that read does, so never wait for `run()`
+/// after cancelling.
 public final class NameScan: @unchecked Sendable {
     public static let hitLimit = 100_000
-    /// The shortest time between two deliveries (the first one comes with the first hit).
+    /// The shortest time between two deliveries; only the one with the first hit and the last one may come sooner.
     static let spacing: TimeInterval = 0.1
 
     private let root: URL
@@ -65,17 +69,26 @@ public final class NameScan: @unchecked Sendable {
 
     public func run() {
         var pending = ScanBatch(hits: [], readFolders: [], unreadable: 0, isFinished: false, isCapped: false, failure: nil)
-        var delivered = false
-        var lastDelivery: TimeInterval = 0
+        var hitDelivered = false
+        var lastDelivery = now()
         var total = 0
 
         func send(_ final: Bool) {
             if isCancelled { return }
             pending.isFinished = final
+            if !pending.hits.isEmpty { hitDelivered = true }
             deliver(pending)
-            delivered = true
             lastDelivery = now()
             pending = ScanBatch(hits: [], readFolders: [], unreadable: 0, isFinished: false, isCapped: false, failure: nil)
+        }
+
+        /// The first hit goes out at once; anything else new (hits, folders read, unreadable folders) goes out when
+        /// `spacing` has passed since the last delivery, or since the start.
+        func flush() {
+            let isNew = !pending.hits.isEmpty || !pending.readFolders.isEmpty || pending.unreadable > 0
+            if (!hitDelivered && !pending.hits.isEmpty) || (isNew && now() - lastDelivery >= Self.spacing) {
+                send(false)
+            }
         }
 
         var queue: [String] = []
@@ -86,6 +99,7 @@ public final class NameScan: @unchecked Sendable {
             if isCancelled { return }
             let location = queue[next]
             next += 1
+            // Must stay equal to `FileItem.url(in:)` for a folder row: the one way to build such an address.
             let folder = location.isEmpty ? root : root.appendingPathComponent(location, isDirectory: true)
             let items: [FileItem]
             do {
@@ -98,6 +112,7 @@ public final class NameScan: @unchecked Sendable {
                     return
                 }
                 pending.unreadable += 1
+                flush()
                 continue
             }
             if isCancelled { return }
@@ -119,9 +134,7 @@ public final class NameScan: @unchecked Sendable {
                     if seen.insert(child).inserted { queue.append(child) }
                 }
             }
-            if !pending.hits.isEmpty, !delivered || now() - lastDelivery >= Self.spacing {
-                send(false)
-            }
+            flush()
         }
         send(true)
     }
