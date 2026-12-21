@@ -134,9 +134,16 @@ func sorted(_ items: [FileItem], by order: SortOrder, useKeys: Bool) -> [FileIte
 /// (`itemsBefore`), so inserting one by one gives the order of `sorted` as long as the name order is transitive
 /// (it is not for every pair of names, see `testSharpSNamesSortDeterministically`).
 public func sortsBefore(_ a: FileItem, _ b: FileItem, by order: SortOrder) -> Bool {
-    let useKeys = NameKey.enabled
-    let names = compareNames(
-        a, b, keyA: useKeys ? NameKey.make(a.displayName) : nil,
-        keyB: useKeys ? NameKey.make(b.displayName) : nil)
+    sortsBefore(a, b, by: order, keyA: nameKey(of: a), keyB: nameKey(of: b))
+}
+
+/// The `NameKey` `sortsBefore` uses for an item; `nil` when it has none or keys are off.
+func nameKey(of item: FileItem) -> [UInt8]? {
+    NameKey.enabled ? NameKey.make(item.displayName) : nil
+}
+
+/// `sortsBefore` with both name keys made beforehand by `nameKey(of:)`: for many comparisons against the same items.
+func sortsBefore(_ a: FileItem, _ b: FileItem, by order: SortOrder, keyA: [UInt8]?, keyB: [UInt8]?) -> Bool {
+    let names = compareNames(a, b, keyA: keyA, keyB: keyB)
     return itemsBefore(a, b, by: order, names: names) { (FileKinds.name(for: a), FileKinds.name(for: b)) }
 }
