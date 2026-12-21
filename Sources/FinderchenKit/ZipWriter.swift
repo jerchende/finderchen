@@ -13,7 +13,8 @@ public enum ZipWriteError: Error, Equatable, Sendable {
     /// The source grew while it was read past what the entry's header can hold. The archive is as before the
     /// call; the writer goes on.
     case sourceChanged
-    /// Writing the archive failed with this errno. The writer is unusable from then on and throws this again.
+    /// Writing the archive failed with this errno, or Compression failed (`EIO`, `ENOMEM`). The writer is
+    /// unusable from then on and throws this again.
     case archiveUnwritable(Int32)
     /// `finish` was called already.
     case finished
@@ -191,11 +192,15 @@ public final class ZipWriter {
     }
 
     private func packData(of source: Int32, size: UInt64, into header: inout Header, reported: inout Int64) throws {
-        let stream =
-            header.method == ZipFormat.deflated
-            ? try DeflateStream(
-                COMPRESSION_STREAM_ENCODE, capacity: Int(min(UInt64(ZipFormat.pieceSize - 1024), size)) + 1024)
-            : nil
+        var stream: DeflateStream?
+        if header.method == ZipFormat.deflated {
+            do {
+                stream = try DeflateStream(
+                    COMPRESSION_STREAM_ENCODE, capacity: Int(min(UInt64(ZipFormat.pieceSize - 1024), size)) + 1024)
+            } catch {
+                throw broken(ENOMEM)
+            }
+        }
         var readOffset: UInt64 = 0
         while true {
             let count: Int
@@ -229,14 +234,21 @@ public final class ZipWriter {
         var pending = piece
         while true {
             guard let step = stream.process(pending, room: stream.capacity, finalize: finalize) else {
-                throw ZipWriteError.archiveUnwritable(EIO)
+                throw broken(EIO)
             }
             pending = UnsafeRawBufferPointer(rebasing: pending[step.consumed...])
             try append(UnsafeRawBufferPointer(start: stream.output, count: step.produced))
             header.compressed += UInt64(step.produced)
             if finalize ? step.ended : pending.isEmpty && step.produced < stream.capacity { return }
-            if step.consumed == 0, step.produced == 0 { throw ZipWriteError.archiveUnwritable(EIO) }
+            if step.consumed == 0, step.produced == 0 { throw broken(EIO) }
         }
+    }
+
+    /// Makes the writer unusable with this errno and returns the error to throw.
+    private func broken(_ code: Int32) -> ZipWriteError {
+        let error = ZipWriteError.archiveUnwritable(code)
+        failure = error
+        return error
     }
 
     // MARK: - Output
@@ -272,8 +284,7 @@ public final class ZipWriter {
         do {
             try bytes.withUnsafeBytes { try pwriteAll(fd, $0, at: offset) }
         } catch let error as POSIXError {
-            failure = .archiveUnwritable(error.code.rawValue)
-            throw ZipWriteError.archiveUnwritable(error.code.rawValue)
+            throw broken(error.code.rawValue)
         }
     }
 
