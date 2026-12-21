@@ -22,9 +22,9 @@ extension FileListController {
         table.scrollRowToVisible(target)
     }
 
-    /// The icon of a row on screen, or nil when that row is not visible.
-    func iconFrameOnScreen(of name: String) -> NSRect? {
-        guard let window = view.window, let row = items.firstIndex(where: { $0.name == name }) else { return nil }
+    /// The icon of the row of `key` on screen, or nil when that row is not visible.
+    func iconFrameOnScreen(of key: String) -> NSRect? {
+        guard let window = view.window, let row = items.firstIndex(where: { $0.key == key }) else { return nil }
         let visible = table.rows(in: table.visibleRect)
         guard NSLocationInRange(row, visible),
             let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? NameCellView

@@ -248,8 +248,9 @@ final class IconProvider {
         return result
     }
 
+    /// By the row's key: a search hit lies below `folder`, not in it.
     private static func path(of item: FileItem, in folder: URL) -> String {
         let base = folder.path
-        return base.hasSuffix("/") ? base + item.name : base + "/" + item.name
+        return base.hasSuffix("/") ? base + item.key : base + "/" + item.key
     }
 }

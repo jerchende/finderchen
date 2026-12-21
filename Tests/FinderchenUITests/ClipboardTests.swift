@@ -56,13 +56,15 @@ final class ClipboardTests: XCTestCase {
         XCTAssertTrue(clipboard.isCut)
         XCTAssertTrue(clipboard.isCut(files[0]))
         XCTAssertFalse(clipboard.isCut(files[1]))
-        XCTAssertEqual(clipboard.cutNames(in: files[0].deletingLastPathComponent()), ["a.txt"])
-        XCTAssertEqual(clipboard.cutNames(in: scratch.url), [])
+        XCTAssertEqual(clipboard.cutKeys(below: files[0].deletingLastPathComponent()), ["a.txt"])
+        // Below a folder further up the key is the path below it, as a search hit's.
+        XCTAssertEqual(clipboard.cutKeys(below: scratch.url), ["src/a.txt"])
+        XCTAssertEqual(clipboard.cutKeys(below: files[1]), [])
         XCTAssertEqual(clipboard.read(), [files[0]])
         XCTAssertTrue(clipboard.lastReadIsCut)
         clipboard.copy([files[1]])
         XCTAssertFalse(clipboard.isCut)
-        XCTAssertEqual(clipboard.cutNames(in: files[0].deletingLastPathComponent()), [])
+        XCTAssertEqual(clipboard.cutKeys(below: files[0].deletingLastPathComponent()), [])
         XCTAssertEqual(clipboard.read(), [files[1]])
         XCTAssertFalse(clipboard.lastReadIsCut)
     }
@@ -160,7 +162,7 @@ final class ClipboardTests: XCTestCase {
         _ = clipboard.hasFiles
         _ = clipboard.isCut
         _ = clipboard.isCut(files[0])
-        _ = clipboard.cutNames(in: scratch.url)
+        _ = clipboard.cutKeys(below: scratch.url)
         clipboard.refresh()
         clipboard.copyText("some text")
         XCTAssertEqual(clipboard.contentReads, 0)

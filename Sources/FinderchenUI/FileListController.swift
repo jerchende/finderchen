@@ -67,10 +67,10 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     private let scrollView = NSScrollView()
     private let messageLabel = PassThroughLabel(labelWithString: "")
     let icons: IconProvider
-    /// The names of the rows that are cut, pale like hidden ones. The owner computes the set once per change of
-    /// folder or clipboard; a row only looks its name up.
-    var cutNames: Set<String> = [] {
-        didSet { if cutNames != oldValue { refreshVisibleRows() } }
+    /// The keys of the rows that are cut, pale like hidden ones. The owner computes the set once per change of
+    /// folder or clipboard; a row only looks its key up.
+    var cutKeys: Set<String> = [] {
+        didSet { if cutKeys != oldValue { refreshVisibleRows() } }
     }
 
     /// The rows the table shows: what the model reported last.
@@ -81,13 +81,13 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     private var typing = false
     /// The filter the visible name cells were made with (for the highlight).
     private var renderedFilter = ""
-    /// What the first click of a double click hit, by names, because rows can move between the
+    /// What the first click of a double click hit, by keys, because rows can move between the
     /// clicks.
     private var clickStart: ClickStart?
 
     struct ClickStart: Equatable {
         var folder: String
-        var clickedName: String?
+        var clickedKey: String?
         var selection: Set<String>
     }
     /// True while the list itself changes the filter (typing), so the position is not restored.
@@ -374,9 +374,9 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         syncing = false
     }
 
-    /// Selects these names (those that are shown) and scrolls to the first of them.
-    func showSelection(_ names: Set<String>) {
-        model.selection = names.intersection(items.map(\.name))
+    /// Selects the rows of these keys (those that are shown) and scrolls to the first of them.
+    func showSelection(_ keys: Set<String>) {
+        model.selection = keys.intersection(items.map(\.key))
         applyModelSelection()
         refreshChrome()
     }
@@ -384,11 +384,11 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     /// Shows `model.selection` in the table, scrolling to it when that changes the selection.
     private func applyModelSelection() {
         let wanted = model.selection
-        let shown = Set(selectedItems.map(\.name))
+        let shown = Set(selectedItems.map(\.key))
         if wanted == shown { return }
         var indexes = IndexSet()
         if !wanted.isEmpty {
-            for (index, item) in items.enumerated() where wanted.contains(item.name) { indexes.insert(index) }
+            for (index, item) in items.enumerated() where wanted.contains(item.key) { indexes.insert(index) }
         }
         syncing = true
         table.selectRowIndexes(indexes, byExtendingSelection: false)
@@ -434,7 +434,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     private struct Anchor {
         let row: Int
-        let name: String
+        let key: String
         /// Distance of the top of the visible area below the top of the row.
         let offset: CGFloat
         let atTop: Bool
@@ -443,24 +443,24 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     private func captureAnchor() -> Anchor? {
         let top = scrollY
         guard !items.isEmpty else { return nil }
-        if top <= 0.5 { return Anchor(row: 0, name: items[0].name, offset: 0, atTop: true) }
+        if top <= 0.5 { return Anchor(row: 0, key: items[0].key, offset: 0, atTop: true) }
         let row = table.row(at: NSPoint(x: 1, y: CGFloat(top)))
         guard row >= 0, row < items.count else { return nil }
-        return Anchor(row: row, name: items[row].name, offset: CGFloat(top) - table.rect(ofRow: row).minY, atTop: false)
+        return Anchor(row: row, key: items[row].key, offset: CGFloat(top) - table.rect(ofRow: row).minY, atTop: false)
     }
 
     /// Keeps the first visible file where it was, or the next one that is still there.
     private func restore(_ anchor: Anchor, from old: [FileItem]) {
         if anchor.atTop { return }
-        var target = items.firstIndex { $0.name == anchor.name }
+        var target = items.firstIndex { $0.key == anchor.key }
         var offset = anchor.offset
         if target == nil {
             var positions: [String: Int] = [:]
             positions.reserveCapacity(items.count)
-            for (index, item) in items.enumerated() { positions[item.name] = index }
+            for (index, item) in items.enumerated() { positions[item.key] = index }
             var next = anchor.row + 1
             while next < old.count {
-                if let found = positions[old[next].name] { target = found; break }
+                if let found = positions[old[next].key] { target = found; break }
                 next += 1
             }
             offset = 0
@@ -543,25 +543,25 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     func captureClick(row: Int) -> ClickStart {
         ClickStart(
             folder: model.folder.standardizedFileURL.path,
-            clickedName: row >= 0 && row < items.count ? items[row].name : nil,
-            selection: Set(selectedItems.map(\.name)))
+            clickedKey: row >= 0 && row < items.count ? items[row].key : nil,
+            selection: Set(selectedItems.map(\.key)))
     }
 
-    /// Names a double click opens: the selection from before the first click if it contained the
+    /// Keys of the rows a double click opens: the selection from before the first click if it contained the
     /// clicked file, otherwise only the clicked file.
-    static func doubleClickTargets(clickedName: String?, selectionBeforeClick: Set<String>) -> Set<String> {
-        guard let clickedName else { return [] }
-        return selectionBeforeClick.contains(clickedName) ? selectionBeforeClick : [clickedName]
+    static func doubleClickTargets(clickedKey: String?, selectionBeforeClick: Set<String>) -> Set<String> {
+        guard let clickedKey else { return [] }
+        return selectionBeforeClick.contains(clickedKey) ? selectionBeforeClick : [clickedKey]
     }
 
     /// Opens what the first click hit. Nothing opens when another folder is shown by now or the
     /// clicked file is gone.
     func openClicked(_ start: ClickStart, newWindow: Bool) {
         guard start.folder == model.folder.standardizedFileURL.path,
-            let clicked = start.clickedName, items.contains(where: { $0.name == clicked })
+            let clicked = start.clickedKey, items.contains(where: { $0.key == clicked })
         else { return }
-        let names = Self.doubleClickTargets(clickedName: clicked, selectionBeforeClick: start.selection)
-        let targets = items.filter { names.contains($0.name) }
+        let keys = Self.doubleClickTargets(clickedKey: clicked, selectionBeforeClick: start.selection)
+        let targets = items.filter { keys.contains($0.key) }
         if !targets.isEmpty { onOpen?(targets, newWindow) }
     }
 
@@ -597,7 +597,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     /// Puts the item of `row` into a cell, new or already on screen.
     private func fill(_ cell: NSView, column: NSTableColumn, row: Int) {
         let item = items[row]
-        let cut = !cutNames.isEmpty && cutNames.contains(item.name)
+        let cut = !cutKeys.isEmpty && cutKeys.contains(item.key)
         if let cell = cell as? NameCellView {
             let folder = model.folder
             let appearance = table.effectiveAppearance
@@ -620,7 +620,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     func tableViewSelectionDidChange(_ notification: Notification) {
         defer { onSelectionChange?() }
         guard !syncing else { return }
-        model.selection = Set(selectedItems.map(\.name))
+        model.selection = Set(selectedItems.map(\.key))
         refreshChrome()
         onUserSelection?()
     }

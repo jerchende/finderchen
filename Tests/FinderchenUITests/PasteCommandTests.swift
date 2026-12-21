@@ -171,13 +171,13 @@ final class PasteCommandTests: XCTestCase {
         select(["x.txt"], in: s.a)
         XCTAssertTrue(perform(cutItem, in: s.a))
         XCTAssertTrue(s.clipboard.isCut)
-        XCTAssertEqual(s.a.list.cutNames, ["x.txt"])
+        XCTAssertEqual(s.a.list.cutKeys, ["x.txt"])
         XCTAssertTrue(s.exists("a/x.txt"), "cutting moves nothing")
         XCTAssertTrue(perform(pasteItem, in: s.b))
         waitUntil { s.exists("b/x.txt") && !s.exists("a/x.txt") }
         idle(s)
         XCTAssertFalse(s.clipboard.hasFiles, "taken when the job was prepared")
-        XCTAssertEqual(s.a.list.cutNames, [])
+        XCTAssertEqual(s.a.list.cutKeys, [])
         XCTAssertEqual(s.b.list.statusBar.messageText, Strings.moved([s.url("b/x.txt")]))
         XCTAssertFalse(s.dialogs.shown.contains { $0.onWindow == false })
         // Nothing is left to paste.
@@ -358,7 +358,7 @@ final class PasteCommandTests: XCTestCase {
         idle(s)
         XCTAssertTrue(s.clipboard.isCut)
         XCTAssertTrue(s.clipboard.hasFiles)
-        XCTAssertEqual(s.a.list.cutNames, ["x.txt"])
+        XCTAssertEqual(s.a.list.cutKeys, ["x.txt"])
         XCTAssertFalse(s.clipboard.isReserved)
         XCTAssertTrue(s.exists("a/x.txt"))
         XCTAssertEqual(s.names("b"), ["x.txt", "y.txt"])
@@ -421,7 +421,7 @@ final class PasteCommandTests: XCTestCase {
         idle(s)
         XCTAssertTrue(s.clipboard.isCut, "refused: still cut")
         XCTAssertFalse(s.clipboard.isReserved)
-        XCTAssertEqual(s.a.list.cutNames, ["sub"])
+        XCTAssertEqual(s.a.list.cutKeys, ["sub"])
         XCTAssertTrue(perform(pasteItem, in: s.b), "and can go somewhere else")
         waitUntil { s.exists("b/sub") && !s.exists("a/sub") }
     }
@@ -433,7 +433,7 @@ final class PasteCommandTests: XCTestCase {
         XCTAssertTrue(perform(pasteItem, in: s.a))
         XCTAssertTrue(s.center.jobs.isEmpty)
         XCTAssertFalse(s.clipboard.isCut, "no longer cut")
-        XCTAssertEqual(s.a.list.cutNames, [])
+        XCTAssertEqual(s.a.list.cutKeys, [])
         XCTAssertEqual(s.beeps.count, 0)
         XCTAssertNil(s.a.list.statusBar.messageText)
         XCTAssertTrue(s.dialogs.shown.isEmpty)
@@ -560,39 +560,39 @@ final class PasteCommandTests: XCTestCase {
         select(["x.txt"], in: s.a)
         perform(cutItem, in: s.a)
         for window in [s.a, second] {
-            XCTAssertEqual(window.list.cutNames, ["x.txt"])
+            XCTAssertEqual(window.list.cutKeys, ["x.txt"])
             XCTAssertEqual(dimmed(window, "x.txt"), true)
             XCTAssertEqual(dimmed(window, "z.txt"), false)
         }
-        XCTAssertEqual(s.b.list.cutNames, [])
+        XCTAssertEqual(s.b.list.cutKeys, [])
         XCTAssertEqual(dimmed(s.b, "y.txt"), false)
         // Another folder: nothing there is pale; back again it is.
         s.a.go(to: s.url("a/sub"))
         s.a.waitForRows(of: s.url("a/sub"))
-        XCTAssertEqual(s.a.list.cutNames, [])
+        XCTAssertEqual(s.a.list.cutKeys, [])
         s.a.goBack(nil)
         s.a.waitForRows(of: s.url("a"))
-        XCTAssertEqual(s.a.list.cutNames, ["x.txt"])
+        XCTAssertEqual(s.a.list.cutKeys, ["x.txt"])
         XCTAssertEqual(dimmed(s.a, "x.txt"), true)
 
         // Someone else writes: no timer notices, a window coming to the front does.
         s.services.pasteboard.clearContents()
         s.services.pasteboard.setString("foreign", forType: .string)
-        XCTAssertEqual(second.list.cutNames, ["x.txt"])
+        XCTAssertEqual(second.list.cutKeys, ["x.txt"])
         second.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
         for window in [s.a, second] {
-            XCTAssertEqual(window.list.cutNames, [])
+            XCTAssertEqual(window.list.cutKeys, [])
             XCTAssertEqual(dimmed(window, "x.txt"), false)
         }
 
         // Writing a path ends it at once, and so does copying.
         perform(cutItem, in: s.a)
-        XCTAssertEqual(second.list.cutNames, ["x.txt"])
+        XCTAssertEqual(second.list.cutKeys, ["x.txt"])
         s.a.copyPath(nil)
-        XCTAssertEqual(second.list.cutNames, [])
+        XCTAssertEqual(second.list.cutKeys, [])
         perform(cutItem, in: s.a)
         perform(copyItem, in: s.a)
-        XCTAssertEqual(second.list.cutNames, [])
+        XCTAssertEqual(second.list.cutKeys, [])
     }
 
     func testRenamingACutItemKeepsItCutAndPastable() throws {
@@ -605,7 +605,7 @@ final class PasteCommandTests: XCTestCase {
             renamed = true
         }
         waitUntil { renamed }
-        XCTAssertEqual(s.a.list.cutNames, ["w.txt"])
+        XCTAssertEqual(s.a.list.cutKeys, ["w.txt"])
         XCTAssertTrue(s.clipboard.isCut)
         XCTAssertTrue(perform(pasteItem, in: s.b))
         waitUntil { s.exists("b/w.txt") && !s.exists("a/w.txt") }
@@ -666,9 +666,9 @@ final class PasteCommandTests: XCTestCase {
         select(["x.txt"], in: s.a)
         let menu = ContextMenu.menu(for: file, in: s.a.model.folder, actions: s.a.list.contextActions)
         menu.fire(at: menu.items.firstIndex { $0.title == "Ausschneiden" }!)
-        XCTAssertEqual(s.clipboard.cutNames(in: s.a.model.folder), ["z.txt"])
+        XCTAssertEqual(s.clipboard.cutKeys(below: s.a.model.folder), ["z.txt"])
         menu.fire(at: menu.items.firstIndex { $0.title == "Kopieren" }!)
-        XCTAssertEqual(s.clipboard.cutNames(in: s.a.model.folder), [])
+        XCTAssertEqual(s.clipboard.cutKeys(below: s.a.model.folder), [])
         XCTAssertEqual(s.clipboard.read().map(\.lastPathComponent), ["z.txt"])
     }
 

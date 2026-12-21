@@ -133,7 +133,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         let source = shared ?? SidebarSource(services: services)
         sidebarSource = source
         sidebar = SidebarController(source: source)
-        let model = FolderModel()
+        let model = FolderModel(reader: services.folderReader)
         model.deviceOf = services.folderDevice
         self.model = model
         model.showHidden = services.view.value.showHidden
@@ -194,7 +194,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         list.contextActions = contextActions()
         preview.selection = { [weak self] in (self?.model.folder ?? URL(fileURLWithPath: "/"), self?.list.selectedItems ?? []) }
         preview.moveSelection = { [weak self] delta in self?.list.moveSelection(by: delta) }
-        preview.iconFrame = { [weak self] item in self?.list.iconFrameOnScreen(of: item.name) }
+        preview.iconFrame = { [weak self] item in self?.list.iconFrameOnScreen(of: item.key) }
         preview.iconImage = { [weak self] item in self?.list.iconImage(of: item) }
         list.onSort = { [weak self] key in self?.headerClicked(key) }
         list.onModelChange = { [weak self] change in self?.modelChanged(change) }

@@ -82,12 +82,12 @@ enum ContextMenu {
     }
 
     /// Absolute POSIX paths, one per line in list order, without a trailing newline or slash; the
-    /// folder itself without items. Built from the names: no file access.
+    /// folder itself without items. Built from the keys (a hit lies below `folder`): no file access.
     static func pathText(for items: [FileItem], in folder: URL) -> String {
         let base = folder.standardizedFileURL.path
         guard !items.isEmpty else { return base }
         let prefix = base == "/" ? "/" : base + "/"
-        return items.map { prefix + $0.name }.joined(separator: "\n")
+        return items.map { prefix + $0.key }.joined(separator: "\n")
     }
 }
 

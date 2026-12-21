@@ -86,16 +86,12 @@ final class FileClipboard {
 
     func isCut(_ url: URL) -> Bool { isCut && written?.paths.contains(url.standardizedFileURL.path) == true }
 
-    /// The names of the cut files in `folder`; no file access.
-    func cutNames(in folder: URL) -> Set<String> {
+    /// The keys (`FileItem.key`) of the cut files below `folder`: the name of one in it, the path below it of one
+    /// further down; no file access.
+    func cutKeys(below folder: URL) -> Set<String> {
         guard let written, written.isCut else { return [] }
-        let base = folder.standardizedFileURL.path
-        var names: Set<String> = []
-        for url in written.urls {
-            let place = url.standardizedFileURL
-            if place.deletingLastPathComponent().path == base { names.insert(place.lastPathComponent) }
-        }
-        return names
+        let base = folder.standardizedFileURL
+        return Set(written.urls.compactMap { FileItem.key(of: $0.standardizedFileURL, below: base) })
     }
 
     /// Looks at the change count only. A write by someone else ends the knowledge about what is cut.

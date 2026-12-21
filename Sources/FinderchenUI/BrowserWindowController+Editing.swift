@@ -3,40 +3,43 @@ import FinderchenKit
 
 /// One row of the chain Tab goes through, as it was when the first field opened.
 struct RenameStop: Equatable {
-    var name: String
+    var key: String
     var fileID: UInt64
 
-    func matches(_ item: FileItem) -> Bool { item.name == name && item.fileID == fileID }
+    func matches(_ item: FileItem) -> Bool { item.key == key && item.fileID == fileID }
 }
 
 /// A rename that was answered, for the moment until the list shows it: a row the caller still holds under the old
-/// name goes by the new one. Rows of a load committed after the answer show the folder as it is, so the entry goes
+/// key goes by the new name. Rows of a load committed after the answer show the folder as it is, so the entry goes
 /// with the first such load; an entry left longer would send a later action to whatever has the new name by then.
 struct AnsweredRename {
+    /// The folder the rows are listed for (the start folder of a search).
     var folder: URL
     var fileID: UInt64
+    /// The key of the row before the rename.
     var old: String
+    /// The new name.
     var new: String
     /// `FolderModel.shownLoad` when the answer came.
     var shownLoad: Int
 
     func covers(_ item: FileItem, in itemFolder: URL) -> Bool {
-        renameCovers(folder: folder, name: old, fileID: fileID, item: item, in: itemFolder)
+        renameCovers(folder: folder, key: old, fileID: fileID, item: item, in: itemFolder)
     }
 }
 
-/// The one rule by which a rename, waiting or answered, stands for a row: the same folder and the same name, and
-/// where both know their file identity, the same one. The name counts also with an identity, because two hard links
+/// The one rule by which a rename, waiting or answered, stands for a row: the same folder and the same key, and
+/// where both know their file identity, the same one. The key counts also with an identity, because two hard links
 /// in one folder share it.
-func renameCovers(folder: URL, name: String, fileID: UInt64, item: FileItem, in itemFolder: URL) -> Bool {
-    guard item.name == name, folder.isSamePlace(as: itemFolder) else { return false }
+func renameCovers(folder: URL, key: String, fileID: UInt64, item: FileItem, in itemFolder: URL) -> Bool {
+    guard item.key == key, folder.isSamePlace(as: itemFolder) else { return false }
     return fileID == 0 || item.fileID == 0 || fileID == item.fileID
 }
 
 extension RenameSession {
     /// Whether this rename, while not ended, stands for `item` of `itemFolder`.
     func covers(_ item: FileItem, in itemFolder: URL) -> Bool {
-        phase != .ended && renameCovers(folder: folder, name: self.item.name, fileID: self.item.fileID, item: item, in: itemFolder)
+        phase != .ended && renameCovers(folder: folder, key: self.item.key, fileID: self.item.fileID, item: item, in: itemFolder)
     }
 }
 
@@ -66,9 +69,9 @@ extension BrowserWindowController {
             guard open.phase == .editing else { return }
             open.commitAndDetach()
         }
-        renameChain = chain ?? list.items.map { RenameStop(name: $0.name, fileID: $0.fileID) }
+        renameChain = chain ?? list.items.map { RenameStop(key: $0.key, fileID: $0.fileID) }
         // Selecting also scrolls the row into view.
-        list.showSelection([item.name])
+        list.showSelection([item.key])
         let session = RenameSession(list: list, item: item, operations: services.operations)
         session.report = renameReporter(for: session)
         session.bubble = services.renameBubble()
@@ -76,7 +79,11 @@ extension BrowserWindowController {
             guard let self else { return }
             if let session, let old = session.committed {
                 self.answeredRenames.append(AnsweredRename(
-                    folder: session.folder, fileID: old.fileID, old: old.name, new: name, shownLoad: self.model.shownLoad))
+                    folder: session.folder, fileID: old.fileID, old: old.key, new: name, shownLoad: self.model.shownLoad))
+                // A search shows the rename once its folder is read again; the entry goes with that read.
+                if self.model.searchState != nil, self.model.folder.isSamePlace(as: session.folder) {
+                    self.model.searchFoldersChanged([old.url(in: session.folder).deletingLastPathComponent()])
+                }
             }
             self.showWhereRenamedItemWent(name)
         }
@@ -95,9 +102,11 @@ extension BrowserWindowController {
         guard let session else { return }
         session.leftAtChange = changingFolder ? -1 : folderChanges
         if renameSession === session { renameSession = nil }
-        if case let .renamed(name) = session.ending,
-            let index = renameChain?.firstIndex(where: { $0.matches(session.committed ?? session.item) }) {
-            renameChain?[index].name = name
+        if case let .renamed(name) = session.ending {
+            let renamed = session.committed ?? session.item
+            if let index = renameChain?.firstIndex(where: { $0.matches(renamed) }) {
+                renameChain?[index].key = renamed.key(named: name)
+            }
         }
         guard let target = session.advance, let row = currentRow(of: target) else {
             if renameSession == nil { renameChain = nil }
@@ -108,7 +117,7 @@ extension BrowserWindowController {
 
     /// The row as the list shows it now.
     private func currentRow(of item: FileItem) -> FileItem? {
-        list.items.first { $0.name == item.name && $0.fileID == item.fileID }
+        list.items.first { $0.key == item.key && $0.fileID == item.fileID }
     }
 
     /// The row Tab or ⇧Tab goes to from `item`: the next one of the chain that is still there.
@@ -165,14 +174,14 @@ extension BrowserWindowController {
         }
         let remaining = Counter(waiting)
         // What the stored blocks need, as plain values: no session and no window is held while they wait.
-        let targets = sessions.map { (id: ObjectIdentifier($0), folder: $0.folder, fileID: $0.item.fileID, name: $0.item.name) }
+        let targets = sessions.map { (id: ObjectIdentifier($0), folder: $0.folder, fileID: $0.item.fileID, key: $0.item.key) }
         let answered = answeredRenames
         func fire() {
             guard !remaining.fired else { return }
             remaining.fired = true
             action(items.map { item in
                 if let target = targets.first(where: {
-                    renameCovers(folder: $0.folder, name: $0.name, fileID: $0.fileID, item: item, in: folder)
+                    renameCovers(folder: $0.folder, key: $0.key, fileID: $0.fileID, item: item, in: folder)
                 }), let name = names.byID[target.id] {
                     return item.renamed(to: name)
                 }
@@ -244,13 +253,16 @@ private final class Counter {
     init(_ count: Int) { self.count = count }
 }
 
-private extension FileItem {
-    func renamed(to name: String) -> FileItem {
+extension FileItem {
+    fileprivate func renamed(to name: String) -> FileItem {
         var copy = self
         copy.name = name
         copy.displayName = name
         return copy
     }
+
+    /// The key the row has under `name`, the name a rename gives it (only the last part changes).
+    func key(named name: String) -> String { location.isEmpty ? name : location + "/" + name }
 }
 
 // MARK: - New folder, Trash, undo
@@ -393,8 +405,9 @@ extension BrowserWindowController {
             return
         }
         guard model.state == .loaded else { return }
-        guard let row = list.items.first(where: { $0.name == pending.name }) else {
-            if pending.opensField, model.holds(pending.name), !model.rows.contains(where: { $0.name == pending.name }) {
+        // A new folder lies in the folder shown: its key is its name.
+        guard let row = list.items.first(where: { $0.key == pending.name }) else {
+            if pending.opensField, model.holds(pending.name), !model.rows.contains(where: { $0.key == pending.name }) {
                 pending.opensField = false
                 pendingNewFolder = pending
             }
@@ -402,7 +415,7 @@ extension BrowserWindowController {
         }
         pendingNewFolder = nil
         guard pending.opensField else {
-            list.showSelection([row.name])
+            list.showSelection([row.key])
             return
         }
         if let open = renameSession, open.phase != .editing { return }
@@ -427,19 +440,19 @@ extension BrowserWindowController {
             beep()
             return
         }
-        let names = Set(items.map(\.name))
-        let paths = names.map { folder.appendingPathComponent($0).path }
-        var moved = Set(list.selectedItems.map(\.name))
+        let keys = Set(items.map(\.key))
+        let paths = Set(items.map { $0.url(in: folder).path })
+        var moved = Set(list.selectedItems.map(\.key))
         // The selection only moves off rows that go; a drag may have left it elsewhere.
-        if shown, !moved.isDisjoint(with: names) {
+        if shown, !moved.isDisjoint(with: keys) {
             let rows = list.items
             func leaving(_ row: FileItem) -> Bool {
-                names.contains(row.name) || trashing[folder.appendingPathComponent(row.name).path] != nil
+                keys.contains(row.key) || trashing[row.url(in: folder).path] != nil
             }
-            let positions = rows.indices.filter { names.contains(rows[$0].name) }
+            let positions = rows.indices.filter { keys.contains(rows[$0].key) }
             var next: String?
-            if let last = positions.last { next = rows[(last + 1)...].first { !leaving($0) }?.name }
-            if next == nil, let first = positions.first { next = rows[..<first].last { !leaving($0) }?.name }
+            if let last = positions.last { next = rows[(last + 1)...].first { !leaving($0) }?.key }
+            if next == nil, let first = positions.first { next = rows[..<first].last { !leaving($0) }?.key }
             moved = Set(next.map { [$0] } ?? [])
             list.showSelection(moved)
         }
@@ -475,7 +488,7 @@ extension BrowserWindowController {
             guard let self else { return }
             let gone = Set((outcome.trashed + outcome.deletedForGood + outcome.vanished + (outcome.finder?.trashed ?? [])).map(\.path))
             let left = urls.filter { !gone.contains($0.path) }
-            let unchanged = Set(self.list.selectedItems.map(\.name)) == selected
+            let unchanged = Set(self.list.selectedItems.map(\.key)) == selected
             guard !left.isEmpty, self.isShowing(folder), unchanged else { return }
             self.select(left, in: folder)
         })
@@ -530,8 +543,13 @@ extension BrowserWindowController {
             self.showEnd(end)
             ended(outcome, dialogs.givenUp)
             if case .undo = kind {
-                // What came back, here if this window shows its folder; other windows only reload.
-                let shown = outcome.placed.filter { $0.deletingLastPathComponent().isSamePlace(as: self.model.folder) }
+                // What came back, here if this window shows its folder (or, searching, lies below it); other windows
+                // only reload.
+                let folder = self.model.folder
+                let searching = self.model.searchState != nil
+                let shown = outcome.placed.filter {
+                    searching ? FileItem.key(of: $0, below: folder) != nil : $0.deletingLastPathComponent().isSamePlace(as: folder)
+                }
                 if !shown.isEmpty { self.select(shown, in: self.model.folder) }
             }
         }
@@ -549,16 +567,22 @@ extension BrowserWindowController {
         if let sheet = end.sheet { services.dialogs.show(sheet, window: dialogWindow) { _ in } }
     }
 
-    /// Selects the items now when the list shows them all, else with the load that brings them. Names that stay
-    /// out of the list (a dot name while hidden files are off) are left out, so no wish waits for them.
+    /// Selects the items now when the list shows them all, else with the load that brings them. Items that stay
+    /// out of the list (a dot name while hidden files are off) are left out, so no wish waits for them. While
+    /// searching, `urls` may lie anywhere below the start folder and are selected by their keys.
     func select(_ urls: [URL], in folder: URL) {
         guard isShowing(folder) else { return }
-        let names = Set(urls.map(\.lastPathComponent).filter { model.showHidden || !$0.hasPrefix(".") })
-        guard !names.isEmpty else { return }
-        if names.isSubset(of: Set(list.items.map(\.name))) {
-            list.showSelection(names)
+        let keys: [String] = model.searchState == nil
+            ? urls.map(\.lastPathComponent)
+            : urls.compactMap { FileItem.key(of: $0, below: folder) }
+        let shown = Set(keys.filter { key in
+            model.showHidden || !key.split(separator: "/").contains { $0.hasPrefix(".") }
+        })
+        guard !shown.isEmpty else { return }
+        if shown.isSubset(of: Set(list.items.map(\.key))) {
+            list.showSelection(shown)
         } else {
-            model.select(whenShown: names)
+            model.select(whenShown: shown)
         }
     }
 }

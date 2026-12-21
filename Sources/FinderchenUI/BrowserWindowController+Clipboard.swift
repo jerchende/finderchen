@@ -43,9 +43,9 @@ extension BrowserWindowController {
     /// The same rule in the main menu and the context menu: files can change here, and there are files to paste.
     var canPasteFiles: Bool { canChangeFiles && services.clipboard.hasFiles }
 
-    /// The cut rows of the folder on screen: once per change of folder or clipboard.
+    /// The cut rows of the folder on screen, hits below it included: once per change of folder or clipboard.
     func clipboardChanged() {
-        list.cutNames = services.clipboard.cutNames(in: model.folder)
+        list.cutKeys = services.clipboard.cutKeys(below: model.folder)
     }
 
     // MARK: - Paste
@@ -105,7 +105,7 @@ extension BrowserWindowController {
             return false
         }
         let request = TransferRequest(kind: kind, sources: urls, folder: folder)
-        let before = Set(list.selectedItems.map(\.name))
+        let before = Set(list.selectedItems.map(\.key))
         run(.transfer(kind), requested: urls, in: folder, note: note, start: { [weak self] center, dialogs in
             await center.transfer(request, decider: dialogs) {
                 if let self, self.isShowing(folder), !self.model.filter.isEmpty { self.list.clearFilter() }
@@ -114,7 +114,7 @@ extension BrowserWindowController {
         }, ended: { [weak self] outcome, given in
             ended(outcome, given)
             guard let self, !outcome.placed.isEmpty, self.isShowing(folder) else { return }
-            guard Set(self.list.selectedItems.map(\.name)) == before else { return }
+            guard Set(self.list.selectedItems.map(\.key)) == before else { return }
             self.select(outcome.placed, in: folder)
         })
         return true

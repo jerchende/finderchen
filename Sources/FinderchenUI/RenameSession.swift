@@ -7,8 +7,8 @@ enum Next { case stay, next, previous }
 /// The field over one row of the list in which a file is renamed.
 ///
 /// The field is a view of its own over the row, not part of the cell: `reloadData` would throw a cell away
-/// together with what was typed. It is bound to the item it was opened on (name and `fileID`), so what is renamed
-/// is never another item that has its name by now. From the commit until the answer of the center the field stays
+/// together with what was typed. It is bound to the item it was opened on (key and `fileID`), so what is renamed
+/// is never another item that has its key by now. A search hit is renamed in its own folder, below the start folder. From the commit until the answer of the center the field stays
 /// up, is first responder and takes no input, so that nothing typed in that time reaches the table (it would
 /// filter or open something). A commit caused by a click elsewhere, a change of folder or closing the window runs
 /// to its end after the field is gone; its failure goes to `report`.
@@ -60,7 +60,7 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
     /// The item as it was when the commit started; the chain finds its stop by it.
     private(set) var committed: FileItem?
     private var answerBlocks: [(String?) -> Void] = []
-    private var knownNames: Set<String> = []
+    private var knownKeys: Set<String> = []
     private var verifying = false
     /// A text for the status bar: a failure, or a name problem, when the field is not open any more to say it.
     var report: (String) -> Void = { _ in }
@@ -75,8 +75,8 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
 
     private weak var list: FileListController?
     private let operations: OperationCenter
-    /// The folder of the item. Not the window's: it may be somewhere else by the time a commit is answered. It
-    /// moves with the folder when that is renamed in finderchen.
+    /// The folder the item's row is listed for (a hit's lies below it, at its `location`). Not the window's: it may be
+    /// somewhere else by the time a commit is answered. It moves with the folder when that is renamed in finderchen.
     private(set) var folder: URL
     private var attached = true
     private var columnObserver: NSObjectProtocol?
@@ -91,7 +91,7 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
         self.item = item
         self.operations = operations
         folder = list.model.folder
-        knownNames = Set(list.items.map(\.name))
+        knownKeys = Set(list.items.map(\.key))
         super.init()
         let text = FileNames.shown(item.name)
         field.stringValue = text
@@ -174,7 +174,7 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
     /// The list shows other rows: the field follows its item, or closes when that is gone.
     func listChanged() {
         guard phase != .ended, let list, list.model.state == .loaded else { return }
-        defer { if phase != .ended { knownNames = Set(list.items.map(\.name)) } }
+        defer { if phase != .ended { knownKeys = Set(list.items.map(\.key)) } }
         switch phase {
         case .ended:
             return
@@ -310,8 +310,9 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
             return false
         }
         // The wish to select the new name goes before the rename, so that the load it causes is started after.
-        // A Tab waits for the load that holds the name, shown or not.
-        if !detaching { list?.model.select(whenShown: [name]) }
+        // A Tab waits for the load that holds the name, shown or not. A search reads the hit's folder for its wish,
+        // which is made when the answer is in.
+        if !detaching, let model = list?.model, model.searchState == nil { model.select(whenShown: [item.key(named: name)]) }
         if phase == .editing {
             phase = .waiting
             selectionBeforeWait = field.currentEditor()?.selectedRange ?? NSRange(location: 0, length: 0)
@@ -350,6 +351,11 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
             guard attached else {
                 ended()
                 return
+            }
+            // Searching: the hit's folder is read again now; its row is selected under the new key if it is still a
+            // hit, and nothing is when it left the list. Tab waits for that read, never for the time limit.
+            if let model = list?.model, model.searchState != nil, model.folder.isSamePlace(as: folder) {
+                model.select(whenShown: [renamedItem.key(named: name)])
             }
             if let following {
                 settled = (name, renamedItem.fileID, following)
@@ -409,18 +415,18 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
 
     // MARK: - Field
 
-    /// Where the item is in the list now: the row with its name and identity, else the one with its identity
-    /// (it was renamed from outside). An item of the same name but another identity is not it.
+    /// Where the item is in the list now: the row with its key and identity, else the one with its identity
+    /// (it was renamed from outside). An item of the same key but another identity is not it.
     private func locate() -> (row: Int, item: FileItem)? {
         guard let list else { return nil }
         let items = list.items
         let known = item.fileID != 0
-        if let row = items.firstIndex(where: { $0.name == item.name && (!known || $0.fileID == item.fileID) }) {
+        if let row = items.firstIndex(where: { $0.key == item.key && (!known || $0.fileID == item.fileID) }) {
             return (row, items[row])
         }
-        // Renamed from outside: the same identity under a name the list did not have before. A name it had is
+        // Renamed from outside: the same identity under a key the list did not have before. A key it had is
         // another link of the same file, not the item.
-        guard known, let row = items.firstIndex(where: { $0.fileID == item.fileID && !knownNames.contains($0.name) })
+        guard known, let row = items.firstIndex(where: { $0.fileID == item.fileID && !knownKeys.contains($0.key) })
         else { return nil }
         return (row, items[row])
     }

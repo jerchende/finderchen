@@ -29,7 +29,7 @@ extension BrowserWindowController {
     private func perform(_ items: [FileItem], newWindow: Bool, in base: URL) {
         // A folder is shown, also through a link: the slash makes the window show what the link leads to. It only
         // reads there. Everything else goes to its app by its own address.
-        func shown(_ folder: FileItem) -> URL { base.appendingPathComponent(folder.name, isDirectory: true) }
+        func shown(_ folder: FileItem) -> URL { base.appendingPathComponent(folder.key, isDirectory: true) }
         let folders = items.filter { $0.kind == .folder }
         if folders.count == 1, items.count == 1, !newWindow {
             go(to: shown(folders[0]))
@@ -46,7 +46,7 @@ extension BrowserWindowController {
         actions.openInNewWindow = { [weak self] folder, items in self?.open(items, newWindow: true, in: folder) }
         actions.showPackage = { [weak self] folder, items in
             guard let item = items.first else { return }
-            self?.go(to: folder.appendingPathComponent(item.name, isDirectory: true))
+            self?.go(to: folder.appendingPathComponent(item.key, isDirectory: true))
         }
         actions.rename = { [weak self] folder, items in self?.renameFromMenu(items, in: folder) }
         actions.preview = { [weak self] folder, items in

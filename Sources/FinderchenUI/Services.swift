@@ -29,6 +29,9 @@ struct Services {
     var renameBubble: () -> RenameBubble = { PopoverBubble() }
     /// Opens a file or package with its application.
     var opener: (URL) -> Void = Opener.open
+    /// Reads a folder for the windows and their searches: only called off the main thread. Tests put in one that
+    /// holds.
+    var folderReader: FolderModel.Reader = { try DirectoryReader.read($0) }
     /// Whether Full Disk Access is granted: only called off the main thread.
     var diskAccess: @Sendable () -> Bool = { DiskAccess.isGranted() }
     /// Opens a URL with the system (the page of the system settings); tests only record it.
