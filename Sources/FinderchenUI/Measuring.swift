@@ -80,12 +80,14 @@ public final class MeasuredBrowser {
     public var window: NSWindow { controller.window! }
 
     /// Own settings only: no favorites, no drives, the hint about Full Disk Access dismissed.
-    public init(supportDirectory: URL, folder: URL) {
+    /// `folderReader`: how folders are read for the window and its searches; a test puts in one that holds.
+    public init(supportDirectory: URL, folder: URL, folderReader: FolderModel.Reader? = nil) {
         var services = Services.make(supportDirectory: supportDirectory, trasher: NoTrash(), finder: nil, pasteboard: pasteboard)
         services.home = supportDirectory
         services.favorites.value = Favorites(folders: [])
         services.view.value.accessHintDismissed = true
         services.volumes = { [] }
+        if let folderReader { services.folderReader = folderReader }
         controller = BrowserWindowController(folder: folder, select: [], services: services)
         // The app's window manager reads a folder again at once when a job reports it (`WindowManager.reload`). The
         // measured window has no manager; without this the rename waits for the folder watcher and its calm time,
@@ -242,6 +244,16 @@ public final class MeasuredBrowser {
 
     /// Whether the scan of the typed text is still reading folders.
     public var isSearchRunning: Bool { controller.model.searchState?.phase == .searching }
+    /// The text the search was last given.
+    public var searchText: String? { controller.model.searchState?.text }
+    /// Runs the loop until the search of `text` is finished and the list shows its `count` hits; false on timeout.
+    public func waitForHits(of text: String, count: Int, timeout: TimeInterval = 30) -> Bool {
+        spin(timeout: timeout) {
+            guard let state = controller.model.searchState else { return false }
+            return state.text == text && state.phase == .finished && state.showsHitsOfText && state.hits == count
+                && controller.list.items.count == count
+        }
+    }
     /// The hits the search shows.
     public var hitCount: Int { controller.model.searchState?.hits ?? 0 }
 

@@ -90,6 +90,45 @@ final class StatisticsTests: XCTestCase {
         XCTAssertEqual(ExitCode.of(rows: [SearchRows.key.row(Series(), runs: 20)], screenWasUnusable: false), 3)
     }
 
+    // MARK: - A row that failed does not end the run
+
+    func testRowWithoutValuesIsSaidInTheTableAndNeverPrintsNaN() {
+        let failed = SearchRows.first.row(Series(), runs: 20, problem: "Suchbaum öffnet nicht")
+        XCTAssertTrue(failed.tableLine.contains("keine Messung"))
+        XCTAssertFalse(failed.tableLine.lowercased().contains("nan"))
+        XCTAssertTrue(failed.tableLine.contains("FEHLER"))
+        let info = SearchRows.pack.row(Series(), runs: 5, problem: "Packen schlägt fehl")
+        XCTAssertTrue(info.tableLine.contains("keine Messung"))
+        XCTAssertFalse(info.tableLine.contains("FEHLER"), "an information row is never an error")
+        XCTAssertEqual(Row.problemLines([failed, info]), [
+            "Suche, erster Treffer, 100.000 Dateien in 1.111 Ordnern: Suchbaum öffnet nicht",
+            "Packen, 10.000 kleine Dateien: Packen schlägt fehl",
+        ])
+        XCTAssertEqual(Row.problemLines([SearchRows.key.row(Series(values: [1]), runs: 1)]), [])
+    }
+
+    func testRowWithFewerValuesShowsHowManyItRestsOn() {
+        let partial = SearchRows.key.row(Series(values: [5, 7, 9]), runs: 20, problem: "zu oft schon fertig")
+        XCTAssertTrue(partial.tableLine.contains("3 von 20"), partial.tableLine)
+        XCTAssertTrue(partial.tableLine.contains("7,0 ms"))
+        let whole = SearchRows.key.row(Series(values: [5, 7, 9]), runs: 3)
+        XCTAssertFalse(whole.tableLine.contains(" von "))
+    }
+
+    func testExitCodeAfterFailedRows() {
+        let failedInfo = SearchRows.unpack.row(Series(), runs: 5, problem: "x")
+        let met = SearchRows.finished.row(Series(values: [100]), runs: 20)
+        XCTAssertEqual(ExitCode.of(rows: [met, failedInfo], screenWasUnusable: false), 0, "information rows never count")
+        let failedTarget = SearchRows.idle.row(Series(), runs: 1, problem: "x")
+        XCTAssertEqual(ExitCode.of(rows: [met, failedTarget], screenWasUnusable: false), 3)
+        // Fewer values than planned: their median counts, against the target as always.
+        let fewGood = SearchRows.key.row(Series(values: [5, 6]), runs: 20, problem: "x")
+        let fewBad = SearchRows.key.row(Series(values: [20, 30]), runs: 20, problem: "x")
+        XCTAssertEqual(ExitCode.of(rows: [met, fewGood], screenWasUnusable: false), 0)
+        XCTAssertEqual(ExitCode.of(rows: [met, fewBad], screenWasUnusable: false), 1)
+        XCTAssertEqual(ExitCode.of(rows: [failedTarget, fewBad], screenWasUnusable: false), 3, "an error outranks a miss")
+    }
+
     // MARK: - Fixtures
 
     private func scratch() throws -> URL {
@@ -100,15 +139,19 @@ final class StatisticsTests: XCTestCase {
         return url
     }
 
-    private func hits(_ text: String, in root: URL) -> (hits: [FileItem], folders: [String]) {
-        var found: [FileItem] = []
+    private final class Collected: @unchecked Sendable {
+        var hits: [FileItem] = []
         var folders: [String] = []
+    }
+
+    private func hits(_ text: String, in root: URL) -> (hits: [FileItem], folders: [String]) {
+        let collected = Collected()
         let scan = NameScan(root: root, query: NameQuery(text), showHidden: false) { batch in
-            found += batch.hits
-            folders += batch.readFolders
+            collected.hits += batch.hits
+            collected.folders += batch.readFolders
         }
         scan.run()
-        return (found, folders)
+        return (collected.hits, collected.folders)
     }
 
     /// The tree has the shape of the measured one in small: folders in three levels, files in the last, the common name

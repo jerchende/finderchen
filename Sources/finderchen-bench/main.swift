@@ -185,88 +185,121 @@ func measureWindow() -> [Row] {
             target: target, targetText: targetText, unit: "ms", series: series, runs: runs))
     }
 
-    /// Searches in the tree of 100.000 files in 1.111 folders, each from the text in the field to the drawn hit(s), the
-    /// pause before the scan included. The window is in the tree's start folder; every run ends its search.
-    func searchSeries(_ spec: RowSpec, text: String, value: ((first: Double, finished: Double)) -> Double) {
-        var series = Series()
-        for index in 0..<(3 + runs) {
-            ensureScreen()
-            browser.settle(0.1)
-            guard let times = browser.search(text) else { fail("Suche nach „\(text)“ liefert nichts oder wird nicht fertig") }
-            if browser.hitCount != 1 { fail("Suche nach „\(text)“: \(browser.hitCount) Treffer statt einem") }
-            if index >= 3 { series.add(value(times)) }
-            if !browser.endSearch() { fail("Die Suche endet nicht") }
-        }
-        rows.append(spec.row(series, runs: runs))
+    /// A failure in one of the rows of stage 3 ends that row, not the run: the row keeps the values it has and says why,
+    /// and the next row starts clean.
+    struct RowFailure: Error { var text: String }
+
+    var tree: URL?
+    var treeProblem = "Suchbaum nicht angelegt"
+    do { tree = try Fixtures.tree(base) } catch { treeProblem = "Suchbaum nicht angelegt: \(error)" }
+
+    /// The window shows the tree's start folder again, with no search.
+    func openTree() throws {
+        guard let tree else { throw RowFailure(text: treeProblem) }
+        if !browser.endSearch(timeout: 5) { throw RowFailure(text: "Die Suche endet nicht") }
+        guard browser.open(tree) != nil else { throw RowFailure(text: "Suchbaum öffnet nicht") }
     }
 
-    /// One character typed while the scan of all 100.000 files still reads. A run in which the scan was over before the
-    /// key came is not counted and made again; if that happens too often the tool stops, since nothing was measured.
-    func searchKeySeries() {
-        var series = Series()
-        var index = 0
-        var tooLate = 0
-        while series.values.count < runs {
-            ensureScreen()
-            browser.settle(0.05)
-            guard browser.beginSearch(Fixtures.commonName) != nil else { fail("Suche nach „\(Fixtures.commonName)“ liefert nichts") }
-            if browser.isSearchRunning {
-                let time = browser.typeInSearch(" ")
-                // The first three runs are a warm-up.
-                if index >= 3 { series.add(time) }
-                index += 1
-            } else {
-                tooLate += 1
-                if tooLate > runs { fail("Die Suche war bei jedem Tastendruck schon fertig: nichts gemessen") }
-            }
-            if !browser.endSearch() { fail("Die Suche endet nicht") }
+    /// Runs `body` into the series of `specs`; a failure is noted in their rows, and the window is made ready for the next.
+    func guarded(_ specs: [(RowSpec, Int)], _ body: (inout [Series]) throws -> Void) {
+        var series = specs.map { _ in Series() }
+        var problem: String?
+        do { try openTree(); try body(&series) } catch let failure as RowFailure { problem = failure.text } catch {
+            problem = "\(error)"
         }
-        rows.append(SearchRows.key.row(series, runs: runs))
+        for (index, (spec, planned)) in specs.enumerated() {
+            rows.append(spec.row(series[index], runs: planned, problem: problem))
+        }
+        if problem != nil {
+            _ = browser.endSearch(timeout: 5)
+            if let tree { _ = browser.open(tree) }
+        }
+    }
+
+    /// Searches in the tree of 100.000 files in 1.111 folders, each from the text in the field to the drawn hit(s), the
+    /// pause before the scan included. Every run ends its search.
+    func searchSeries(_ spec: RowSpec, text: String, value: @escaping ((first: Double, finished: Double)) -> Double) {
+        guarded([(spec, runs)]) { all in
+            for index in 0..<(3 + runs) {
+                ensureScreen()
+                browser.settle(0.1)
+                guard let times = browser.search(text) else { throw RowFailure(text: "Suche nach „\(text)“ liefert nichts oder wird nicht fertig") }
+                if browser.hitCount != 1 { throw RowFailure(text: "Suche nach „\(text)“: \(browser.hitCount) Treffer statt einem") }
+                if index >= 3 { all[0].add(value(times)) }
+                if !browser.endSearch() { throw RowFailure(text: "Die Suche endet nicht") }
+            }
+        }
+    }
+
+    /// One character typed while the scan of all 100.000 files still reads (as far as the display says so). The time runs
+    /// until the hits of the text before are drawn with the new text in the field. A run in which the scan was over
+    /// before the key came is not counted and made again; past `runs` such runs the row stops with the values it has.
+    func searchKeySeries() {
+        guarded([(SearchRows.key, runs)]) { all in
+            var index = 0
+            var tooLate = 0
+            while all[0].values.count < runs {
+                ensureScreen()
+                browser.settle(0.05)
+                guard browser.beginSearch(Fixtures.commonName) != nil else { throw RowFailure(text: "Suche nach „\(Fixtures.commonName)“ liefert nichts") }
+                if browser.isSearchRunning {
+                    let time = browser.typeInSearch(" ")
+                    // The first three runs are a warm-up.
+                    if index >= 3 { all[0].add(time) }
+                    index += 1
+                } else {
+                    tooLate += 1
+                    if tooLate > runs { throw RowFailure(text: "Der Suchlauf war bei \(tooLate) Tastendrücken schon fertig; der Wert beruht auf den Läufen, die zählten") }
+                }
+                if !browser.endSearch() { throw RowFailure(text: "Die Suche endet nicht") }
+            }
+        }
     }
 
     /// The window shows all hits of the search; after it settles, the CPU time of this process over ten seconds. Nothing
     /// else of the tool runs then.
     func searchIdleRow() {
-        ensureScreen()
-        guard browser.search(Fixtures.commonName) != nil, browser.hitCount > 99_000 else { fail("Leerlauf: die Suche zeigt nicht alle Treffer") }
-        browser.settle(3)
-        guard let used = browser.idleCPU(seconds: 10) else { fail("Leerlauf mit Suchergebnissen: kein CPU-Wert") }
-        var series = Series()
-        series.add(used)
-        if !browser.endSearch() { fail("Die Suche endet nicht") }
-        rows.append(SearchRows.idle.row(series, runs: 1))
+        guarded([(SearchRows.idle, 1)]) { all in
+            ensureScreen()
+            guard browser.search(Fixtures.commonName) != nil, browser.hitCount > 99_000 else { throw RowFailure(text: "die Suche zeigt nicht alle Treffer") }
+            browser.settle(3)
+            guard let used = browser.idleCPU(seconds: 10) else { throw RowFailure(text: "kein CPU-Wert") }
+            all[0].add(used)
+            if !browser.endSearch() { throw RowFailure(text: "Die Suche endet nicht") }
+        }
     }
 
     /// Packs the folder of 10.000 small files with the real job of the queue and unpacks the archive again, both from the
     /// call until the center reports the end. Only information. Each run removes what it made; the first is a warm-up.
     func archiveSeries(archiveRuns: Int) {
         let manager = FileManager.default
-        let source: URL
-        do { source = try Fixtures.archiveSource(base) } catch { fail("Packen: Ordner nicht angelegt: \(error)") }
-        var packing = Series()
-        var unpacking = Series()
-        for index in 0..<(1 + archiveRuns) {
-            ensureScreen()
-            browser.settle(0.1)
-            guard let packed = browser.pack(source) else { fail("Packen schlägt fehl") }
-            guard let unpacked = browser.unpack(packed.archive) else { fail("Entpacken schlägt fehl") }
-            if index == 0 {
-                let count = manager.enumerator(at: unpacked.result, includingPropertiesForKeys: [.isRegularFileKey])?
-                    .compactMap { ($0 as? URL).flatMap { try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile } }
-                    .filter { $0 }.count
-                if count != 10_000 { fail("Entpacken: \(count ?? 0) Dateien statt 10.000") }
-            }
-            do {
-                try manager.removeItem(at: unpacked.result)
-                try manager.removeItem(at: packed.archive)
-            } catch { fail("Aufräumen nach dem Packen schlägt fehl: \(error)") }
-            if index >= 1 {
-                packing.add(packed.milliseconds)
-                unpacking.add(unpacked.milliseconds)
+        guarded([(SearchRows.pack, archiveRuns), (SearchRows.unpack, archiveRuns)]) { all in
+            let source: URL
+            do { source = try Fixtures.archiveSource(base) } catch { throw RowFailure(text: "Ordner nicht angelegt: \(error)") }
+            for index in 0..<(1 + archiveRuns) {
+                ensureScreen()
+                browser.settle(0.1)
+                guard let packed = browser.pack(source) else { throw RowFailure(text: "Packen schlägt fehl") }
+                guard let unpacked = browser.unpack(packed.archive) else {
+                    try? manager.removeItem(at: packed.archive)
+                    throw RowFailure(text: "Entpacken schlägt fehl")
+                }
+                defer {
+                    try? manager.removeItem(at: unpacked.result)
+                    try? manager.removeItem(at: packed.archive)
+                }
+                if index == 0 {
+                    let count = manager.enumerator(at: unpacked.result, includingPropertiesForKeys: [.isRegularFileKey])?
+                        .compactMap { ($0 as? URL).flatMap { try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile } }
+                        .filter { $0 }.count
+                    if count != 10_000 { throw RowFailure(text: "Entpacken: \(count ?? 0) Dateien statt 10.000") }
+                }
+                if index >= 1 {
+                    all[0].add(packed.milliseconds)
+                    all[1].add(unpacked.milliseconds)
+                }
             }
         }
-        rows.append(SearchRows.pack.row(packing, runs: archiveRuns))
-        rows.append(SearchRows.unpack.row(unpacking, runs: archiveRuns))
     }
 
     openSeries(count: 700, target: 50, targetText: "< 50 ms")
@@ -277,9 +310,6 @@ func measureWindow() -> [Row] {
     openSeries(count: 100_000, target: nil, targetText: "Information")
     filterSeries(count: 100_000, target: nil, targetText: "Information")
     scrollSeries(count: 100_000, runs: 3, longestPerRun: true, target: 16.7, targetText: "< 16,7 ms")
-    let tree: URL
-    do { tree = try Fixtures.tree(base) } catch { fail("Suchbaum nicht angelegt: \(error)") }
-    _ = browser.open(tree)
     searchSeries(SearchRows.first, text: Fixtures.firstHit, value: { $0.first })
     searchSeries(SearchRows.finished, text: Fixtures.lastHit, value: { $0.finished })
     searchKeySeries()
@@ -335,23 +365,15 @@ let rows = MainActor.assumeIsolated { measureWindow() + measureApp() }
 
 ensureScreen()
 
-func pad(_ text: String, _ width: Int, right: Bool = false) -> String {
-    let fill = String(repeating: " ", count: max(width - text.count, 0))
-    return right ? fill + text : text + fill
-}
-
 say("")
 if lockWasIgnored { say("UNGÜLTIG: Messung ohne Prüfung des Bildschirms (nur ein Test des Werkzeugs).") }
-say(pad("Vorgang", 58) + pad("Ziel", 14) + pad("Median", 12, right: true) + pad("Maximum", 12, right: true) + pad("Läufe", 10, right: true))
-for row in rows {
-    let digits = row.unit == "s" ? 2 : 1
-    func value(_ number: Double) -> String {
-        String(format: "%.\(digits)f", number).replacingOccurrences(of: ".", with: ",") + " " + row.unit
-    }
-    let runsText = row.name.hasPrefix("Scrollen") ? "\(row.runs) x 100" : "\(row.runs)"
-    say(pad(row.name, 58) + pad(row.targetText, 14) + pad(value(row.series.median), 12, right: true)
-        + pad(value(row.series.maximum), 12, right: true) + pad(runsText, 10, right: true)
-        + (row.missed ? "  VERFEHLT" : ""))
+say(Row.header)
+for row in rows { say(row.tableLine) }
+let problems = Row.problemLines(rows)
+if !problems.isEmpty {
+    say("")
+    say("Nicht durchgelaufen:")
+    for line in problems { say("  " + line) }
 }
 say("")
 say("Bedingungen: Alle Ordner liegen warm im Dateisystem-Cache (eben angelegt und mehrfach gelesen); ein Ordner, der seit dem Start des Macs nicht gelesen wurde, braucht länger.")

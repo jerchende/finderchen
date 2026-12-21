@@ -100,28 +100,80 @@ final class MeasuringTests: XCTestCase {
         XCTAssertTrue(browser.endSearch())
     }
 
-    func testAKeyInTheSearchFieldIsTimedAndNarrowsTheSearch() throws {
-        let scratch = try Scratch()
-        let (browser, _) = try searchBrowser(scratch)
-        defer { browser.close() }
-        XCTAssertNotNil(browser.beginSearch("Beispiel"))
+    /// Holds the read of the folder "a" until released: a scan that is running, with its first hit shown.
+    private final class Gate: @unchecked Sendable {
+        private let semaphore = DispatchSemaphore(value: 0)
+        private let lock = NSLock()
+        private var armed = false
+        func arm() { lock.lock(); armed = true; lock.unlock() }
+        func release() { lock.lock(); armed = false; lock.unlock(); semaphore.signal() }
+        func read(_ url: URL) throws -> [FileItem] {
+            lock.lock()
+            let hold = armed && url.lastPathComponent == "a"
+            lock.unlock()
+            if hold { semaphore.wait() }
+            return try DirectoryReader.read(url)
+        }
+    }
 
+    func testAKeyInTheSearchFieldIsTimedWhileTheScanRunsAndNarrowsTheSearch() throws {
+        let scratch = try Scratch()
+        let folder = try scratch.folder("baum")
+        try scratch.file("baum/Beispiel 0.txt")
+        try scratch.file("baum/a/Beispiel 3.txt")
+        let gate = Gate()
+        let browser = MeasuredBrowser(
+            supportDirectory: try scratch.folder("support"), folder: folder, folderReader: { try gate.read($0) })
+        defer { browser.close() }
+        XCTAssertNotNil(browser.open(folder))
+        gate.arm()
+        defer { gate.release() }
+
+        XCTAssertNotNil(browser.beginSearch("Beispiel"))
+        XCTAssertTrue(browser.isSearchRunning, "the scan holds in folder a: the key comes during a search")
+        XCTAssertEqual(browser.hitCount, 1)
         let time = browser.typeInSearch(" 3")
 
         XCTAssertGreaterThan(time, 0)
+        XCTAssertEqual(browser.searchText, "Beispiel 3", "the key reached the search")
+        gate.release()
+        XCTAssertTrue(browser.waitForHits(of: "Beispiel 3", count: 1), "the narrowed search shows its hit")
+        XCTAssertEqual(browser.rowName(at: 0), "Beispiel 3.txt")
         XCTAssertTrue(browser.endSearch())
     }
 
+    private final class StopFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
+        func set() { lock.lock(); value = true; lock.unlock() }
+    }
+
+    /// A thread that works shows in the number; the idle loop does not.
     func testIdleCPUIsTheTimeOfThisProcessWhileNothingHappens() throws {
         let scratch = try Scratch()
         let (browser, _) = try searchBrowser(scratch)
         defer { browser.close() }
         XCTAssertNotNil(browser.search("Beispiel"))
+        let interval = 0.5
 
-        let used = try XCTUnwrap(browser.idleCPU(seconds: 0.3))
+        let quiet = try XCTUnwrap(browser.idleCPU(seconds: interval))
+        let stop = StopFlag()
+        let worker = Thread {
+            var number = 1.0
+            while true {
+                if stop.isSet { return }
+                for _ in 0..<10_000 { number = number * 1.0000001 + 1e-9 }
+                if number.isNaN { return }
+            }
+        }
+        worker.start()
+        defer { stop.set() }
+        let busy = try XCTUnwrap(browser.idleCPU(seconds: interval))
 
-        XCTAssertGreaterThanOrEqual(used, 0)
-        XCTAssertLessThan(used, 1)
+        XCTAssertGreaterThanOrEqual(quiet, 0)
+        XCTAssertGreaterThan(busy, interval / 5, "a busy thread is in the time")
+        XCTAssertGreaterThanOrEqual(busy, quiet * 2, "and clearly more than the quiet loop")
         XCTAssertTrue(browser.endSearch())
     }
 

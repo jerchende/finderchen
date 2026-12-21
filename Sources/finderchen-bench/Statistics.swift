@@ -29,11 +29,53 @@ struct Row {
     var series: Series
     /// Runs shown in the table; frames of the scroll test are many more than the runs.
     var runs: Int
+    /// Why the row has fewer values than planned (or none): the run goes on, the table says it.
+    var problem: String?
 
     var missed: Bool {
         guard let target else { return false }
         // Targets read "under": a median exactly at the target misses it. No values never pass.
         return !(series.median < target)
+    }
+}
+
+extension Row {
+    private static func pad(_ text: String, _ width: Int, right: Bool = false) -> String {
+        let fill = String(repeating: " ", count: max(width - text.count, 0))
+        return right ? fill + text : text + fill
+    }
+
+    static var header: String {
+        pad("Vorgang", 58) + pad("Ziel", 14) + pad("Median", 12, right: true) + pad("Maximum", 12, right: true)
+            + pad("Läufe", 10, right: true)
+    }
+
+    /// One line of the table. A row without values says so instead of a number; one with fewer values than planned
+    /// shows how many its median rests on.
+    var tableLine: String {
+        let digits = unit == "s" ? 2 : 1
+        func value(_ number: Double) -> String {
+            String(format: "%.\(digits)f", number).replacingOccurrences(of: ".", with: ",") + " " + unit
+        }
+        let count = series.values.count
+        let runsText: String
+        if count == 0 {
+            runsText = "0"
+        } else if problem != nil {
+            runsText = "\(count) von \(runs)"
+        } else {
+            runsText = name.hasPrefix("Scrollen") ? "\(runs) x 100" : "\(runs)"
+        }
+        let median = count == 0 ? "keine Messung" : value(series.median)
+        let maximum = count == 0 ? "-" : value(series.maximum)
+        return Self.pad(name, 58) + Self.pad(targetText, 14) + Self.pad(median, 12, right: true)
+            + Self.pad(maximum, 12, right: true) + Self.pad(runsText, 10, right: true)
+            + (count > 0 && missed ? "  VERFEHLT" : "") + (count == 0 && target != nil ? "  FEHLER" : "")
+    }
+
+    /// The lines under the table about rows that did not run through.
+    static func problemLines(_ rows: [Row]) -> [String] {
+        rows.compactMap { row in row.problem.map { "\(row.name): \($0)" } }
     }
 }
 
@@ -45,8 +87,8 @@ struct RowSpec {
     var targetText: String
     var unit: String
 
-    func row(_ series: Series, runs: Int) -> Row {
-        Row(name: name, target: target, targetText: targetText, unit: unit, series: series, runs: runs)
+    func row(_ series: Series, runs: Int, problem: String? = nil) -> Row {
+        Row(name: name, target: target, targetText: targetText, unit: unit, series: series, runs: runs, problem: problem)
     }
 }
 
