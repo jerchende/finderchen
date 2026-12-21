@@ -113,8 +113,11 @@ final class ZipRoundTripTests: XCTestCase {
         let root = temp.url.appendingPathComponent("Klein")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         var content = [UInt8](repeating: 0, count: 3072)
-        arc4random_buf(&content, content.count)  // stays 3 KB packed: the directory's offset passes 1024 too
+        arc4random_buf(&content, content.count)  // stays 3 KB packed: what follows starts past 1024
         try Data(content).write(to: root.appendingPathComponent("drei.txt"))
+        // Small, after the 3 KB: only its offset passes the threshold, as for every entry after 4 GB.
+        let small = Array("zwei".utf8)
+        try Data(small).write(to: root.appendingPathComponent("zwei.txt"))
         let archive = temp.url.appendingPathComponent("Klein.zip")
         try pack(root, to: archive, zip64Threshold: 1024)
 
@@ -123,15 +126,45 @@ final class ZipRoundTripTests: XCTestCase {
         let bytes = Array(try Data(contentsOf: archive))
         XCTAssertEqual(Array(bytes[(bytes.count - 42)...].prefix(4)), [0x50, 0x4b, 0x06, 0x07], "ZIP64 locator")
         let entries = try OpenArchive(archive).directory().entries
-        XCTAssertEqual(entries.count, 2)
+        XCTAssertEqual(entries.count, 3)
         let file = try XCTUnwrap(entries.first { $0.path == "Klein/drei.txt" })
         XCTAssertEqual(file.size, 3072)
         XCTAssertEqual(try OpenArchive(archive).unpacked(file, in: temp.url), content)
+        let after = try XCTUnwrap(entries.first { $0.path == "Klein/zwei.txt" })
+        XCTAssertGreaterThan(after.localHeaderOffset, 3072)
+        XCTAssertEqual(try OpenArchive(archive).unpacked(after, in: temp.url), small)
+        assertOffsetOnlyZip64(bytes, name: "Klein/zwei.txt", offset: after.localHeaderOffset)
 
         let out = temp.url.appendingPathComponent("ditto")
         let ditto = try runTool("/usr/bin/ditto", ["-x", "-k", archive.path, out.path])
         XCTAssertEqual(ditto.status, 0, ditto.output)
         XCTAssertEqual(Array(try Data(contentsOf: out.appendingPathComponent("Klein/drei.txt"))), content)
+        XCTAssertEqual(Array(try Data(contentsOf: out.appendingPathComponent("Klein/zwei.txt"))), small)
+    }
+
+    /// The records of an entry whose sizes fit but whose offset does not, read without our reader: a local
+    /// header with version 45 and no ZIP64 field, a central record with the offset marker and an 8-byte field.
+    private func assertOffsetOnlyZip64(_ bytes: [UInt8], name: String, offset: UInt64, line: UInt = #line) {
+        func u16(_ at: Int) -> Int { Int(bytes[at]) | Int(bytes[at + 1]) << 8 }
+        func u32(_ at: Int) -> UInt32 { UInt32(u16(at)) | UInt32(u16(at + 2)) << 16 }
+        let local = Int(offset)
+        let nameBytes = Array(name.utf8)
+        XCTAssertEqual(u32(local), 0x0403_4b50, line: line)
+        XCTAssertEqual(u16(local + 4), 45, "version needed", line: line)
+        let localExtra = bytes[(local + 30 + nameBytes.count)...].prefix(u16(local + 28))
+        XCTAssertFalse(localExtra.starts(with: [0x01, 0x00]), "no ZIP64 field in the local header", line: line)
+        let central = bytes.indices.dropLast(46).first {
+            u32($0) == 0x0201_4b50 && bytes[($0 + 46)...].starts(with: nameBytes) && u16($0 + 28) == nameBytes.count
+        }
+        guard let central else { return XCTFail("no central record for \(name)", line: line) }
+        XCTAssertEqual(u16(central + 6), 45, line: line)
+        XCTAssertEqual(u32(central + 20), u32(local + 18), "compressed size in the field itself", line: line)
+        XCTAssertEqual(u32(central + 24), u32(local + 22), "size in the field itself", line: line)
+        XCTAssertNotEqual(u32(central + 24), 0xFFFF_FFFF, line: line)
+        XCTAssertEqual(u32(central + 42), 0xFFFF_FFFF, "offset marked", line: line)
+        let extra = Array(bytes[(central + 46 + nameBytes.count)...].prefix(u16(central + 30)))
+        XCTAssertEqual(Array(extra.prefix(4)), [0x01, 0x00, 0x08, 0x00], "an 8-byte ZIP64 field", line: line)
+        XCTAssertEqual(extra.dropFirst(4).prefix(8).reversed().reduce(0) { $0 << 8 | UInt64($1) }, offset, line: line)
     }
 
     func testZip64From65535Entries() throws {

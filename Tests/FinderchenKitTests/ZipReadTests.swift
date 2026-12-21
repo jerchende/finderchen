@@ -146,6 +146,51 @@ final class ZipReadTests: XCTestCase {
             [["x\u{600}"], ["y\u{600}"], ["a", "\u{301}b"], ["c\u{600}", "d"]].map { $0.map { Array($0.utf8) } })
     }
 
+    func testDamagedDOSTimeIsClamped() throws {
+        let temp = try TempFolder()
+        var entry = ZipBuilder.Entry.stored("a", "x")
+        entry.time = 25 << 11 | 61 << 5 | 31  // hour 25, minute 61, second 62
+        entry.date = (2001 - 1980) << 9  // month 0, day 0
+        let read = try archiveFile(ZipBuilder(entries: [entry]).bytes, in: temp.url).archive.directory()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let clamped = calendar.date(from: DateComponents(year: 2001, month: 1, day: 1, hour: 23, minute: 59, second: 59))
+        XCTAssertEqual(read.entries.first?.modified, clamped)
+    }
+
+    func testShortTimeFieldsAreSkipped() throws {
+        let temp = try TempFolder()
+        var entry = ZipBuilder.Entry.stored("a", "x")
+        entry.time = 12 << 11
+        entry.date = (2001 - 1980) << 9 | 1 << 5 | 1
+        entry.centralExtra = [0x55, 0x54, 0x01, 0x00, 0x01] + [0x55, 0x58, 0x04, 0x00, 0, 0, 0, 0]
+        let read = try archiveFile(ZipBuilder(entries: [entry]).bytes, in: temp.url).archive.directory()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        XCTAssertEqual(read.entries.first?.modified, calendar.date(from: DateComponents(year: 2001, month: 1, day: 1, hour: 12)))
+    }
+
+    func testLongestComment() throws {
+        let temp = try TempFolder()
+        var builder = ZipBuilder(entries: [.stored("a.txt", "abc")])
+        builder.comment = [UInt8](repeating: 0x20, count: 0xFFFF)
+        let read = try archiveFile(builder.bytes, in: temp.url).archive.directory()
+        XCTAssertEqual(read.entries.map(\.path), ["a.txt"])
+    }
+
+    func testZip64FieldsOfAReadArchive() throws {
+        let temp = try TempFolder()
+        var first = ZipBuilder.Entry.stored("a.txt", "abc")
+        first.zip64 = true
+        var second = ZipBuilder.Entry.stored("b.txt", "defg")
+        second.zip64 = true
+        let (_, archive) = try archiveFile(ZipBuilder(entries: [first, second]).bytes, in: temp.url)
+        let entries = try archive.directory().entries
+        XCTAssertEqual(entries.map(\.size), [3, 4])
+        XCTAssertEqual(entries.map(\.localHeaderOffset), [0, UInt64(first.localHeader().count)])
+        XCTAssertEqual(try archive.unpacked(entries[1], in: temp.url), Array("defg".utf8))
+    }
+
     /// Opening reads the end (at most 65,557 bytes), the directory and each local header's own bytes.
     func testOpeningReadsTheDirectoryAndEachLocalHeaderOnly() throws {
         let temp = try TempFolder()
@@ -268,12 +313,36 @@ final class ZipReadTests: XCTestCase {
         var garbage = ZipBuilder.Entry.deflated("garbage", plain)
         garbage.data = [UInt8](repeating: 0xFF, count: 64)
         garbage.compressedSize = 64
-        let (_, archive) = try archiveFile(ZipBuilder(entries: [short, cut, garbage]).bytes, in: temp.url)
-        for entry in try archive.directory().entries {
-            XCTAssertThrowsError(try archive.unpacked(entry, in: temp.url), entry.path) {
-                XCTAssertEqual($0 as? ZipDamage, .badData)
+        var nothing = ZipBuilder.Entry.deflated("nothing", plain)
+        nothing.data = []
+        nothing.compressedSize = 0
+        let (_, archive) = try archiveFile(ZipBuilder(entries: [short, cut, garbage, nothing]).bytes, in: temp.url)
+        let entries = try archive.directory().entries
+        // On a thread of its own: an extractor that loops for ever fails this test instead of hanging the run.
+        let outcomes = Log<String>()
+        let done = expectation(description: "all unpacked or refused")
+        DispatchQueue.global().async {
+            for entry in entries {
+                do {
+                    _ = try archive.unpacked(entry, in: temp.url)
+                    outcomes.append("\(entry.path): no error")
+                } catch {
+                    outcomes.append("\(entry.path): \(error)")
+                }
             }
+            done.fulfill()
         }
+        wait(for: [done], timeout: 30)
+        XCTAssertEqual(outcomes.items, entries.map { "\($0.path): badData" })
+    }
+
+    func testStoredEntryWhoseSizesDisagreeIsBadData() throws {
+        let temp = try TempFolder()
+        var entry = ZipBuilder.Entry.stored("a.txt", "abc")
+        entry.size = 5
+        let (_, archive) = try archiveFile(ZipBuilder(entries: [entry]).bytes, in: temp.url)
+        let read = try XCTUnwrap(archive.directory().entries.first)
+        XCTAssertThrowsError(try archive.unpacked(read, in: temp.url)) { XCTAssertEqual($0 as? ZipDamage, .badData) }
     }
 
     func testEncryptedAndUnknownMethodsAreNotUnpacked() throws {
