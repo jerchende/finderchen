@@ -260,9 +260,6 @@ extension FileItem {
         copy.displayName = name
         return copy
     }
-
-    /// The key the row has under `name`, the name a rename gives it (only the last part changes).
-    func key(named name: String) -> String { location.isEmpty ? name : location + "/" + name }
 }
 
 // MARK: - New folder, Trash, undo

@@ -102,4 +102,28 @@ final class FileItemHitTests: XCTestCase {
         XCTAssertNil(FileItem.key(of: URL(fileURLWithPath: "/tmp/other"), below: root))
         XCTAssertEqual(FileItem.key(of: URL(fileURLWithPath: "/a/b"), below: URL(fileURLWithPath: "/")), "a/b")
     }
+
+    /// Fix round 1, minors 4 and 5: every row address comes from here.
+    func testKeyNamedLinkFollowingURLAndPath() throws {
+        let root = URL(fileURLWithPath: "/tmp/start", isDirectory: true)
+        XCTAssertEqual(hit("b.txt", "x/y").key(named: "c.txt"), "x/y/c.txt")
+        XCTAssertEqual(hit("b.txt", "").key(named: "c.txt"), "c.txt", "in a folder only the name")
+        XCTAssertEqual(hit("b.txt", "x").key(named: "b.txt"), hit("b.txt", "x").key)
+
+        // Following the link: a folder or package row ends in a slash also as a link; a file never does.
+        let link = hit("l", "x", .folder, link: true)
+        XCTAssertTrue(link.url(in: root, followingLink: true).absoluteString.hasSuffix("/l/"))
+        XCTAssertEqual(link.url(in: root, followingLink: false), link.url(in: root))
+        XCTAssertTrue(hit("p", "x", .package).url(in: root, followingLink: true).absoluteString.hasSuffix("/p/"))
+        XCTAssertTrue(hit("d", "", .folder).url(in: root, followingLink: true).absoluteString.hasSuffix("/start/d/"))
+        XCTAssertFalse(hit("f", "x", .file, link: true).url(in: root, followingLink: true).absoluteString.hasSuffix("/"))
+        XCTAssertEqual(link.url(in: root, followingLink: true).path, "/tmp/start/x/l")
+
+        // The path is joined as text: the name keeps its bytes, also a composed one.
+        let composed = hit("\u{DC}ber.txt", "\u{DC}")
+        XCTAssertEqual(Array(composed.path(in: root).utf8), Array("/tmp/start/\u{DC}/\u{DC}ber.txt".utf8))
+        XCTAssertEqual(hit("a", "").path(in: root), "/tmp/start/a")
+        XCTAssertEqual(hit("a", "b").path(in: URL(fileURLWithPath: "/")), "/b/a")
+        XCTAssertEqual(hit("a", "").path(in: URL(fileURLWithPath: "/tmp/x/../start")), "/tmp/start/a")
+    }
 }

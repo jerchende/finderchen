@@ -38,7 +38,10 @@ public struct FileItem: Equatable, Sendable {
     }
 
     /// The path of the row below the folder it is listed for: the name, for a hit `location` and the name.
-    public var key: String { location.isEmpty ? name : location + "/" + name }
+    public var key: String { key(named: name) }
+
+    /// The key the row has under `name`, the name a rename gave it a moment ago (only the last part changes).
+    public func key(named name: String) -> String { location.isEmpty ? name : location + "/" + name }
 
     /// The counterpart of `key`: the key of `url` below `root`, `nil` for `root` itself and for anything outside.
     /// Compare the result as `String`, never by bytes: `URL` turns a composed name ("Ü") into its decomposed form.
@@ -54,12 +57,24 @@ public struct FileItem: Equatable, Sendable {
     /// slash: a path with a trailing slash names what a link points to, so a link, whatever it points to, is
     /// addressed as the link itself. `isSymlink` comes from the listing's `lstat` view of the entry.
     public func url(in folder: URL) -> URL {
-        folder.appendingPathComponent(key, isDirectory: kind != .file && !isSymlink)
+        url(in: folder, followingLink: false)
     }
 
-    /// The same under `name`, the name a rename gave the item a moment ago (only the last part changes).
+    /// With `followingLink`, a folder or package row ends in a slash also when it is a link: the address then names
+    /// what the link leads to, for showing a folder in a window. Every other use takes `url(in:)`.
+    public func url(in folder: URL, followingLink: Bool) -> URL {
+        folder.appendingPathComponent(key, isDirectory: kind != .file && (followingLink || !isSymlink))
+    }
+
+    /// The same as `url(in:)` under `name`, the name a rename gave the item a moment ago (only the last part changes).
     public func url(in folder: URL, named name: String) -> URL {
-        let path = location.isEmpty ? name : location + "/" + name
-        return folder.appendingPathComponent(path, isDirectory: kind != .file && !isSymlink)
+        folder.appendingPathComponent(key(named: name), isDirectory: kind != .file && !isSymlink)
+    }
+
+    /// The address as a path, for text and for calls that take one: joined as text from `folder`'s path and the key,
+    /// so that the name keeps its exact bytes (`URL` may decompose it). No trailing slash.
+    public func path(in folder: URL) -> String {
+        let base = folder.standardizedFileURL.path
+        return base.hasSuffix("/") ? base + key : base + "/" + key
     }
 }

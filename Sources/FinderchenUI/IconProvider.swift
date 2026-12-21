@@ -132,7 +132,7 @@ final class IconProvider {
         let dark = Self.isDark(appearance)
         let placeholder = typeIcon(for: item, dark: dark)
         guard item.kind != .file else { return placeholder }
-        let path = (dark ? "D:" : "L:") + Self.path(of: item, in: folder)
+        let path = (dark ? "D:" : "L:") + item.path(in: folder)
         if let cached = realIcons.object(forKey: path as NSString) { return cached }
         let asker = requester ?? Self.anonymous
         let known = waiting[path]?.contains { $0.requester == asker } == true
@@ -246,11 +246,5 @@ final class IconProvider {
             result.addRepresentation(rep)
         }
         return result
-    }
-
-    /// By the row's key: a search hit lies below `folder`, not in it.
-    private static func path(of item: FileItem, in folder: URL) -> String {
-        let base = folder.path
-        return base.hasSuffix("/") ? base + item.key : base + "/" + item.key
     }
 }
