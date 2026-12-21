@@ -6,7 +6,8 @@ import Foundation
 public enum ZipData {
     /// Writes the data of `entry`, a file or link from `ZipDirectory.read` of the same archive, to `output`.
     /// Reads `archive` and writes `output` with `pread`/`pwrite`, `output` from offset 0; neither position is
-    /// used or moved, neither descriptor is closed. Pieces of 1 MB, `control.checkpoint()` after each.
+    /// used or moved, neither descriptor is closed. Pieces of 1 MB, `control.checkpoint()` after each piece
+    /// read and each piece written.
     ///
     /// Checks the local header against `entry` first. Writes never more than `entry.size` bytes: decoding stops
     /// at the first byte past it (a zip bomb ends there). Throws `ZipDamage` (`.badData` for data that does not
@@ -31,13 +32,16 @@ public enum ZipData {
         return bytes
     }
 
-    /// `betweenPieces`: tests only, runs after each piece right before the checkpoint.
+    /// Tests only: `betweenPieces` runs after each piece of output, `afterReading` after each piece read from
+    /// the archive, each right before its checkpoint.
     static func extract(
         _ entry: ZipEntry, from archive: Int32, to output: Int32, control: OperationControl,
-        onBytes: (Int64) -> Void, betweenPieces: (() -> Void)?
+        onBytes: (Int64) -> Void, betweenPieces: (() -> Void)?, afterReading: (() -> Void)? = nil
     ) throws {
         var written: UInt64 = 0
-        try unpack(entry, from: archive, control: control, betweenPieces: betweenPieces) { piece in
+        try unpack(
+            entry, from: archive, control: control, betweenPieces: betweenPieces, afterReading: afterReading
+        ) { piece in
             try pwriteAll(output, piece, at: written)
             written += UInt64(piece.count)
             onBytes(Int64(piece.count))
@@ -46,7 +50,7 @@ public enum ZipData {
 
     private static func unpack(
         _ entry: ZipEntry, from archive: Int32, control: OperationControl, betweenPieces: (() -> Void)?,
-        deliver: (UnsafeRawBufferPointer) throws -> Void
+        afterReading: (() -> Void)? = nil, deliver: (UnsafeRawBufferPointer) throws -> Void
     ) throws {
         try control.checkpoint()
         guard !entry.isEncrypted, entry.method == ZipFormat.stored || entry.method == ZipFormat.deflated else {
@@ -90,7 +94,12 @@ public enum ZipData {
                 COMPRESSION_STREAM_DECODE, capacity: Int(min(UInt64(ZipFormat.pieceSize - 1), entry.size)) + 1)
             var pending = UnsafeRawBufferPointer(start: nil, count: 0)
             while true {
-                if pending.isEmpty, unread > 0 { pending = try readPiece() }
+                if pending.isEmpty, unread > 0 {
+                    pending = try readPiece()
+                    // Also here: input may make no output at all (empty stored blocks), piece after piece.
+                    afterReading?()
+                    try control.checkpoint()
+                }
                 // Room for one byte more than may come: that byte proves the entry too long, and is never written.
                 let allowed = entry.size - produced
                 let room = allowed >= UInt64(ZipFormat.pieceSize) ? ZipFormat.pieceSize : Int(allowed) + 1

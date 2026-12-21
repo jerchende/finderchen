@@ -422,6 +422,32 @@ final class ZipRoundTripTests: XCTestCase {
         XCTAssertLessThanOrEqual(info.st_size, off_t(megabyte), "stopped after the first piece")
     }
 
+    func testCancelWhileInputMakesNoOutput() throws {
+        let temp = try TempFolder()
+        // 3 MB of empty stored blocks and a last one: data that unpacks to nothing at all.
+        let blocks = Array([[UInt8]](repeating: [0, 0, 0, 0xFF, 0xFF], count: 3 * megabyte / 5).joined()) + [1, 0, 0, 0xFF, 0xFF]
+        var entry = ZipBuilder.Entry.deflated("leer", [])
+        entry.data = blocks
+        entry.compressedSize = UInt64(blocks.count)
+        let (_, archive) = try archiveFile(ZipBuilder(entries: [entry]).bytes, in: temp.url)
+        let read = try XCTUnwrap(archive.directory().entries.first)
+        XCTAssertEqual(try archive.unpacked(read, in: temp.url), [], "a valid entry")
+
+        let output = open(temp.url.appendingPathComponent("out").path, O_RDWR | O_CREAT | O_EXCL, 0o644)
+        defer { close(output) }
+        let control = OperationControl()
+        var reads = 0
+        XCTAssertThrowsError(
+            try ZipData.extract(
+                read, from: archive.fd, to: output, control: control, onBytes: { _ in }, betweenPieces: nil,
+                afterReading: {
+                    reads += 1
+                    control.cancel()
+                })
+        ) { XCTAssertTrue($0 is Cancelled, "\($0)") }
+        XCTAssertEqual(reads, 1, "stopped after the first piece read")
+    }
+
     // MARK: - Helpers
 
     private func randomFile(in folder: URL, bytes count: Int, name: String = "quelle") throws -> (URL, Int32) {
