@@ -184,7 +184,7 @@ Messwerte der Stufe 3 (Suchen, Packen, Entpacken) vom 21.12.2026 auf demselben R
 | Packen, 10.000 kleine Dateien | Information | 586,2 ms |
 | Entpacken, dieselben | Information | 1.654,6 ms |
 
-Im selben Lauf lagen Öffnen, Scrollen, Umbenennen und App-Start im Ziel; der Filter brauchte 23,9 ms je Tastendruck (verfehlt, am 19.12. 11,7 ms) und der Leerlauf 0,53 s. Den Leerlauf mit Suchergebnissen ließ sich ohne Fenster nicht nachstellen: Dort braucht die App nach der Suche 0,005 s in 5 s, ohne Dateiereignisse, neuen Suchlauf oder neues Anordnen der Liste. Die wahrscheinlichste, nicht belegte Ursache ist ein anderes Programm, das das Fenster über die Bedienungshilfen abfragt: Ein vollständiger Gang durch die Bedienungshilfen-Elemente einer sichtbaren Liste mit 100.000 Treffern dauert über eine Minute.
+Im selben Lauf lagen Öffnen, Scrollen, Umbenennen und App-Start im Ziel; der Filter brauchte 23,9 ms je Tastendruck (verfehlt, am 19.12. 11,7 ms) und der Leerlauf 0,53 s. Der Leerlauf mit Suchergebnissen ließ sich ohne Fenster nicht nachstellen: Dort braucht die App nach der Suche 0,005 s in 5 s, ohne Dateiereignisse, neuen Suchlauf oder neues Anordnen der Liste. Die wahrscheinlichste, nicht belegte Ursache ist ein anderes Programm, das das Fenster über die Bedienungshilfen abfragt: Ein vollständiger Gang durch die Bedienungshilfen-Elemente einer sichtbaren Liste mit 100.000 Treffern dauert über eine Minute.
 
 Während der Messung den Mac nicht benutzen: Das Messfenster liegt vorn und nimmt Klicks an. Der Leerlauf-Wert steigt (beobachtet: bis 0,8 s), wenn ein anderes Programm die App laufend über die Bedienungshilfen abfragt. Das ist keine Arbeit der App, lässt sich in der Messung aber nicht abziehen.
 
