@@ -20,7 +20,7 @@ final class SortFilterTests: XCTestCase {
             item("a.pdf", size: 9, modified: 9), item("adir", .folder, modified: 8),
             item("pkg.app", .package, modified: 3),
         ]
-        for key in [SortOrder.Key.name, .modified, .size, .kind] {
+        for key in [FinderchenKit.SortOrder.Key.name, .modified, .size, .kind] {
             for ascending in [true, false] {
                 let result = sorted(items, by: SortOrder(key: key, ascending: ascending))
                 XCTAssertEqual(
@@ -183,30 +183,62 @@ final class SortFilterTests: XCTestCase {
         XCTAssertEqual(Set(first.map(\.fileID)).count, items.count)
     }
 
-    func testMergingEqualsSorting() {
+    private func hardItems(names: [String], count: Int) -> [FileItem] {
         var generator = SystemRandomNumberGenerator()
-        let bases = ["Müller", "Muller", "a", "b10", "b9", "Ärger", "x.txt", "Zeta", "12", "1"]
-        let locations = ["", "a", "a/b", "Ü", "z/y/x", "b"]
-        var items: [FileItem] = []
-        for index in 0..<500 {
-            let kind: FileItem.Kind = [.file, .file, .folder, .package].randomElement(using: &generator)!
+        let extensions = ["", ".txt", ".pdf", ".png", ".swift", ".zip", ".TXT", ".unknownext"]
+        let locations = ["", "a", "a/b", "Ü", "z/y/x", "b", "B"]
+        return (0..<count).map { index in
+            let kind: FileItem.Kind = [.file, .file, .file, .folder, .package].randomElement(using: &generator)!
             var entry = item(
-                bases.randomElement(using: &generator)!, kind,
-                size: Bool.random(using: &generator) ? Int64.random(in: 0..<5, using: &generator) : nil,
-                modified: TimeInterval(Int.random(in: 0..<5, using: &generator)), id: UInt64(index))
-            if Int.random(in: 0..<4, using: &generator) == 0 { entry.size = nil }
+                names.randomElement(using: &generator)! + extensions.randomElement(using: &generator)!, kind,
+                size: [nil, 0, 1, 1, 5].randomElement(using: &generator) ?? nil,
+                modified: TimeInterval(Int.random(in: 0..<4, using: &generator)), id: UInt64(index))
+            if kind != .file { entry.size = nil }
             entry.location = locations.randomElement(using: &generator)!
-            items.append(entry)
+            return entry
         }
-        for key in [SortOrder.Key.name, .modified, .size, .kind, .location] {
+    }
+
+    private func insertingOneByOne(_ items: [FileItem], by order: FinderchenKit.SortOrder) -> [FileItem] {
+        var merged: [FileItem] = []
+        for entry in items {
+            let position = merged.firstIndex { sortsBefore(entry, $0, by: order) } ?? merged.count
+            merged.insert(entry, at: position)
+        }
+        return merged
+    }
+
+    /// Task 3 merges hits one by one with `sortsBefore` and relies on it giving the order of `sorted`.
+    func testMergingEqualsSorting() {
+        let names = [
+            "Müller", "Muller", "Mu\u{0308}ller", "MÜLLER", "a", "A", "b10", "b9", "b09", "b009", "a01", "a1",
+            "Ärger", "Arger", "résumé", "Resume", "x.y", "Zeta", "12", "1", "012", "_x", "-x", "(x)",
+        ]
+        for key in [FinderchenKit.SortOrder.Key.name, .modified, .size, .kind, .location] {
             for ascending in [true, false] {
-                let order = SortOrder(key: key, ascending: ascending)
-                var merged: [FileItem] = []
-                for entry in items {
-                    let position = merged.firstIndex { sortsBefore(entry, $0, by: order) } ?? merged.count
-                    merged.insert(entry, at: position)
+                let order = FinderchenKit.SortOrder(key: key, ascending: ascending)
+                let items = hardItems(names: names, count: 600)
+                XCTAssertEqual(insertingOneByOne(items, by: order), sorted(items, by: order), "\(key) \(ascending)")
+                XCTAssertEqual(
+                    insertingOneByOne(items, by: order), sorted(items, by: order, useKeys: false),
+                    "no keys \(key) \(ascending)")
+            }
+        }
+    }
+
+    /// "ß" vs "ss" and leading zeros plus case make `localizedStandardCompare` intransitive: the name order is not
+    /// a total order, so what insertion gives may depend on the insertion order. What stays true and is pinned here:
+    /// `sortsBefore` is antisymmetric for different items and `sorted` is deterministic.
+    func testSharpSNamesStayAntisymmetric() {
+        let names = ["\u{DF}", "ss", "a\u{DF}1", "ass10", "Strasse", "Stra\u{DF}e", "A01", "a1"]
+        let items = hardItems(names: names, count: 120)
+        for key in [FinderchenKit.SortOrder.Key.name, .kind, .location] {
+            let order = FinderchenKit.SortOrder(key: key, ascending: true)
+            XCTAssertEqual(sorted(items, by: order), sorted(items, by: order))
+            for a in items.prefix(40) {
+                for b in items.suffix(40) where a.fileID != b.fileID {
+                    XCTAssertNotEqual(sortsBefore(a, b, by: order), sortsBefore(b, a, by: order))
                 }
-                XCTAssertEqual(merged, sorted(items, by: order), "\(key) \(ascending)")
             }
         }
     }
@@ -312,5 +344,4 @@ final class NameKeyTests: XCTestCase {
             sorted(items, by: SortOrder(key: .name, ascending: false), useKeys: false).map(\.name),
             Array(expected.reversed()))
     }
-
 }

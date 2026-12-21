@@ -144,6 +144,8 @@ public enum DirectoryReader {
                 raw.size = Int64(info.st_size)
                 raw.modified = date(info.st_mtimespec)
                 if raw.type == UInt32(VDIR.rawValue) {
+                    // Limit: `f_mntonname` is canonical, so a mount point reached through a symlinked parent
+                    // (/tmp, /var) reads as false here; the bulk path does not have this limit.
                     var mount = statfs()
                     if statfs(context.path(of: name), &mount) == 0 {
                         let mountedOn = withUnsafePointer(to: &mount.f_mntonname) {

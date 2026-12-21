@@ -62,7 +62,7 @@ final class FileItemHitTests: XCTestCase {
             location: location)
     }
 
-    func testKeyAndURLOfAHit() {
+    func testKeyAndURLOfAHit() throws {
         let root = URL(fileURLWithPath: "/tmp/start", isDirectory: true)
         let plain = hit("b.txt", "x/y")
         XCTAssertEqual(plain.key, "x/y/b.txt")
@@ -87,6 +87,16 @@ final class FileItemHitTests: XCTestCase {
                 XCTAssertEqual(Array(item.key.utf8), Array((first + "/" + second).utf8))
             }
         }
+        // A composed name ("Ü", the common form on disk): the URL decomposes it, so the key is equal as a String
+        // but not byte-equal. Pinned so that it does not change silently.
+        let composed = hit("\u{DC}ber.txt", "\u{DC}")
+        let back = FileItem.key(of: composed.url(in: root), below: root)
+        XCTAssertEqual(back, composed.key)
+        XCTAssertNotEqual(Array(try XCTUnwrap(back).utf8), Array(composed.key.utf8))
+        // A name starting with a combining mark right after the slash still matches the prefix.
+        let mark = FileItem.key(of: hit("\u{0308}x", "a").url(in: root), below: root)
+        XCTAssertEqual(mark, "a/\u{0308}x")
+
         XCTAssertNil(FileItem.key(of: root, below: root))
         XCTAssertNil(FileItem.key(of: URL(fileURLWithPath: "/tmp/startx/a"), below: root))
         XCTAssertNil(FileItem.key(of: URL(fileURLWithPath: "/tmp/other"), below: root))

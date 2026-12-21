@@ -41,12 +41,13 @@ public struct FileItem: Equatable, Sendable {
     public var key: String { location.isEmpty ? name : location + "/" + name }
 
     /// The counterpart of `key`: the key of `url` below `root`, `nil` for `root` itself and for anything outside.
+    /// Compare the result as `String`, never by bytes: `URL` turns a composed name ("Ü") into its decomposed form.
     public static func key(of url: URL, below root: URL) -> String? {
         let path = url.path
         var prefix = root.path
         if !prefix.hasSuffix("/") { prefix += "/" }
-        guard path.hasPrefix(prefix), path.count > prefix.count else { return nil }
-        return String(path.dropFirst(prefix.count))
+        guard path.utf8.count > prefix.utf8.count, path.utf8.starts(with: prefix.utf8) else { return nil }
+        return String(decoding: Array(path.utf8.dropFirst(prefix.utf8.count)), as: UTF8.self)
     }
 
     /// The address of the item in `folder`, the one place that builds it. Only a real folder (or package) ends in a
