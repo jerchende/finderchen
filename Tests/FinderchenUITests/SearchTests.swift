@@ -84,7 +84,7 @@ final class SearchTests: XCTestCase {
     private nonisolated static let hits: Set<String> = ["rechnung.txt", "a/b/rechnung2.txt", "a/rechts.txt", "d/recherche"]
     private nonisolated static let folderRows = ["a", "c", "d", "rechnung.txt"]
 
-    private func setup(files: [String] = tree, folders: [String] = []) throws -> Setup {
+    private func setup(files: [String] = tree, folders: [String] = [], startName: String? = nil) throws -> Setup {
         let scratch = try Scratch()
         let start = try scratch.folder("s")
         for path in files { try scratch.file("s/" + path, size: 3) }
@@ -93,6 +93,9 @@ final class SearchTests: XCTestCase {
         var services = try testServices(scratch, opened: opened)
         let reader = ScriptedReader()
         services.folderReader = { try reader.read($0) }
+        if let startName {
+            services.names = DisplayNames(fetch: { $0.lastPathComponent == "s" ? startName : $0.lastPathComponent })
+        }
         let manager = WindowManager(services: services, showsWindows: false)
         let window = manager.newWindow(at: start)
         let beeps = Beeps()
@@ -152,11 +155,25 @@ final class SearchTests: XCTestCase {
         }
     }
 
-    /// Waits until the model has had its turn for the start of a search that waited for the typing to pause.
-    private func waitForSearchStartTurn() {
-        var turn = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + FolderModel.searchDelay + 0.05) { turn = true }
-        waitUntil { turn }
+    /// ⌘↑ the way the app gets it: through the main menu's key equivalents, whose items ask the window.
+    @discardableResult
+    private func commandUp(_ s: Setup) throws -> Bool {
+        // In the search field ⌘↑ belongs to its text; the key is the list's.
+        focusList(s)
+        let menu = MainMenu.build()
+        func target(_ menu: NSMenu) {
+            for item in menu.items {
+                if item.action != nil { item.target = s.window }
+                if let sub = item.submenu { target(sub) }
+            }
+        }
+        target(menu)
+        let up = String(UnicodeScalar(NSUpArrowFunctionKey)!)
+        let event = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.command, .numericPad, .function], timestamp: 0,
+            windowNumber: s.window.window?.windowNumber ?? 0, context: nil, characters: up, charactersIgnoringModifiers: up,
+            isARepeat: false, keyCode: 126))
+        return menu.performKeyEquivalent(with: event)
     }
 
     private func menuItem(_ action: Selector) -> NSMenuItem {
@@ -268,12 +285,13 @@ final class SearchTests: XCTestCase {
     func testEscRightAfterTheTypingNeverStartsASearch() throws {
         let s = try setup()
         let scans = s.model.scansStartedForTests
+        let turns = s.model.searchStartTurnsForTests
         try search("rech", in: s)
         XCTAssertNotNil(s.model.searchState)
         try fieldCommand(#selector(NSResponder.cancelOperation(_:)), in: s)
         XCTAssertNil(s.model.searchState)
-        // The model's pause after the typing has run its course.
-        waitForSearchStartTurn()
+        // The model's pause after the typing has run its course: its turn came, and started nothing.
+        waitUntil { s.model.searchStartTurnsForTests == turns + 1 }
         XCTAssertNil(s.model.searchState)
         XCTAssertEqual(s.model.scansStartedForTests, scans, "no scan started after Esc")
         XCTAssertEqual(s.model.liveScansForTests, 0)
@@ -302,12 +320,15 @@ final class SearchTests: XCTestCase {
         s.window.moveToTrash(nil)
         waitUntil { s.services.isSettled && !s.exists("rechnung.txt") }
         waitUntil { !s.keys.contains("rechnung.txt") }
-        let loads = s.model.deliveriesForTests
+        waitUntil { s.model.state == .loaded }
+        let token = s.model.loadToken
         focusList(s)
         try press("\u{1B}", code: 53, in: s)
         XCTAssertNil(s.model.searchState)
-        // A read that came after Esc, and the row is not there.
-        waitUntil { s.model.deliveriesForTests > loads && s.model.state == .loaded && s.keys == ["a", "c", "d"] }
+        // At once, before the run loop turns: a read of the start folder began with the end of the search, not the
+        // folder's own watcher some time later.
+        XCTAssertEqual(s.model.loadToken, token + 1, "the end of the search reads the start folder")
+        waitUntil { s.model.state == .loaded && s.keys == ["a", "c", "d"] }
     }
 
     // MARK: - Step 2: every way a search ends
@@ -338,12 +359,28 @@ final class SearchTests: XCTestCase {
         assertEnded(s, at: s.start.deletingLastPathComponent())
     }
 
-    func testTheEnclosingFolderWithoutAChosenHitEndsTheSearch() throws {
+    func testCommandUpInAFolderWindowGoesUp() throws {
+        let s = try setup()
+        XCTAssertTrue(try commandUp(s))
+        s.window.waitForRows(of: s.start.deletingLastPathComponent())
+        XCTAssertEqual(s.list.selectedItems.map(\.key), ["s"], "the folder it came from is chosen")
+    }
+
+    func testCommandUpInASearchWithNoHitChosenEndsItAndGoesUp() throws {
         let s = try setup()
         try search("rech", in: s)
         waitForHits(Self.hits, of: "rech", in: s)
         XCTAssertEqual(s.list.selectedItems.count, 0)
-        s.window.goToEnclosingFolder(nil)
+        XCTAssertTrue(try commandUp(s))
+        assertEnded(s, at: s.start.deletingLastPathComponent())
+    }
+
+    func testCommandUpInASearchWithTwoHitsChosenEndsItAndGoesUp() throws {
+        let s = try setup()
+        try search("rech", in: s)
+        waitForHits(Self.hits, of: "rech", in: s)
+        s.list.showSelection(["a/rechts.txt", "rechnung.txt"])
+        XCTAssertTrue(try commandUp(s))
         assertEnded(s, at: s.start.deletingLastPathComponent())
     }
 
@@ -542,7 +579,7 @@ final class SearchTests: XCTestCase {
         waitForNothingRunning(s)
     }
 
-    func testCommandUpShowsTheChosenHitsFolderAndWithoutOneGoesUp() throws {
+    func testCommandUpWithOneHitChosenShowsItsFolder() throws {
         let s = try setup()
         try search("rech", in: s)
         waitForHits(Self.hits, of: "rech", in: s)
@@ -552,7 +589,7 @@ final class SearchTests: XCTestCase {
         XCTAssertFalse(s.window.validateMenuItem(show), "two hits chosen")
         s.list.showSelection(["a/rechts.txt"])
         XCTAssertTrue(s.window.validateMenuItem(show))
-        s.window.goToEnclosingFolder(nil)
+        XCTAssertTrue(try commandUp(s))
         s.window.waitForRows(of: s.url("a"))
         XCTAssertNil(s.model.searchState)
         waitUntil { s.list.selectedItems.map(\.key) == ["rechts.txt"] }
@@ -591,9 +628,12 @@ final class SearchTests: XCTestCase {
 
     func testStatusWhileTheScanHasNotAnsweredIsNeverNoneFound() throws {
         let s = try setup()
+        let scans = s.model.scansStartedForTests
         s.reader.arm("s")
         try search("zzz", in: s)
         waitUntil { s.reader.isHolding }
+        // The held read is the scan's: it had started, and it has not answered.
+        XCTAssertEqual(s.model.scansStartedForTests, scans + 1)
         XCTAssertEqual(s.model.searchState?.phase, .starting)
         XCTAssertEqual(statusText(s), "Es wird gesucht …")
         XCTAssertNil(s.list.messageText, "nothing is said in the list before the first answer")
@@ -601,6 +641,29 @@ final class SearchTests: XCTestCase {
         waitUntil { s.model.searchState?.phase == .finished }
         XCTAssertEqual(statusText(s), "Keiner gefunden")
         XCTAssertEqual(s.list.messageText, "Nichts gefunden. Esc beendet die Suche.")
+    }
+
+    func testANewTextNeverShowsTheOldTextsHitCountAsItsOwn() throws {
+        let s = try setup()
+        try search("rech", in: s)
+        waitForHits(Self.hits, of: "rech", in: s)
+        s.list.showSelection(["rechnung.txt"])
+        s.reader.arm("a")
+        try typeIntoField("ts", in: s)
+        // The new scan waits in "a": nothing delivered yet, the old rows still stand.
+        waitUntil {
+            s.reader.isHolding && s.model.searchState?.text == "rechts"
+        }
+        let state = try XCTUnwrap(s.model.searchState)
+        XCTAssertEqual(state.hits, 4, "the rows are still the old text's")
+        XCTAssertNotEqual(state.phase, .finished)
+        XCTAssertFalse(statusText(s).contains("Treffer"), statusText(s))
+        XCTAssertFalse(statusText(s).contains("ausgewählt"), statusText(s))
+        XCTAssertNil(s.list.messageText)
+        XCTAssertEqual(s.window.window?.title, "Suche „rechts“ in s")
+        s.reader.release()
+        waitForHits(["a/rechts.txt"], of: "rechts", in: s)
+        XCTAssertEqual(statusText(s), "1 Treffer")
     }
 
     func testStatusWhileSearchingNamesTheFoldersRead() throws {
@@ -760,5 +823,70 @@ final class SearchTests: XCTestCase {
         drainMainQueue()
         XCTAssertNil(s.list.statusBar.messageText, "it is still a hit")
         XCTAssertEqual(s.model.selection, ["a/rechts neu.txt"])
+    }
+
+    // MARK: - Fix round 1
+
+    func testOrtNamesTheStartFolderAsTheTitleAndThePathBarDo() throws {
+        let s = try setup(startName: "Schreibtisch")
+        try search("rech", in: s)
+        waitForHits(Self.hits, of: "rech", in: s)
+        waitUntil { s.window.window?.title == "Suche „rech“ in Schreibtisch" }
+        let column = try XCTUnwrap(s.list.table.tableColumns.firstIndex { $0.identifier.rawValue == "location" })
+        let row = try XCTUnwrap(s.row("rechnung.txt"))
+        func place() -> String? { (s.list.table.view(atColumn: column, row: row, makeIfNecessary: true) as? TextCellView)?.text }
+        waitUntil { place() == "Schreibtisch" }
+        // The parts below the start folder are the folders' names on disk.
+        let deep = try XCTUnwrap(s.row("a/b/rechnung2.txt"))
+        XCTAssertEqual((s.list.table.view(atColumn: column, row: deep, makeIfNecessary: true) as? TextCellView)?.text, "a › b")
+    }
+
+    func testWithTheFieldOpenAndEmptyTheListKeepsItsFilterKeys() throws {
+        let s = try setup()
+        focusList(s)
+        try press("r", code: 15, in: s)
+        try press("e", code: 14, in: s)
+        XCTAssertEqual(s.model.filter, "re")
+        s.window.find(nil)
+        XCTAssertNil(s.model.searchState, "an empty field is no search")
+        focusList(s)
+        try press("\u{7F}", code: 51, in: s)
+        XCTAssertEqual(s.model.filter, "r", "the Rücktaste shortens the filter")
+        try press("\u{1B}", code: 53, in: s)
+        XCTAssertEqual(s.model.filter, "", "Esc clears the filter, and only that")
+        XCTAssertTrue(s.window.pathBar.isSearchShown)
+        try press("\u{1B}", code: 53, in: s)
+        XCTAssertFalse(s.window.pathBar.isSearchShown, "Esc with no filter left closes the field")
+        XCTAssertNil(s.model.searchState)
+    }
+
+    func testARowOfAHitTellsVoiceOverWhereItIs() throws {
+        let s = try setup()
+        func label(_ key: String) throws -> String {
+            let row = try XCTUnwrap(s.row(key))
+            return try XCTUnwrap((s.list.table.rowView(atRow: row, makeIfNecessary: true) as? FileRowView)?.accessibilityLabel())
+        }
+        XCTAssertFalse(try label("rechnung.txt").contains(", in "), "a row of a folder says no place")
+        try search("rech", in: s)
+        waitForHits(Self.hits, of: "rech", in: s)
+        let deep = try label("a/b/rechnung2.txt")
+        let direct = try label("rechnung.txt")
+        XCTAssertTrue(deep.hasSuffix(", in a › b"), deep)
+        XCTAssertTrue(direct.hasSuffix(", in s"), direct)
+    }
+
+    func testAFolderThatMovesWhileSearchingKeepsTheFoldersOwnSelection() throws {
+        let s = try setup()
+        s.list.showSelection(["c"])
+        try search("rech", in: s)
+        waitForHits(Self.hits, of: "rech", in: s)
+        s.list.showSelection(["a/rechts.txt"])
+        let moved = s.start.deletingLastPathComponent().appendingPathComponent("s2")
+        try FileManager.default.moveItem(at: s.start, to: moved)
+        s.window.follow(from: s.start, to: moved)
+        s.window.waitForRows(of: moved)
+        XCTAssertNil(s.model.searchState)
+        waitUntil { s.list.selectedItems.map(\.key) == ["c"] }
+        waitForNothingRunning(s)
     }
 }

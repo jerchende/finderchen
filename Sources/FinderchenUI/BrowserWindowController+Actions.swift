@@ -189,7 +189,7 @@ extension BrowserWindowController {
     @objc func goForward(_ sender: Any?) { step(.forward) }
 
     @objc func goToEnclosingFolder(_ sender: Any?) {
-        // One hit chosen: ⌘↑ shows its folder, as the menu entry does (both carry the key).
+        // One hit chosen: ⌘↑ shows its folder ("Im Ordner zeigen" has no key of its own, so the key is not taken twice).
         if model.searchState != nil, list.selectedItems.count == 1 {
             showInFolder(sender)
             return

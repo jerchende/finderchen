@@ -24,6 +24,8 @@ extension BrowserWindowController {
     /// of the place follows, the older ones are left as they are.
     func follow(from old: URL, to new: URL) {
         guard old.contains(model.requestedFolder) else { return }
+        // A search ends first: the selection to keep is the folder's own, not that of the hits.
+        endSearchForNavigation()
         let target = Self.relocated(model.requestedFolder, from: old, to: new)
         let settled = model.requestedFolder.isSamePlace(as: model.folder)
         // A visit that is still opening is one visit, whichever place it ends up at.

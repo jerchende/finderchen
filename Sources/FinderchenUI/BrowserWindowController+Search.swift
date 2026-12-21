@@ -33,17 +33,22 @@ extension BrowserWindowController {
     }
 
     /// A key of the list while the field is open: typing goes to the field and the focus with it, the Rücktaste
-    /// shortens its text, Esc ends the search. True when the key was taken.
+    /// shortens its text, Esc ends the search. While the field is empty there is no search, and the Rücktaste and
+    /// Esc are the list's own (they shorten and clear the filter); Esc with no filter left closes the field. True
+    /// when the key was taken.
     func searchKey(_ key: FileListController.SearchKey) -> Bool {
         guard pathBar.isSearchShown else { return false }
         let field = pathBar.searchField
+        let hasText = !field.stringValue.isEmpty
         switch key {
         case let .text(text):
             window?.makeFirstResponder(field)
             field.append(text)
         case .backspace:
-            if !field.stringValue.isEmpty { field.replace(with: String(field.stringValue.dropLast())) }
+            guard hasText else { return false }
+            field.replace(with: String(field.stringValue.dropLast()))
         case .escape:
+            if !hasText, !model.filter.isEmpty { return false }
             endSearchByUser()
         }
         return true

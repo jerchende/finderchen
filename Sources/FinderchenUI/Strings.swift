@@ -126,8 +126,9 @@ enum Strings {
 
     // File list: VoiceOver
     static let accessibilityList = "Dateiliste"
-    static func accessibilityRow(name: String, modified: String, size: String, kind: String) -> String {
-        "\(name), \(kind), \(size), geändert \(modified)"
+    /// A hit also says where it is (`location`); a row of a folder does not.
+    static func accessibilityRow(name: String, modified: String, size: String, kind: String, location: String? = nil) -> String {
+        "\(name), \(kind), \(size), geändert \(modified)" + (location.map { ", in \($0)" } ?? "")
     }
 
     // Context menu and opening
@@ -269,7 +270,8 @@ extension Strings {
         switch state.phase {
         case .starting, .searching:
             var details: [String] = []
-            if state.hits > 0 { details.append(hitCount(state.hits)) }
+            // The rows of the text before are not hits of this one.
+            if state.hits > 0, state.showsHitsOfText { details.append(hitCount(state.hits)) }
             if state.foldersRead > 0 { details.append(foldersRead(state.foldersRead)) }
             text = "Es wird gesucht …" + (details.isEmpty ? "" : " " + details.joined(separator: ", "))
         case .finished:

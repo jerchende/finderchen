@@ -30,8 +30,11 @@ extension BrowserWindowController {
         let known = services.names.names(for: [shown], slot: nameSlots.title) { [weak self] names in
             guard let self, let current = self.titleFolder, current.isSamePlace(as: shown) else { return }
             self.window?.title = self.titleText(for: names[0])
+            self.list.startFolderName = names[0]
         }
         window?.title = titleText(for: known[0])
+        // The "Ort" of a hit directly in the start folder names it as the title and the path bar do.
+        list.startFolderName = known[0]
     }
 
     private func titleText(for folderName: String) -> String {

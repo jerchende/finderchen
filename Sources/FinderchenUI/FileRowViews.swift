@@ -65,6 +65,8 @@ final class FileRowView: NSTableRowView {
     static let identifier = NSUserInterfaceItemIdentifier("fileRow")
 
     var item: FileItem?
+    /// The place of a hit below the start folder, as the column "Ort" shows it; `nil` in a folder.
+    var place: ((FileItem) -> String?)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -81,7 +83,8 @@ final class FileRowView: NSTableRowView {
             name: FileNames.shown(item.displayName),
             modified: Formatters.date(item.modified, now: Date()),
             size: Formatters.size(item.size),
-            kind: FileKinds.name(for: item))
+            kind: FileKinds.name(for: item),
+            location: place?(item))
     }
 }
 

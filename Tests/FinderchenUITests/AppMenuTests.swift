@@ -23,7 +23,7 @@ final class AppMenuTests: XCTestCase {
             ("Vorschau", "y", .command),
             ("Festplattenvollzugriff …", "", []),
             ("Suchen", "f", .command),
-            ("Im Ordner zeigen", String(UnicodeScalar(NSUpArrowFunctionKey)!), .command),
+            ("Im Ordner zeigen", "", []),
         ]
         for (title, key, modifiers) in expected {
             let item = items.first { $0.title == title }
@@ -43,5 +43,15 @@ final class AppMenuTests: XCTestCase {
         XCTAssertEqual(find.action, #selector(BrowserActions.find(_:)))
         let show = try XCTUnwrap(file.items.first { $0.title == "Im Ordner zeigen" })
         XCTAssertEqual(show.action, #selector(BrowserActions.showInFolder(_:)))
+    }
+
+    func testNoTwoItemsShareAKeyEquivalent() {
+        var seen: [String: String] = [:]
+        for item in allItems(MainMenu.build()) where !item.keyEquivalent.isEmpty {
+            let mask = item.keyEquivalentModifierMask.intersection(.deviceIndependentFlagsMask).rawValue
+            let id = "\(item.keyEquivalent.unicodeScalars.map(\.value))/\(mask)"
+            if let other = seen[id] { XCTFail("\(item.title) and \(other) share a key equivalent") }
+            seen[id] = item.title
+        }
     }
 }

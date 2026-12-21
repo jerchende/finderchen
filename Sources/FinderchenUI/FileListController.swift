@@ -620,6 +620,10 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             created.identifier = FileRowView.identifier
             return created
         }()
+        view.place = { [weak self] item in
+            guard let self, self.showsLocation else { return nil }
+            return self.locationText(of: item)
+        }
         view.item = row < items.count ? items[row] : nil
         return view
     }
@@ -660,11 +664,21 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         }
     }
 
+    /// The name the window shows the start folder by (its title and path bar); the "Ort" of a hit directly in it.
+    /// Until the window knows it, the folder's name on disk.
+    var startFolderName: String? {
+        didSet {
+            guard startFolderName != oldValue, showsLocation else { return }
+            let column = table.column(withIdentifier: Self.identifier(of: .location))
+            if column >= 0 { table.reloadData(forRowIndexes: IndexSet(integersIn: 0..<table.numberOfRows), columnIndexes: [column]) }
+        }
+    }
+
     /// "a › b" for a hit in "a/b" below the start folder, the name of the start folder for a hit directly in it.
     func locationText(of item: FileItem) -> String {
         let start = model.folder.standardizedFileURL
-        let name = start.path == "/" ? "/" : start.lastPathComponent
-        return Strings.hitLocation(item.location.split(separator: "/").map(String.init), startFolder: FileNames.shown(name))
+        let name = startFolderName ?? FileNames.shown(start.path == "/" ? "/" : start.lastPathComponent)
+        return Strings.hitLocation(item.location.split(separator: "/").map(String.init), startFolder: name)
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {

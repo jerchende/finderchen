@@ -82,8 +82,9 @@ enum MainMenu {
         add(menu, Strings.rename, #selector(BrowserActions.renameSelection(_:)), "r", [.command, .shift])
         menu.addItem(.separator())
         add(menu, Strings.find, #selector(BrowserActions.find(_:)), "f")
-        // On while one hit is chosen in a search; ⌘↑ then shows its folder, else it goes up as before.
-        add(menu, Strings.showInFolder, #selector(BrowserActions.showInFolder(_:)), functionKey(NSUpArrowFunctionKey))
+        // No key of its own: ⌘↑ belongs to "Übergeordneter Ordner", which shows the folder of a chosen hit. A second
+        // item with the key would take it even while disabled.
+        add(menu, Strings.showInFolder, #selector(BrowserActions.showInFolder(_:)))
         menu.addItem(.separator())
         add(menu, Strings.copyPath, #selector(BrowserActions.copyPath(_:)), "c", [.command, .option])
         add(menu, Strings.moveToTrash, #selector(BrowserActions.moveToTrash(_:)), "\u{8}")
