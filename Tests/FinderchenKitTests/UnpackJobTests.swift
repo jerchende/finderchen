@@ -357,7 +357,12 @@ final class UnpackJobTests: XCTestCase {
         XCTAssertThrowsError(try whole.withoutAttributeFiles(isMarked: false) { _ in false }) {
             XCTAssertEqual($0 as? ArchiveRefusal.Reason, .attributeName("._X"))
         }
-        for alone in [[A.file("o/._y")], [A.file("y"), A.file("o/._y")], [A.file("y"), A.folder("._y/")]] {
+        // A folder is no attributes, and `y` takes its name with or without the mark.
+        for isMarked in [false, true] {
+            XCTAssertThrowsError(
+                try plan([A.file("y"), A.folder("._y/")]).withoutAttributeFiles(isMarked: isMarked) { _ in true })
+        }
+        for alone in [[A.file("o/._y")], [A.file("y"), A.file("o/._y")]] {
             XCTAssertThrowsError(try plan(alone).withoutAttributeFiles(isMarked: true) { _ in true })
             XCTAssertEqual(
                 try plan(alone).withoutAttributeFiles(isMarked: false) { _ in true }.items.count, try plan(alone).items.count)
