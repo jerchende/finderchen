@@ -630,6 +630,22 @@ final class ArchiveCommandTests: XCTestCase {
         XCTAssertEqual(try s.entries("neu.zip"), ["neu.txt"])
     }
 
+    /// The selection of the click goes by the new name of an item that was being renamed, so that the result is still
+    /// selected when the list shows the new name (staging the rename's own selection through the window is not
+    /// possible without a real field).
+    func testTheSelectionOfTheClickFollowsARenameThatWasOpen() {
+        var hit = file("x.txt")
+        hit.location = "sub"
+        var renamed = hit
+        renamed.name = "neu.txt"
+        XCTAssertEqual(
+            BrowserWindowController.selection(["sub/x.txt", "y.txt"], after: [hit], became: [renamed]), ["sub/neu.txt", "y.txt"])
+        XCTAssertEqual(
+            BrowserWindowController.selection(["y.txt"], after: [file("x.txt")], became: [{ var item = file("x.txt"); item.name = "neu.txt"; return item }()]),
+            ["y.txt"], "a row that was not chosen stays out")
+        XCTAssertEqual(BrowserWindowController.selection(["x.txt"], after: [file("x.txt")], became: [file("x.txt")]), ["x.txt"])
+    }
+
     func testASourceThatCannotBeReadAsksAndSkippingSaysNoArchiveWasMade() throws {
         let s = try setup(files: ["x.txt"])
         XCTAssertEqual(chmod(s.url("x.txt").path, 0), 0)

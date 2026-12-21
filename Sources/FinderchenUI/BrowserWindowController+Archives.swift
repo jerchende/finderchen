@@ -165,7 +165,7 @@ extension BrowserWindowController {
     // MARK: - The result
 
     /// The selection at the click, where an item that was being renamed goes by its new name.
-    private static func selection(_ selected: Set<String>, after old: [FileItem], became new: [FileItem]) -> Set<String> {
+    static func selection(_ selected: Set<String>, after old: [FileItem], became new: [FileItem]) -> Set<String> {
         var result = selected
         for (before, after) in zip(old, new) where before.key != after.key && result.remove(before.key) != nil {
             result.insert(after.key)
