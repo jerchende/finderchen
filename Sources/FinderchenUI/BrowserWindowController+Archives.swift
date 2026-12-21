@@ -132,20 +132,21 @@ extension BrowserWindowController {
 
     /// Which of the archives for the default program are still the files that were looked at, and whether the user
     /// wants so many opened (the question for many files, from the same number on). The look at the files is made
-    /// off the main thread. A window that is closed, or closes while the question is open, asks nobody: the archives
-    /// are then not opened and the text says why.
+    /// off the main thread, before the question and once more after a yes, since the question may wait long. A window
+    /// that is closed, or closes while the question is open, asks nobody: the archives are then not opened and the
+    /// text says why. The window is held weakly while waiting.
     private static func decideOpening(_ wanted: [URL], ids: [String: ArchiveIdentity], window: BrowserWindowController?) async
         -> ArchiveOpening
     {
-        let looked = await Task.detached { wanted.map { ($0, ArchiveIdentity.isStillThere($0.path, as: ids[$0.path])) } }.value
+        let box = WeakWindow(window)
         var plan = ArchiveOpening()
-        let same = looked.filter(\.1).map(\.0)
-        plan.changed = looked.filter { !$0.1 }.map(\.0)
+        var same: [URL] = []
+        for (archive, there) in await look(wanted, ids) { if there { same.append(archive) } else { plan.changed.append(archive) } }
         guard same.count > openLimit else {
             plan.open = same
             return plan
         }
-        guard let window, !window.isClosed else {
+        guard let window = box.window, !window.isClosed else {
             plan.closed = same
             return plan
         }
@@ -164,11 +165,27 @@ extension BrowserWindowController {
             }
         }
         switch answer {
-        case .yes: plan.open = same
+        case .yes:
+            // The question may have waited long: only what still is that file is opened.
+            for (archive, there) in await look(same, ids) { if there { plan.open.append(archive) } else { plan.changed.append(archive) } }
         case .no: plan.declined = same
         case .windowClosed: plan.closed = same
         }
         return plan
+    }
+
+    /// Looks at the files on a global queue, not on the main thread and not on a thread of Swift's shared pool.
+    private static func look(_ archives: [URL], _ ids: [String: ArchiveIdentity]) async -> [(URL, Bool)] {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: archives.map { ($0, ArchiveIdentity.isStillThere($0.path, as: ids[$0.path])) })
+            }
+        }
+    }
+
+    private final class WeakWindow {
+        weak var window: BrowserWindowController?
+        init(_ window: BrowserWindowController?) { self.window = window }
     }
 
     private enum OpeningAnswer { case yes, no, windowClosed }

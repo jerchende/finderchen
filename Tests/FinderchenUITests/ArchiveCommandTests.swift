@@ -389,9 +389,6 @@ final class ArchiveCommandTests: XCTestCase {
         XCTAssertEqual(
             unpack("a.zip", .locked), "Der Ordner, in dem „a.zip“ liegt, ist gesperrt. Darin lässt sich nichts entpacken.")
         XCTAssertEqual(
-            unpack("Fotos", .locked),
-            "Der Ordner, in dem „Fotos“ abgelegt werden sollte, ist gesperrt. Von diesem Archiv wurde nichts abgelegt.")
-        XCTAssertEqual(
             pack("Archiv.zip", .gone), "Den Ordner, in dem „Archiv.zip“ entstehen sollte, gibt es nicht mehr. Das Archiv wurde nicht angelegt.")
         // Names with line breaks and bidi characters go through the shared function in every text.
         XCTAssertEqual(pack("A\nb\u{202E}.zip", .gone), "Den Ordner, in dem „A\u{FFFD}b\u{FFFD}.zip“ entstehen sollte, gibt es nicht mehr. Das Archiv wurde nicht angelegt.")
@@ -1129,7 +1126,7 @@ final class ArchiveCommandTests: XCTestCase {
         waitUntil { s.opened.urls == [s.url("f.zip")] }
         XCTAssertEqual(
             s.message,
-            "„f.zip“ ist verschlüsselt und wird mit dem Standardprogramm geöffnet. „e.zip“ hat sich inzwischen verändert und wird deshalb nicht geöffnet. Entpackt wurde es nicht: Es ist verschlüsselt oder mit einem Verfahren gepackt, das finderchen nicht kann.")
+            "„f.zip“ ist verschlüsselt und wird mit dem Standardprogramm geöffnet. „e.zip“ hat sich inzwischen verändert und wird deshalb nicht geöffnet. Entpackt wurde es nicht: Es war verschlüsselt oder mit einem Verfahren gepackt, das finderchen nicht kann.")
     }
 
     // MARK: - Round 2
@@ -1192,6 +1189,10 @@ final class ArchiveCommandTests: XCTestCase {
         s.idle()
         XCTAssertEqual(asked, 0, "a closed window asks nobody")
         XCTAssertTrue(s.opened.urls.isEmpty)
+        waitUntil { !s.manager.lostMessages.isEmpty }
+        XCTAssertTrue(
+            s.manager.lostMessages.first?.hasPrefix("11 Archive wurden nicht geöffnet, weil das Fenster geschlossen wurde") ?? false,
+            s.manager.lostMessages.first ?? "nil")
         XCTAssertEqual(s.names().count, 11)
     }
 
@@ -1208,11 +1209,17 @@ final class ArchiveCommandTests: XCTestCase {
         answer?(true)
         s.idle()
         XCTAssertTrue(s.opened.urls.isEmpty)
+        waitUntil { !s.manager.lostMessages.isEmpty }
+        XCTAssertTrue(
+            s.manager.lostMessages.first?.hasPrefix("11 Archive wurden nicht geöffnet, weil das Fenster geschlossen wurde") ?? false,
+            s.manager.lostMessages.first ?? "nil")
     }
 
     func testTheTextsOfArchivesThatAreNotOpenedSayWhyTheyAreNotUnpackedEither() {
         let why = " Entpackt wurde es nicht: Es ist verschlüsselt oder mit einem Verfahren gepackt, das finderchen nicht kann."
         let whyMany = " Entpackt wurden sie nicht: Sie sind verschlüsselt oder mit einem Verfahren gepackt, das finderchen nicht kann."
+        let was = " Entpackt wurde es nicht: Es war verschlüsselt oder mit einem Verfahren gepackt, das finderchen nicht kann."
+        let wereMany = " Entpackt wurden sie nicht: Sie waren verschlüsselt oder mit einem Verfahren gepackt, das finderchen nicht kann."
         XCTAssertEqual(
             Strings.notOpenedWindowClosed([url("a.zip")]), "„a.zip“ wurde nicht geöffnet, weil das Fenster geschlossen wurde." + why)
         XCTAssertEqual(
@@ -1221,7 +1228,14 @@ final class ArchiveCommandTests: XCTestCase {
         XCTAssertEqual(Strings.notOpenedDeclined([url("a.zip")]), "„a.zip“ wurde auf deinen Wunsch nicht geöffnet." + why)
         XCTAssertEqual(
             Strings.notOpenedChanged([url("a.zip")]),
-            "„a.zip“ hat sich inzwischen verändert und wird deshalb nicht geöffnet." + why)
+            "„a.zip“ hat sich inzwischen verändert und wird deshalb nicht geöffnet." + was)
+        XCTAssertEqual(Strings.notOpenedChanged([url("a.zip")]), "„a.zip“ hat sich inzwischen verändert und wird deshalb nicht geöffnet." + was)
+        XCTAssertEqual(
+            Strings.notOpenedChanged([url("a.zip"), url("b.zip")]),
+            "2 Archive haben sich inzwischen verändert und werden deshalb nicht geöffnet: „a.zip“ und „b.zip“." + wereMany)
+        XCTAssertEqual(
+            Strings.notOpenedDeclined([url("a.zip"), url("b.zip")]),
+            "2 Archive wurden auf deinen Wunsch nicht geöffnet: „a.zip“ und „b.zip“." + whyMany)
         let end = JobEnd(.unpack, requested: [url("a.zip")], outcome: unpackEndOutcome(refused: [refusal("a.zip", .encrypted)]),
                          opening: ArchiveOpening(closed: [url("a.zip")]))
         XCTAssertEqual(end.status, "„a.zip“ wurde nicht geöffnet, weil das Fenster geschlossen wurde." + why)
@@ -1296,5 +1310,26 @@ final class ArchiveCommandTests: XCTestCase {
         s.idle()
         waitUntil { s.selected == ["x.zip"] }
         XCTAssertEqual(s.window.model.filter, "")
+    }
+
+    func testAnArchiveReplacedWhileTheQuestionIsOpenIsNotOpened() throws {
+        let (s, names) = try manyEncrypted(11)
+        var answer: ((Bool) -> Void)?
+        s.window.confirmOpeningArchives = { _, reply in answer = reply }
+        s.select(Set(names))
+        XCTAssertTrue(perform(unpackItem, in: s))
+        waitUntil { answer != nil }
+        try FileManager.default.removeItem(at: s.url("e5.zip"))
+        try TestZip.bytes([TestZip.Entry(name: "x", flags: 1)]).write(to: s.url("e5.zip"))
+        answer?(true)
+        waitUntil { s.opened.urls.count == 10 }
+        s.idle()
+        XCTAssertFalse(s.opened.urls.contains(s.url("e5.zip")))
+        XCTAssertTrue(
+            s.message?.contains("„e5.zip“ hat sich inzwischen verändert und wird deshalb nicht geöffnet.") ?? false, s.message ?? "nil")
+    }
+
+    func testTheVolumeNameOfTheEjectRefusalIsOneShortLine() {
+        XCTAssertEqual(Strings.volumeInUse("St\nick", by: .packing), "„St\u{FFFD}ick“ wird noch zum Packen benutzt.")
     }
 }

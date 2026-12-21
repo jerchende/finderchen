@@ -208,7 +208,7 @@ enum Strings {
         case .packing: purpose = "zum Packen"
         case .unpacking: purpose = "zum Entpacken"
         }
-        return "\u{201E}\(name)\u{201C} wird noch \(purpose) benutzt."
+        return "\(entry(name)) wird noch \(purpose) benutzt."
     }
 }
 
@@ -927,15 +927,21 @@ extension Strings {
     /// Archives that go to the default program but are not the ones that were looked at any more.
     static func notOpenedChanged(_ urls: [URL]) -> String {
         if urls.count == 1 {
-            return "\(named(urls[0])) hat sich inzwischen verändert und wird deshalb nicht geöffnet." + notUnpackedWhy(1)
+            return "\(named(urls[0])) hat sich inzwischen verändert und wird deshalb nicht geöffnet." + notUnpackedWhy(1, past: true)
         }
         return "\(archives(urls.count)) haben sich inzwischen verändert und werden deshalb nicht geöffnet: \(listed(urls))."
-            + notUnpackedWhy(urls.count)
+            + notUnpackedWhy(urls.count, past: true)
     }
 
-    /// Why an archive for the default program was not unpacked: said where it is not opened either.
-    private static func notUnpackedWhy(_ count: Int) -> String {
-        count == 1
+    /// Why an archive for the default program was not unpacked: said where it is not opened either. Of an archive
+    /// that changed, the reason is about the file that was looked at, not the one lying there now: past tense.
+    private static func notUnpackedWhy(_ count: Int, past: Bool = false) -> String {
+        if past {
+            return count == 1
+                ? " Entpackt wurde es nicht: Es war verschlüsselt oder mit einem Verfahren gepackt, das finderchen nicht kann."
+                : " Entpackt wurden sie nicht: Sie waren verschlüsselt oder mit einem Verfahren gepackt, das finderchen nicht kann."
+        }
+        return count == 1
             ? " Entpackt wurde es nicht: Es ist verschlüsselt oder mit einem Verfahren gepackt, das finderchen nicht kann."
             : " Entpackt wurden sie nicht: Sie sind verschlüsselt oder mit einem Verfahren gepackt, das finderchen nicht kann."
     }
@@ -1079,13 +1085,10 @@ extension Strings {
                 ? "Für \(name) fand sich kein freier Name." + nothingMade
                 : "Für \(name) fand sich kein freier Name. Das Archiv dazu wurde nicht entpackt."
         case (.made, .readOnlyVolume): return "\(name) lässt sich nicht anlegen: Das Laufwerk kann nur gelesen werden." + nothingMade
-        case (.made, .locked):
-            return packing
-                ? "Der Ordner, in dem \(name) entstehen sollte, ist gesperrt." + nothingMade
-                : "Der Ordner, in dem \(name) abgelegt werden sollte, ist gesperrt." + nothingMade
-        case (.made, .gone):
-            let verb = packing ? "entstehen" : "abgelegt werden"
-            return "Den Ordner, in dem \(name) \(verb) sollte, gibt es nicht mehr." + nothingMade
+        // Placing a result names the archive (`.archive`), never the result: these two only come with packing.
+        case (.made, .locked) where packing: return "Der Ordner, in dem \(name) entstehen sollte, ist gesperrt." + nothingMade
+        case (.made, .gone) where packing:
+            return "Den Ordner, in dem \(name) entstehen sollte, gibt es nicht mehr." + nothingMade
         case (.made, .other(0)):
             return "Beim Schreiben von \(name) ist etwas schiefgegangen. Ein anderes Programm hat vielleicht etwas daran verändert." + nothingMade
         case (.made, _): return reasonMessage(for: failure, file: name, reading: false) + nothingMade
