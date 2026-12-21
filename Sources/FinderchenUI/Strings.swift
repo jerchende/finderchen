@@ -25,6 +25,7 @@ enum Strings {
     static func ejectNamed(_ name: String) -> String { "\u{201E}\(name)\u{201C} auswerfen" }
     static let closeWindow = "Fenster schließen"
     static let rename = "Umbenennen"
+    static let find = "Suchen"
 
     // Edit menu
     static let editMenu = "Bearbeiten"
@@ -96,6 +97,7 @@ enum Strings {
     static let columnModified = "Geändert"
     static let columnSize = "Größe"
     static let columnKind = "Art"
+    static let columnLocation = "Ort"
 
     // File list: dates and sizes
     static let today = "Heute"
@@ -130,6 +132,7 @@ enum Strings {
 
     // Context menu and opening
     static let showPackageContents = "Paketinhalt zeigen"
+    static let showInFolder = "Im Ordner zeigen"
     static let cancel = "Abbrechen"
     static func confirmOpen(_ count: Int) -> String { "Wirklich \(count) Objekte öffnen?" }
 
@@ -225,6 +228,74 @@ extension Strings {
     /// are not shown.
     static func hiddenByFilter(_ name: String) -> String { "\(quoted(name)) ist vom Filter verdeckt." }
     static func hiddenAsDotName(_ name: String) -> String { "\(quoted(name)) ist jetzt versteckt. ⇧⌘. zeigt es." }
+
+    // Search
+    static let searchField = "Suchen"
+    static let searchHelp = "Suchen (⌘F)"
+
+    /// The window title while searching: the text and the folder it is searched in.
+    static func searchTitle(text: String, folder: String) -> String { "Suche \(quoted(text)) in \(folder)" }
+
+    /// The text in the middle of the list when the search ended without a hit.
+    static let noHits = "Nichts gefunden. Esc beendet die Suche."
+
+    /// The place of a hit below the start folder: its folders from the top, joined with " › ".
+    static func hitLocation(_ folders: [String], startFolder: String) -> String {
+        folders.isEmpty ? startFolder : folders.map(FileNames.shown).joined(separator: " › ")
+    }
+
+    private static func hitCount(_ count: Int) -> String { count == 1 ? "1 Treffer" : "\(count) Treffer" }
+    private static func foldersRead(_ count: Int) -> String { count == 1 ? "1 Ordner gelesen" : "\(count) Ordner gelesen" }
+    private static func unreadableFolders(_ count: Int) -> String {
+        count == 1 ? "1 Ordner nicht lesbar" : "\(count) Ordner nicht lesbar"
+    }
+
+    /// 100000 as "100.000".
+    static func grouped(_ number: Int) -> String {
+        var digits = String(abs(number))
+        var parts: [String] = []
+        while digits.count > 3 {
+            parts.insert(String(digits.suffix(3)), at: 0)
+            digits = String(digits.dropLast(3))
+        }
+        parts.insert(digits, at: 0)
+        return (number < 0 ? "-" : "") + parts.joined(separator: ".")
+    }
+
+    /// The status bar while searching, in place of the counts. Each text is true in the case that shows it: nothing
+    /// says "keiner gefunden" before the first answer of the scan or while it still runs.
+    static func searchStatus(_ state: SearchState, selected: Int) -> String {
+        var text: String
+        switch state.phase {
+        case .starting, .searching:
+            var details: [String] = []
+            if state.hits > 0 { details.append(hitCount(state.hits)) }
+            if state.foldersRead > 0 { details.append(foldersRead(state.foldersRead)) }
+            text = "Es wird gesucht …" + (details.isEmpty ? "" : " " + details.joined(separator: ", "))
+        case .finished:
+            if state.hits == 0 {
+                text = "Keiner gefunden"
+            } else if selected >= 1 {
+                text = selectedCount(selected: selected, total: state.hits)
+            } else {
+                text = hitCount(state.hits)
+            }
+        case .capped:
+            text = "Bei \(grouped(state.hits)) Treffern angehalten. Ein genauerer Suchtext zeigt weniger."
+        case let .failed(error):
+            return switch error {
+            case .notFound: "Der Ordner, in dem gesucht wird, existiert nicht mehr."
+            case .noPermission: "Kein Zugriff auf den Ordner, in dem gesucht wird."
+            case .notAFolder: "Der Ordner, in dem gesucht wird, ist kein Ordner."
+            case .other: "Der Ordner, in dem gesucht wird, konnte nicht gelesen werden."
+            }
+        }
+        if state.unreadable > 0 { text += " (" + unreadableFolders(state.unreadable) + ")" }
+        return text
+    }
+
+    /// After the user renamed a hit so that it no longer fits the search: it left the list.
+    static func hitLeftSearch(_ name: String) -> String { "\(quoted(name)) passt nicht mehr zur Suche." }
 
     /// What the user typed as a name cannot be one.
     static func message(for problem: NameProblem, typed: String) -> String {

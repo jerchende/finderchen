@@ -9,6 +9,8 @@ enum ContextMenu {
         var open: (URL, [FileItem]) -> Void = { _, _ in }
         var openInNewWindow: (URL, [FileItem]) -> Void = { _, _ in }
         var showPackage: (URL, [FileItem]) -> Void = { _, _ in }
+        /// Without it the menu has no "Im Ordner zeigen"; the window has it only while searching.
+        var showInFolder: ((URL, [FileItem]) -> Void)?
         var preview: (URL, [FileItem]) -> Void = { _, _ in }
         var copyPath: (URL, [FileItem]) -> Void = { _, _ in }
         /// Without it the menu has no "Umbenennen".
@@ -23,6 +25,8 @@ enum ContextMenu {
         var paste: ((URL, [FileItem]) -> Void)?
         /// The same rule as in the main menu: whether commands that change files are on.
         var canChangeFiles: () -> Bool = { true }
+        /// The same rule as in the main menu: whether "Neuer Ordner" is on.
+        var canNewFolder: () -> Bool = { true }
         /// The same rule as in the main menu: whether "Einfügen" is on.
         var canPaste: () -> Bool = { true }
     }
@@ -52,6 +56,7 @@ enum ContextMenu {
                 case .package: add(Strings.showPackageContents, actions.showPackage)
                 case .file: break
                 }
+                if let showInFolder = actions.showInFolder { add(Strings.showInFolder, showInFolder) }
             }
             menu.addItem(.separator())
             add(Strings.preview, actions.preview)
@@ -59,7 +64,7 @@ enum ContextMenu {
         }
         guard !items.isEmpty else {
             addPaste()
-            if let newFolder = actions.newFolder { add(Strings.newFolder, newFolder).isEnabled = canChange }
+            if let newFolder = actions.newFolder { add(Strings.newFolder, newFolder).isEnabled = canChange && actions.canNewFolder() }
             add(Strings.copyPath, actions.copyPath)
             return menu
         }
@@ -76,7 +81,7 @@ enum ContextMenu {
         }
         if let newFolder = actions.newFolder {
             menu.addItem(.separator())
-            add(Strings.newFolder, newFolder).isEnabled = canChange
+            add(Strings.newFolder, newFolder).isEnabled = canChange && actions.canNewFolder()
         }
         return menu
     }

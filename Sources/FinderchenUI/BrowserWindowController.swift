@@ -122,6 +122,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     var freeSpaceToken = 0
     var pathBarFolder: URL?
     var titleFolder: URL?
+    /// The search text the window title names now.
+    var titledSearch: String?
+    /// Whether the last change of the model showed a search, and the folder it showed.
+    var wasSearching = false
+    var shownFolder: URL?
+    /// The user emptied the search text: the search ends, the field stays open for the next one.
+    var keepsSearchField = false
 
     static let standardSidebarWidth: Double = 200
     static let sidebarWidths: ClosedRange<Double> = 140...320
@@ -204,6 +211,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         pathBar.onSubmit = { [weak self] text in self?.submitPath(text) }
         pathBar.onEndEditing = { [weak self] in self?.pathEditingEnded() }
         wireDragging()
+        wireSearch()
 
         window.title = services.names.names(for: [folder], slot: nameSlots.title, resolved: { [weak self] names in
             if let self, self.titleFolder == nil { self.window?.title = names[0] }
@@ -223,6 +231,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     func windowWillClose(_ notification: Notification) {
         isClosed = true
+        // The scan and the watcher of a search stop with the window.
+        model.abandonSearch()
         // What was typed is renamed all the same; a failure is shown on another window.
         renameSession?.commitAndDetach()
         preview.windowWillClose()

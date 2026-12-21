@@ -19,6 +19,8 @@ import AppKit
     func moveToTrash(_ sender: Any?)
     func moveItemsHere(_ sender: Any?)
     func undoOperation(_ sender: Any?)
+    func find(_ sender: Any?)
+    func showInFolder(_ sender: Any?)
 }
 
 enum MainMenu {
@@ -78,6 +80,10 @@ enum MainMenu {
         add(menu, Strings.open, #selector(BrowserActions.openSelection(_:)), functionKey(NSDownArrowFunctionKey))
         add(menu, Strings.preview, #selector(BrowserActions.togglePreview(_:)), "y")
         add(menu, Strings.rename, #selector(BrowserActions.renameSelection(_:)), "r", [.command, .shift])
+        menu.addItem(.separator())
+        add(menu, Strings.find, #selector(BrowserActions.find(_:)), "f")
+        // On while one hit is chosen in a search; ⌘↑ then shows its folder, else it goes up as before.
+        add(menu, Strings.showInFolder, #selector(BrowserActions.showInFolder(_:)), functionKey(NSUpArrowFunctionKey))
         menu.addItem(.separator())
         add(menu, Strings.copyPath, #selector(BrowserActions.copyPath(_:)), "c", [.command, .option])
         add(menu, Strings.moveToTrash, #selector(BrowserActions.moveToTrash(_:)), "\u{8}")

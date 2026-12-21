@@ -59,7 +59,8 @@ final class StatusBar: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     /// "Filter: abc" chip plus "4 von 20", "3 von 20 ausgewählt" or "20 Objekte".
-    func update(filter: String, shown: Int, total: Int, selected: Int) {
+    /// While searching, `search` is the whole text of the counts' place; the filter is empty then.
+    func update(filter: String, shown: Int, total: Int, selected: Int, search: String? = nil) {
         // A new filter is the next action of the user.
         if filter != shownFilter {
             shownFilter = filter
@@ -67,7 +68,9 @@ final class StatusBar: NSView {
         }
         chip.isHidden = filter.isEmpty
         chip.text = filter.isEmpty ? "" : Strings.filterChip(filter)
-        if !filter.isEmpty {
+        if let search {
+            countLabel.stringValue = search
+        } else if !filter.isEmpty {
             countLabel.stringValue = Strings.filterCount(shown: shown, total: total)
         } else if selected >= 1 {
             countLabel.stringValue = Strings.selectedCount(selected: selected, total: total)

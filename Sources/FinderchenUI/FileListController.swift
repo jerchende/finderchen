@@ -27,6 +27,19 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     var onUserSelection: (() -> Void)?
     /// Called after the list has processed a change of the model.
     var onModelChange: ((FolderModel.Change) -> Void)?
+    /// A key of the list that belongs to the search field while it is open; true when the window took it.
+    var onSearchKey: ((SearchKey) -> Bool)?
+
+    enum SearchKey: Equatable {
+        case text(String)
+        case backspace
+        case escape
+    }
+
+    /// The column "Ort" next to the name: on while the model shows a search, set with every change the model reports.
+    var showsLocation = false {
+        didSet { if showsLocation != oldValue { applyLocationColumn() } }
+    }
     /// What a drop on `target` would do now, while the mouse moves; the owner asks its `DropCoordinator`.
     var onDropUpdate: ((NSDraggingInfo, URL) -> NSDragOperation)?
     /// The mouse is where nothing is taken.
@@ -57,9 +70,14 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     /// Text in the middle of the list, if any.
     var messageText: String? {
         switch model.state {
-        case .loading: Strings.loading
-        case let .failed(error): Self.text(for: error)
-        case .loaded: items.isEmpty ? (model.totalCount == 0 ? Strings.emptyFolder : Strings.noMatch) : nil
+        case .loading: return Strings.loading
+        case let .failed(error): return Self.text(for: error)
+        case .loaded:
+            if let search = model.searchState {
+                // Not "empty folder": a search that is still going has nothing to say here, the status bar does.
+                return items.isEmpty && search.phase == .finished ? Strings.noHits : nil
+            }
+            return items.isEmpty ? (model.totalCount == 0 ? Strings.emptyFolder : Strings.noMatch) : nil
         }
     }
 
@@ -127,31 +145,47 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         view = container
         items = model.rows
         setUpTable()
+        applyLocationColumn()
         setUpChrome()
         table.reloadData()
         applyModelSelection()
         refreshChrome()
     }
 
-    private func setUpTable() {
-        func column(_ key: FinderchenKit.SortOrder.Key, _ title: String, width: CGFloat, minWidth: CGFloat, right: Bool = false) -> NSTableColumn {
-            let column = NSTableColumn(identifier: Self.identifier(of: key))
-            column.title = title
-            column.width = width
-            column.minWidth = minWidth
-            column.resizingMask = key == .name ? [.autoresizingMask, .userResizingMask] : .userResizingMask
-            let header = InsetHeaderCell(textCell: title)
-            header.font = column.headerCell.font
-            header.alignment = right ? .right : .left
-            header.rightInset = right ? ListMetrics.columnGap : 0
-            header.leftInset = key == .kind ? ListMetrics.columnGap : 0
-            column.headerCell = header
-            return column
+    private func makeColumn(
+        _ key: FinderchenKit.SortOrder.Key, _ title: String, width: CGFloat, minWidth: CGFloat, right: Bool = false
+    ) -> NSTableColumn {
+        let column = NSTableColumn(identifier: Self.identifier(of: key))
+        column.title = title
+        column.width = width
+        column.minWidth = minWidth
+        column.resizingMask = key == .name ? [.autoresizingMask, .userResizingMask] : .userResizingMask
+        let header = InsetHeaderCell(textCell: title)
+        header.font = column.headerCell.font
+        header.alignment = right ? .right : .left
+        header.rightInset = right ? ListMetrics.columnGap : 0
+        header.leftInset = key == .kind ? ListMetrics.columnGap : 0
+        column.headerCell = header
+        return column
+    }
+
+    /// "Ort" sits right of the name while a search is shown, and is not there otherwise.
+    private func applyLocationColumn() {
+        guard isViewLoaded else { return }
+        let existing = table.tableColumn(withIdentifier: Self.identifier(of: .location))
+        if showsLocation, existing == nil {
+            table.addTableColumn(makeColumn(.location, Strings.columnLocation, width: 160, minWidth: ColumnFit.minimums[.location]!))
+            table.moveColumn(table.numberOfColumns - 1, toColumn: 1)
+        } else if !showsLocation, let existing {
+            table.removeTableColumn(existing)
         }
-        table.addTableColumn(column(.name, Strings.columnName, width: 360, minWidth: ColumnFit.minimums[.name]!))
-        table.addTableColumn(column(.modified, Strings.columnModified, width: 140, minWidth: ColumnFit.minimums[.modified]!))
-        table.addTableColumn(column(.size, Strings.columnSize, width: 90, minWidth: ColumnFit.minimums[.size]!, right: true))
-        table.addTableColumn(column(.kind, Strings.columnKind, width: 130, minWidth: ColumnFit.minimums[.kind]!))
+    }
+
+    private func setUpTable() {
+        table.addTableColumn(makeColumn(.name, Strings.columnName, width: 360, minWidth: ColumnFit.minimums[.name]!))
+        table.addTableColumn(makeColumn(.modified, Strings.columnModified, width: 140, minWidth: ColumnFit.minimums[.modified]!))
+        table.addTableColumn(makeColumn(.size, Strings.columnSize, width: 90, minWidth: ColumnFit.minimums[.size]!, right: true))
+        table.addTableColumn(makeColumn(.kind, Strings.columnKind, width: 130, minWidth: ColumnFit.minimums[.kind]!))
         table.headerView = NSTableHeaderView(frame: NSRect(x: 0, y: 0, width: 0, height: ListMetrics.headerHeight))
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         table.rowHeight = ListMetrics.rowHeight
@@ -257,7 +291,8 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         guard width > 0 else { return }
         let available = ColumnFit.available(
             contentWidth: width, insets: tableInsets(), spacing: columnSpacing * CGFloat(max(shownColumnCount - 1, 0)))
-        let hidden = ColumnFit.hidden(available: available, minimums: ColumnFit.minimums, sortedBy: model.sort.key)
+        let hidden = ColumnFit.hidden(
+            available: available, minimums: ColumnFit.minimums, sortedBy: model.sort.key, withLocation: showsLocation)
         for column in table.tableColumns {
             let key = Self.key(of: column)
             if column.isHidden != hidden.contains(key) { column.isHidden = hidden.contains(key) }
@@ -279,6 +314,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     func modelChanged(_ change: FolderModel.Change) {
         guard isViewLoaded else { return }
+        showsLocation = model.searchState != nil
         switch change {
         case .replaced:
             typing = false
@@ -409,8 +445,10 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     private func refreshChrome() {
+        let selected = table.numberOfSelectedRows
         statusBar.update(
-            filter: model.filter, shown: items.count, total: model.totalCount, selected: table.numberOfSelectedRows)
+            filter: model.filter, shown: items.count, total: model.totalCount, selected: selected,
+            search: model.searchState.map { Strings.searchStatus($0, selected: selected) })
         let text = messageText
         // Stripes behind a message would cut through its text.
         if table.usesAlternatingRowBackgroundColors == items.isEmpty {
@@ -484,6 +522,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     // MARK: - Keys
 
     private func typed(_ text: String) {
+        if onSearchKey?(.text(text)) == true { return }
         typing = true
         setFilter(model.filter + text)
     }
@@ -492,11 +531,13 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     private func handle(_ key: FileTableView.Key) -> Bool {
         switch key {
         case .backspace:
+            if onSearchKey?(.backspace) == true { return true }
             if !model.filter.isEmpty { setFilter(String(model.filter.dropLast())) }
             if model.filter.isEmpty { typing = false }
             return true
         case .escape:
             typing = false
+            if onSearchKey?(.escape) == true { return true }
             if !model.filter.isEmpty { setFilter("") }
             return true
         case .space:
@@ -612,9 +653,18 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
             cell.configure(Formatters.date(item.modified, now: Date()), column: .modified, identifier: column.identifier, hidden: item.isHidden || cut)
         case .size:
             cell.configure(Formatters.size(item.size), column: .size, identifier: column.identifier, hidden: item.isHidden || cut)
+        case .location:
+            cell.configure(locationText(of: item), column: .location, identifier: column.identifier, hidden: item.isHidden || cut)
         default:
             cell.configure(FileKinds.name(for: item), column: .kind, identifier: column.identifier, hidden: item.isHidden || cut)
         }
+    }
+
+    /// "a › b" for a hit in "a/b" below the start folder, the name of the start folder for a hit directly in it.
+    func locationText(of item: FileItem) -> String {
+        let start = model.folder.standardizedFileURL
+        let name = start.path == "/" ? "/" : start.lastPathComponent
+        return Strings.hitLocation(item.location.split(separator: "/").map(String.init), startFolder: FileNames.shown(name))
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
@@ -691,18 +741,23 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     /// The folders a drop in the list can go into now: the folder shown and the folder rows in sight, for the facts
     /// a drag asks ahead. Nothing while the list cannot take a drop.
-    var dropTargets: [URL] { shownDropTarget.map { [$0] + rowDropTargets } ?? [] }
+    var dropTargets: [URL] { takesDrops ? (shownDropTarget.map { [$0] } ?? []) + rowDropTargets : [] }
 
-    /// The folder shown, when it takes drops now.
+    /// The list is settled on its folder (loaded, none opening): its folder rows take drops.
+    private var takesDrops: Bool {
+        model.state == .loaded && model.requestedFolder.isSamePlace(as: model.folder)
+    }
+
+    /// The folder shown, when it takes drops now: not while searching, when the free area is no folder.
     var shownDropTarget: URL? {
-        guard model.state == .loaded, model.requestedFolder.isSamePlace(as: model.folder) else { return nil }
+        guard takesDrops, model.searchState == nil else { return nil }
         return model.folder
     }
 
     /// The folder rows in sight, from the row a drag last hovered outwards (from the top when it hovered none in
     /// sight), so that what the pointer reaches next is asked first.
     var rowDropTargets: [URL] {
-        guard shownDropTarget != nil else { return [] }
+        guard takesDrops else { return [] }
         let visible = table.rows(in: table.visibleRect)
         let rows = visible.location..<min(visible.location + visible.length, items.count)
         guard !rows.isEmpty else { return [] }
@@ -724,11 +779,12 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     /// the free area are the folder on screen (-1, the whole list). Nothing while the list shows an error or
     /// another folder is opening.
     private func dropTarget(row: Int, operation: NSTableView.DropOperation) -> (row: Int, url: URL)? {
-        guard model.state == .loaded, model.requestedFolder.isSamePlace(as: model.folder) else { return nil }
+        guard takesDrops else { return nil }
         if operation == .on, row >= 0, row < items.count, items[row].kind == .folder, !items[row].isSymlink {
             return (row, items[row].url(in: model.folder))
         }
-        return (-1, model.folder)
+        // A list of hits is not a folder: the free area takes nothing.
+        return model.searchState == nil ? (-1, model.folder) : nil
     }
 
     func tableView(

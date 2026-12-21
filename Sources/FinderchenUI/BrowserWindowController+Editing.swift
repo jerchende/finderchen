@@ -221,8 +221,25 @@ extension BrowserWindowController {
     func forgetShownRenames() {
         let shown = model.shownLoad
         answeredRenames.removeAll { entry in
-            entry.shownLoad != shown || entry.request.map { model.showsRead(of: $0) } == true
+            if entry.shownLoad != shown { return true }
+            guard let request = entry.request, model.showsRead(of: request) else { return false }
+            sayIfHitLeft(after: entry)
+            return true
         }
+    }
+
+    /// The hits show the read of the renamed hit's folder: when the hit is not among them and its new name does not
+    /// fit the search, the user is told why it went. Not when it is still there, and not when it went for another
+    /// reason (a dot name, which has its own text, or a file that is gone).
+    private func sayIfHitLeft(after entry: AnsweredRename) {
+        guard !isClosed, let search = model.searchState, entry.folder.isSamePlace(as: model.folder) else { return }
+        var parts = entry.old.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        parts[parts.count - 1] = entry.new
+        let newKey = parts.joined(separator: "/")
+        guard !model.rows.contains(where: { $0.key == newKey }), matchRange(of: search.text, in: entry.new) == nil,
+            !(entry.new.hasPrefix(".") && !model.showHidden)
+        else { return }
+        list.statusBar.showMessage(Strings.hitLeftSearch(entry.new))
     }
 
     /// The list reported a change of the model.
@@ -293,6 +310,9 @@ extension BrowserWindowController {
     /// be used for this, `NSWindow` takes it before the controller sees it.
     private var focusedText: NSTextView? { window?.firstResponder as? NSTextView }
 
+    /// Not while searching: the folder would be made in the start folder, not where the hits are.
+    var canCreateFolder: Bool { canChangeFiles && model.searchState == nil }
+
     @objc func newFolder(_ sender: Any?) {
         createFolder(in: model.folder)
     }
@@ -337,7 +357,7 @@ extension BrowserWindowController {
     /// Creates a folder with the first free name of "Neuer Ordner", "Neuer Ordner 2", … and opens the field on it
     /// as soon as the list shows it. Creating and naming stay two steps for ⌘Z.
     func createFolder(in folder: URL) {
-        guard canChangeFiles, folder.isSamePlace(as: model.folder) else {
+        guard canCreateFolder, folder.isSamePlace(as: model.folder) else {
             beep()
             return
         }

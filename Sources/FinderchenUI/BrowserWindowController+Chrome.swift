@@ -22,14 +22,20 @@ extension BrowserWindowController {
         pathBar.setSegments(Array(zip(urls, known)))
     }
 
+    /// The folder's name, and while searching the search with it.
     func updateTitle() {
         let shown = model.folder
         titleFolder = shown
+        titledSearch = model.searchState?.text
         let known = services.names.names(for: [shown], slot: nameSlots.title) { [weak self] names in
             guard let self, let current = self.titleFolder, current.isSamePlace(as: shown) else { return }
-            self.window?.title = names[0]
+            self.window?.title = self.titleText(for: names[0])
         }
-        window?.title = known[0]
+        window?.title = titleText(for: known[0])
+    }
+
+    private func titleText(for folderName: String) -> String {
+        model.searchState.map { Strings.searchTitle(text: $0.text, folder: folderName) } ?? folderName
     }
 
     func refreshFreeSpace() {
@@ -109,7 +115,8 @@ extension BrowserWindowController {
         if newWindow {
             requestNewWindow(url)
         } else if url.isSamePlace(as: model.requestedFolder), url.isSamePlace(as: model.folder), pending == nil {
-            // Already shown: nothing to do, the filter and the selection stay.
+            // Already shown: nothing to do, the filter and the selection stay. A search ends, the folder is shown.
+            if model.searchState != nil { endSearchByUser() }
             return
         } else {
             go(to: url)

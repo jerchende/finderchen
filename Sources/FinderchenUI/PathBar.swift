@@ -148,6 +148,8 @@ final class PathBar: NSView, NSTextFieldDelegate {
     var onSubmit: ((String) -> Void)?
     /// The text field was closed by Esc or by losing the focus.
     var onEndEditing: (() -> Void)?
+    /// The ⌕ at the right end was pressed.
+    var onSearchButton: (() -> Void)?
     /// What a drop on the folder of a segment would do now; the owner asks its `DropCoordinator`.
     var onDropUpdate: ((NSDraggingInfo, URL) -> NSDragOperation)?
     /// The mouse is over no segment.
@@ -169,6 +171,10 @@ final class PathBar: NSView, NSTextFieldDelegate {
 
     private let backButton = NSButton()
     private let forwardButton = NSButton()
+    /// The ⌕ at the right end; the search field takes its place while it is shown.
+    private let searchButton = NSButton()
+    let searchField = SearchField()
+    private static let searchFieldWidth: CGFloat = 200
     private let field = NSTextField()
     private let errorLabel = NSTextField(labelWithString: "")
     private let pathArea = PathArea()
@@ -202,6 +208,18 @@ final class PathBar: NSView, NSTextFieldDelegate {
         }
         backButton.action = #selector(backPressed)
         forwardButton.action = #selector(forwardPressed)
+
+        searchButton.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: Strings.find)
+        searchButton.bezelStyle = .toolbar
+        searchButton.isBordered = false
+        searchButton.imagePosition = .imageOnly
+        searchButton.setAccessibilityLabel(Strings.find)
+        searchButton.toolTip = Strings.searchHelp
+        searchButton.target = self
+        searchButton.action = #selector(searchPressed)
+        addSubview(searchButton)
+        searchField.isHidden = true
+        addSubview(searchField)
 
         pathArea.onClickInFreeArea = { [unowned self] in beginEditing(text: currentPath) }
         pathArea.dropTarget = { [unowned self] point in segment(at: point) }
@@ -344,6 +362,30 @@ final class PathBar: NSView, NSTextFieldDelegate {
         for (position, button) in buttons.enumerated() { button.isDropTarget = position == index }
     }
 
+    @objc private func searchPressed() { onSearchButton?() }
+
+    // MARK: - Search field
+
+    var isSearchShown: Bool { !searchField.isHidden }
+
+    /// Shows the field in place of the ⌕; the window gives it the focus.
+    func showSearch() {
+        guard !isSearchShown else { return }
+        searchField.isHidden = false
+        searchButton.isHidden = true
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+    }
+
+    /// Hides the field and clears it without telling anyone; the window has taken the focus away before.
+    func hideSearch() {
+        searchField.reset()
+        guard isSearchShown else { return }
+        searchField.isHidden = true
+        searchButton.isHidden = false
+        needsLayout = true
+    }
+
     @objc private func backPressed() { onBack?() }
     @objc private func forwardPressed() { onForward?() }
 
@@ -442,9 +484,14 @@ final class PathBar: NSView, NSTextFieldDelegate {
         backButton.frame = NSRect(origin: NSPoint(x: leadingInset, y: y), size: size)
         forwardButton.frame = NSRect(origin: NSPoint(x: backButton.frame.maxX, y: y), size: size)
         let left = forwardButton.frame.maxX + 8
-        let areaWidth = max(bounds.width - left - 12, 0)
+        // The ⌕ or the search field at the right end; the path gets what is left.
+        let searchWidth = isSearchShown ? Self.searchFieldWidth : size.width
+        let searchX = max(bounds.width - 12 - searchWidth, left)
+        let areaWidth = max(searchX - 8 - left, 0)
         let areaHeight: CGFloat = 28
         let areaY = ((bounds.height - areaHeight) / 2).rounded()
+        searchButton.frame = NSRect(x: searchX, y: y, width: searchWidth, height: size.height)
+        searchField.frame = NSRect(x: searchX, y: ((bounds.height - 24) / 2).rounded(), width: searchWidth, height: 24)
         pathArea.frame = NSRect(x: left, y: areaY, width: areaWidth, height: areaHeight)
         if isEditing {
             layoutField(left: left, width: areaWidth, y: areaY, height: areaHeight)

@@ -22,6 +22,8 @@ final class AppMenuTests: XCTestCase {
             ("Auswerfen", "e", .command),
             ("Vorschau", "y", .command),
             ("Festplattenvollzugriff …", "", []),
+            ("Suchen", "f", .command),
+            ("Im Ordner zeigen", String(UnicodeScalar(NSUpArrowFunctionKey)!), .command),
         ]
         for (title, key, modifiers) in expected {
             let item = items.first { $0.title == title }
@@ -29,5 +31,17 @@ final class AppMenuTests: XCTestCase {
             XCTAssertEqual(item?.keyEquivalent, key, title)
             XCTAssertEqual(item?.keyEquivalentModifierMask, modifiers, title)
         }
+    }
+
+    func testSearchEntriesAreInTheFileMenu() throws {
+        let main = MainMenu.build()
+        let file = try XCTUnwrap(main.items.first { $0.title == "Ablage" }?.submenu)
+        let titles = file.items.map(\.title)
+        XCTAssertTrue(titles.contains("Suchen"))
+        XCTAssertTrue(titles.contains("Im Ordner zeigen"))
+        let find = try XCTUnwrap(file.items.first { $0.title == "Suchen" })
+        XCTAssertEqual(find.action, #selector(BrowserActions.find(_:)))
+        let show = try XCTUnwrap(file.items.first { $0.title == "Im Ordner zeigen" })
+        XCTAssertEqual(show.action, #selector(BrowserActions.showInFolder(_:)))
     }
 }

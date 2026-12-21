@@ -29,6 +29,7 @@ enum ColumnFit {
             .modified: width("88.88.88, 88:88") + padding + 4,
             .size: width("888,8 MB") + padding + ListMetrics.columnGap + 4,
             .kind: 90,
+            .location: 90,
         ]
     }()
 
@@ -41,12 +42,14 @@ enum ColumnFit {
     /// "Art" is hidden first, then "Größe", until the minimums fit. The column the list is sorted
     /// by never hides; if the space is still short, the name column keeps its minimum and the
     /// table may scroll sideways.
+    /// With `withLocation` (a search) "Ort" stays, and "Geändert" gives way after "Art" and "Größe".
     static func hidden(
-        available: CGFloat, minimums: [FinderchenKit.SortOrder.Key: CGFloat], sortedBy: FinderchenKit.SortOrder.Key? = nil
+        available: CGFloat, minimums: [FinderchenKit.SortOrder.Key: CGFloat], sortedBy: FinderchenKit.SortOrder.Key? = nil,
+        withLocation: Bool = false
     ) -> Set<FinderchenKit.SortOrder.Key> {
-        var shown: [FinderchenKit.SortOrder.Key] = [.name, .modified, .size, .kind]
+        var shown: [FinderchenKit.SortOrder.Key] = [.name, .modified, .size, .kind] + (withLocation ? [.location] : [])
         var hidden: Set<FinderchenKit.SortOrder.Key> = []
-        let order: [FinderchenKit.SortOrder.Key] = sortedBy == .kind ? [.size] : sortedBy == .size ? [.kind] : [.kind, .size]
+        let order: [FinderchenKit.SortOrder.Key] = ([.kind, .size] + (withLocation ? [.modified] : [])).filter { $0 != sortedBy }
         for key in order {
             if shown.reduce(0, { $0 + (minimums[$1] ?? 0) }) <= available { break }
             shown.removeAll { $0 == key }
@@ -251,7 +254,7 @@ final class NameCellView: DrawnCellView {
 
 /// One line of secondary text.
 final class TextCellView: DrawnCellView {
-    enum Column { case modified, size, kind }
+    enum Column { case modified, size, kind, location }
 
     private(set) var text = ""
     private var column = Column.modified
@@ -272,6 +275,7 @@ final class TextCellView: DrawnCellView {
         case .modified: style = .dates
         case .size: style = .sizes; right += ListMetrics.columnGap
         case .kind: style = .kinds; left += ListMetrics.columnGap
+        case .location: style = .kinds
         }
         let rect = NSRect(
             x: left, y: ((bounds.height - ListMetrics.textHeight) / 2).rounded(),

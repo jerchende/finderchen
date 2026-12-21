@@ -41,7 +41,8 @@ extension BrowserWindowController {
     }
 
     /// The same rule in the main menu and the context menu: files can change here, and there are files to paste.
-    var canPasteFiles: Bool { canChangeFiles && services.clipboard.hasFiles }
+    /// Never while searching: a list of hits is not a folder.
+    var canPasteFiles: Bool { canChangeFiles && model.searchState == nil && services.clipboard.hasFiles }
 
     /// The cut rows of the folder on screen, hits below it included: once per change of folder or clipboard.
     func clipboardChanged() {
@@ -55,7 +56,7 @@ extension BrowserWindowController {
     /// any window, moves them again.
     func pasteFiles(moving: Bool) {
         let clipboard = services.clipboard
-        guard canChangeFiles, !clipboard.isReserved else {
+        guard canChangeFiles, model.searchState == nil, !clipboard.isReserved else {
             beep()
             return
         }

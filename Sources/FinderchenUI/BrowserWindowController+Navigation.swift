@@ -10,7 +10,8 @@ extension BrowserWindowController {
         guard !refusesBecauseEjecting(target) else { return }
         closePathField()
         if target.isSamePlace(as: model.folder), target.isSamePlace(as: model.requestedFolder), pending == nil {
-            // Already there and nothing is going on: only the selection changes.
+            // Already there and nothing is going on: only the selection changes. A search ends, the folder is shown.
+            endSearchByUser()
             model.filter = ""
             list.showSelection(select)
             return
@@ -47,6 +48,8 @@ extension BrowserWindowController {
             isStepping = false
         }
         closePathField()
+        // Every change of folder ends a search, and what the history keeps of the folder is the folder's own.
+        endSearchForNavigation()
         // The old message goes before the commit, which may report: that stays. What a rename reported while the
         // focus left the field, just before this, stays through this one change of folder.
         if let kept = keptMessage, list.statusBar.messageText == kept {
@@ -91,9 +94,13 @@ extension BrowserWindowController {
         forgetShownRenames()
         preview.selectionChanged()
         renameSessionSees(change)
+        // A search began or ended in the same folder: the folder did not change.
+        let sameFolder = shownFolder.map { model.folder.isSamePlace(as: $0) } ?? false
+        let searchBoundary = change == .replaced && (model.searchState != nil) != wasSearching && sameFolder
+        searchModelChanged()
         let first = pending?.awaitsFirstChange == true
         if first { pending?.awaitsFirstChange = false }
-        if change == .replaced || first {
+        if (change == .replaced && !searchBoundary) || first {
             arrive()
             updateTitle()
             refreshFreeSpace()

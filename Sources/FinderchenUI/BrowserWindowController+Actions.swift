@@ -63,6 +63,7 @@ extension BrowserWindowController {
         actions.canPaste = { [weak self] in self?.canPasteFiles ?? false }
         actions.trash = { [weak self] folder, items in self?.trashFromMenu(items, in: folder) }
         actions.newFolder = { [weak self] folder, _ in self?.newFolderFromMenu(in: folder) }
+        actions.canNewFolder = { [weak self] in self?.canCreateFolder ?? false }
         actions.canChangeFiles = { [weak self] in self?.canChangeFiles ?? false }
         return actions
     }
@@ -121,6 +122,13 @@ extension BrowserWindowController {
         // While another folder is opening, the header belongs to rows that are about to go.
         guard model.requestedFolder.isSamePlace(as: model.folder) else { return }
         let order = model.sort.toggled(key)
+        if model.searchState != nil {
+            // The order of the hits: neither remembered for the start folder nor told to other windows. The folder
+            // shows its own order again when the search ends.
+            model.sort = order
+            list.refreshSortIndicator()
+            return
+        }
         let folder = model.folder
         services.sorts.value.set(order, for: folder)
         model.sort = order
@@ -131,6 +139,8 @@ extension BrowserWindowController {
     /// Another window changed the order of the folder shown here.
     func syncSort(of folder: URL) {
         guard model.requestedFolder.isSamePlace(as: folder), model.folder.isSamePlace(as: folder) else { return }
+        // The hits have their own order; the folder takes the stored one when the search ends.
+        guard model.searchState == nil else { return }
         let order = services.sorts.value.order(for: folder)
         guard order != model.sort else { return }
         model.sort = order
@@ -179,6 +189,11 @@ extension BrowserWindowController {
     @objc func goForward(_ sender: Any?) { step(.forward) }
 
     @objc func goToEnclosingFolder(_ sender: Any?) {
+        // One hit chosen: ⌘↑ shows its folder, as the menu entry does (both carry the key).
+        if model.searchState != nil, list.selectedItems.count == 1 {
+            showInFolder(sender)
+            return
+        }
         let folder = model.folder
         guard folder.standardizedFileURL.path != "/" else { return }
         go(to: folder.deletingLastPathComponent(), select: [folder.lastPathComponent])
@@ -217,7 +232,10 @@ extension BrowserWindowController {
             let volume = ejectableVolume
             item.title = volume.map { Strings.ejectNamed($0.name) } ?? Strings.eject
             return volume != nil
-        case #selector(BrowserActions.newFolder(_:)): return canChangeFiles
+        case #selector(BrowserActions.newFolder(_:)): return canCreateFolder
+        case #selector(BrowserActions.find(_:)): return !pathBar.isEditing && renameSession == nil
+        case #selector(BrowserActions.showInFolder(_:)):
+            return model.searchState != nil && list.selectedItems.count == 1 && !pathBar.isEditing
         // In a text ⌘⌫ and ⌘Z belong to the text; the actions hand them on.
         case #selector(BrowserActions.moveToTrash(_:)):
             return window?.firstResponder is NSTextView || (canChangeFiles && !list.selectedItems.isEmpty)
