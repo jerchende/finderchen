@@ -32,6 +32,8 @@ final class ArchivePlanTests: XCTestCase {
     func testUnsafeNames() throws {
         let names = [
             "../x", "a/../../x", "a/..", "..", "./x", "a/./x", ".", "/abs/x", "a//b", "/", "//", "", "a\0b", "a/\0", "../",
+            // The way to a resource fork: created by name, but out of reach of every path.
+            "a/..namedfork/rsrc", "..namedfork/rsrc", "a/..namedfork", "a/..NamedFork/x", "..namedfork/",
             // One Character for Swift, a "/" for everybody else.
             "../\u{301}x", "a/../\u{301}x",
         ]
@@ -53,7 +55,7 @@ final class ArchivePlanTests: XCTestCase {
     }
 
     func testOrdinaryNames() throws {
-        let names = ["..\\x", "C:\\x\\y", "...", ".versteckt", "a..", "Zeile\nUmbruch", "a:b", "..x/y.."]
+        let names = ["..\\x", "C:\\x\\y", "...", ".versteckt", "a..", "Zeile\nUmbruch", "a:b", "..x/y..", "rsrc", "..namedforks/rsrc", ".vol/1"]
         XCTAssertEqual(try plan(names.map { Hostile.file($0) }).items.filter { $0.entry != nil }.map { $0.components.joined(separator: "/") }, names)
     }
 
@@ -72,10 +74,33 @@ final class ArchivePlanTests: XCTestCase {
                 path: path, rawName: Array(path.utf8), kind: .file, mode: nil, modified: Hostile.date, method: 0, flags: 0,
                 crc: 0, compressedSize: 0, size: 0, localHeaderOffset: 0)
         }
-        XCTAssertThrowsError(try ArchivePlan.make(directory(entries), free: nil, maxParts: 100_000)) {
+        XCTAssertThrowsError(try ArchivePlan.make(directory(entries), free: nil, maxParts: 10_000)) {
             XCTAssertEqual($0 as? Reason, .tooManyEntries)
         }
+        XCTAssertThrowsError(try ArchivePlan.make(directory(entries), free: nil, maxParts: 1 << 24, maxFolders: 10_000)) {
+            XCTAssertEqual($0 as? Reason, .tooManyEntries, "100 times 101 folders that are no entries")
+        }
         XCTAssertEqual(try ArchivePlan.make(directory(entries), free: nil).items.count, 100 * 102)
+    }
+
+    /// The parts of a path are kept once, however many folders follow from it.
+    func testFoldersOfAPathShareItsParts() throws {
+        let plan = try plan([Hostile.file(String(repeating: "a/", count: 100) + "x")])
+        let places = Set(plan.items.map { $0.components.withUnsafeBufferPointer { UInt(bitPattern: $0.baseAddress) } })
+        XCTAssertEqual(plan.items.count, 101)
+        XCTAssertEqual(places.count, 1)
+    }
+
+    func testCancel() throws {
+        let control = OperationControl()
+        control.cancel()
+        let entry = ZipEntry(
+            path: "a", rawName: [0x61], kind: .file, mode: nil, modified: Hostile.date, method: 0, flags: 0, crc: 0,
+            compressedSize: 0, size: 0, localHeaderOffset: 0)
+        XCTAssertThrowsError(try ArchivePlan.make(directory([entry]), free: nil, control: control)) {
+            XCTAssertTrue($0 is Cancelled, "\($0)")
+        }
+        XCTAssertNoThrow(try ArchivePlan.make(directory([entry]), free: nil, control: OperationControl()))
     }
 
     // MARK: - Entries against each other
@@ -164,6 +189,7 @@ final class ArchivePlanTests: XCTestCase {
         var full = Hostile.file("ordner/")
         full.external = 0o040755 << 16
         XCTAssertEqual(try reason([full]), .damaged, "a folder with data")
+        XCTAssertEqual(try reason([Hostile.folder("ordner/"), full]), .damaged, "also when the folder is known")
     }
 
     func testEmpty() throws {

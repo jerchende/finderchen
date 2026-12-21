@@ -7,7 +7,8 @@ public struct ArchiveRefusal: Equatable, Sendable {
     /// Strings is canonical equivalence.
     public enum Reason: Error, Equatable, Sendable {
         case encrypted, unsupportedMethod, damaged
-        /// Absolute, with an empty part, ".", ".." or NUL, or longer than any path of the system.
+        /// Absolute, with an empty part, ".", ".." or NUL, with a part that leads to a resource fork, or longer than
+        /// any path of the system.
         case unsafeName(String)
         /// This entry lies below another entry that is a link.
         case throughLink(String)
@@ -17,7 +18,7 @@ public struct ArchiveRefusal: Equatable, Sendable {
         case fileAndFolder(String)
         case empty
         case needsSpace(Int64, free: Int64)
-        /// More entries, or more folders in their paths, than are taken on.
+        /// More entries, longer paths altogether or more folders in them than are taken on.
         case tooManyEntries
 
         /// What the reader found wrong, as a refusal.
@@ -39,8 +40,9 @@ public struct ArchiveRefusal: Equatable, Sendable {
 /// the target folder, no name occurs twice, and no path leads through a link.
 struct ArchivePlan: Sendable {
     struct Item: Sendable {
-        /// Safe names from the target folder down: never empty, ".", ".." or with "/" or NUL.
-        var components: [String]
+        /// Safe names from the target folder down (`isSafe`), a prefix of the parts of the entry that first named
+        /// the item: all folders of a path share them, so its depth costs no memory per folder.
+        var components: ArraySlice<String>
         /// `nil` for a folder that only follows from the paths of others.
         var entry: ZipEntry?
     }
@@ -55,27 +57,32 @@ struct ArchivePlan: Sendable {
     /// Roughly what the file system keeps for an item besides its data, so that a million empty files need space.
     static let bytesPerItem: Int64 = 256
 
-    /// Throws `ArchiveRefusal.Reason`, and nothing else. `free`: bytes free on the target volume, if known.
-    static func make(_ directory: ZipDirectory, free: Int64?) throws -> ArchivePlan {
-        try make(directory, free: free, maxParts: 1 << 25)
+    /// Throws `ArchiveRefusal.Reason`, or `Cancelled` when `control` is; a large archive takes seconds. `free`: bytes
+    /// free on the target volume, if known.
+    static func make(_ directory: ZipDirectory, free: Int64?, control: OperationControl? = nil) throws -> ArchivePlan {
+        try make(directory, free: free, control: control, maxParts: 1 << 24)
     }
 
-    /// `maxParts` limits the path parts looked at and kept, over all entries: a small archive of long paths
-    /// (`a/a/a/…`) stands for far more folders than it has entries, and each keeps its whole path.
-    static func make(_ directory: ZipDirectory, free: Int64?, maxParts: Int) throws -> ArchivePlan {
+    /// `maxParts` limits the path parts looked at and kept, over all entries, and `maxFolders` the folders that only
+    /// follow from paths: a small archive of long paths (`a/a/a/…`) stands for far more folders than it has entries.
+    static func make(
+        _ directory: ZipDirectory, free: Int64?, control: OperationControl? = nil, maxParts: Int, maxFolders: Int = 1 << 19
+    ) throws -> ArchivePlan {
         // Names first, over the whole archive: a hostile archive is refused even when an encrypted or unknown
         // entry would hand it to another program.
-        var tree = PlanTree(maxParts: maxParts)
-        for entry in directory.entries {
+        var tree = PlanTree(maxParts: maxParts, maxFolders: maxFolders)
+        for (index, entry) in directory.entries.enumerated() {
+            if index % 4096 == 0 { try control?.checkpoint() }
             guard entry.path.utf8.count < Int(PATH_MAX) else { throw ArchiveRefusal.Reason.unsafeName(entry.path) }
             let parts = entry.pathParts
             guard parts.allSatisfy(isSafe) else { throw ArchiveRefusal.Reason.unsafeName(entry.path) }
-            if isMacMetadata(parts, entry) { continue }
+            if isMacMetadata(entry) { continue }
             try tree.add(entry, parts: parts)
         }
 
         var total: Int64 = 0
-        for case let entry? in tree.items.lazy.map(\.entry) {
+        // The entries, not the items: of several entries of one folder the plan keeps one.
+        for entry in directory.entries where !isMacMetadata(entry) {
             if entry.isEncrypted { throw ArchiveRefusal.Reason.encrypted }
             if entry.kind == .folder {
                 // Data of a folder has no place to go, and is not dropped silently.
@@ -112,15 +119,20 @@ struct ArchivePlan: Sendable {
 
     /// Whether a part of a path names something in its folder and nothing else. On bytes: `==` on Strings is
     /// canonical equivalence, and a Character may hide a "/".
+    ///
+    /// `..namedfork` can be created by name, but a path with `/..namedfork/rsrc` means the resource fork of what is
+    /// before it: no program could see or delete the file there, our own cleaning up included. The kernel
+    /// compares the exact bytes; other spellings have no honest use either.
     static func isSafe(_ part: String) -> Bool {
         let bytes = part.utf8
         if bytes.isEmpty || bytes.count <= 2 && bytes.allSatisfy({ $0 == 0x2E }) { return false }
+        if bytes.count == 11, sameBytes(part.lowercased(), "..namedfork") { return false }
         return !bytes.contains { $0 == 0 || $0 == 0x2F }
     }
 
     /// The folder in which macOS tools keep AppleDouble data. A plain file of that name is a file like others.
-    private static func isMacMetadata(_ parts: [String], _ entry: ZipEntry) -> Bool {
-        sameBytes(parts[0], "__MACOSX") && (parts.count > 1 || entry.kind == .folder)
+    private static func isMacMetadata(_ entry: ZipEntry) -> Bool {
+        entry.path.utf8.starts(with: "__MACOSX/".utf8) || entry.kind == .folder && sameBytes(entry.path, "__MACOSX")
     }
 }
 
@@ -143,13 +155,16 @@ private struct PlanTree {
     private var known: [Known] = []  // beside `items`
     private var places: [Place: Int32] = [:]
     private var partsLeft: Int
+    private var foldersLeft: Int
 
-    init(maxParts: Int) {
+    init(maxParts: Int, maxFolders: Int) {
         partsLeft = maxParts
+        foldersLeft = maxFolders
     }
 
     mutating func add(_ entry: ZipEntry, parts: [String]) throws {
-        try spend(parts.count)
+        partsLeft -= parts.count
+        guard partsLeft >= 0 else { throw ArchiveRefusal.Reason.tooManyEntries }
         var folder: Int32 = -1
         for (depth, part) in parts.enumerated() {
             let isLast = depth == parts.count - 1
@@ -159,11 +174,11 @@ private struct PlanTree {
                 folder = index
                 continue
             }
-            try spend(depth + 1)
-            folder = Int32(items.count)  // `spend` keeps the count far below its limit
+            if !isLast { foldersLeft -= 1 }
+            guard foldersLeft >= 0 else { throw ArchiveRefusal.Reason.tooManyEntries }
+            folder = Int32(items.count)  // the parts looked at keep the count far below its limit
             places[place] = folder
-            items.append(
-                isLast ? .init(components: parts, entry: entry) : .init(components: Array(parts[...depth]), entry: nil))
+            items.append(.init(components: parts[...depth], entry: isLast ? entry : nil))
             known.append(Known(kind: isLast ? entry.kind : .folder, firstPath: entry.path))
             if depth == 0 { topLevel.append(part) }
         }
@@ -189,11 +204,6 @@ private struct PlanTree {
         default:
             throw sameName()
         }
-    }
-
-    private mutating func spend(_ parts: Int) throws {
-        partsLeft -= parts
-        if partsLeft < 0 { throw ArchiveRefusal.Reason.tooManyEntries }
     }
 }
 

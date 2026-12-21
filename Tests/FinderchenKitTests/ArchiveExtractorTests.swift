@@ -359,7 +359,7 @@ final class UnpackingPlace {
     /// Extraction of items that `ArchivePlan.make` would refuse together.
     func unpackUnchecked(_ entries: [ZipBuilder.Entry], afterItem: (@Sendable () -> Void)? = nil) throws {
         let archive = try archiveFile(HostileArchives.bytes(entries), in: temp.url).archive
-        let items = try archive.directory().entries.map { ArchivePlan.Item(components: $0.pathParts, entry: $0) }
+        let items = try archive.directory().entries.map { ArchivePlan.Item(components: $0.pathParts[...], entry: $0) }
         try extract(ArchivePlan(items: items, topLevel: [], totalBytes: 0), archive, afterItem: afterItem)
     }
 
