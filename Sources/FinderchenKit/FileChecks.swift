@@ -28,6 +28,32 @@ struct ListedItem {
     let info: stat
 }
 
+/// The folder a job puts its results into, bound to what its path named when the job was made: the job may wait in the
+/// queue for minutes, and nothing goes into another folder that lies there by then.
+struct TargetFolder {
+    let item: ItemPath
+    /// What the path names itself, and the folder that is reached through it. They differ only when the path is a
+    /// link to a folder.
+    let entry: Identity
+    let folder: Identity
+
+    init?(_ item: ItemPath) {
+        var info = stat()
+        guard let entry = Identity(path: item.path), stat(item.path, &info) == 0 else { return nil }
+        self.item = item
+        self.entry = entry
+        folder = Identity(info)
+    }
+
+    /// Looked at without following a link at its name. Throws `.targetChanged`.
+    func require() throws {
+        var info = stat()
+        guard Identity(path: item.path) == entry, stat(item.path, &info) == 0, FileChecks.isFolder(info),
+            Identity(info) == folder
+        else { throw FileFailure(url: item.url, reason: .targetChanged) }
+    }
+}
+
 /// Small questions to the file system that transfers ask before and while they change anything.
 enum FileChecks {
     /// `lstat`: never follows a link.
@@ -42,16 +68,54 @@ enum FileChecks {
 
     /// The rights a new folder gets from this process, as this volume keeps them, always with `u+rwx`. Throws
     /// `POSIXError`. The kernel tells by a folder made in `folder` (one of ours, never one the user sees) and
-    /// removed at once: `umask` can only be read by changing it, for every thread of the process.
+    /// removed at once: `umask` can only be read by changing it, for every thread of the process. Throws also when
+    /// that folder cannot be removed: it would end up hidden in what the user gets.
     static func usualFolderMode(in folder: Int32) throws -> mode_t {
         let name = ".finderchen-rights-\(UUID().uuidString)"
         guard mkdirat(folder, name, 0o777) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        defer { unlinkat(folder, name, AT_REMOVEDIR) }
         var info = stat()
-        guard fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
+        let lookError = fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0 ? 0 : errno
+        guard unlinkat(folder, name, AT_REMOVEDIR) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        guard lookError == 0 else { throw POSIXError(POSIXErrorCode(rawValue: lookError) ?? .EIO) }
         return info.st_mode & 0o777 | 0o700
+    }
+
+    /// What the volume of an open item can do; `nil` when it does not say.
+    static func capabilities(_ fd: Int32) -> vol_capabilities_attr_t? {
+        struct Answer {
+            var length: UInt32 = 0
+            var capabilities = vol_capabilities_attr_t()
+        }
+        var list = attrlist()
+        list.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        list.volattr = attrgroup_t(ATTR_VOL_INFO) | attrgroup_t(ATTR_VOL_CAPABILITIES)
+        var answer = Answer()
+        guard fgetattrlist(fd, &list, &answer, MemoryLayout<Answer>.size, 0) == 0 else { return nil }
+        return answer.capabilities
+    }
+
+    /// Whether the volume keeps no extended attributes itself (ExFAT, FAT): the kernel then puts those of `x` into a
+    /// file `._x` beside it. A volume that does not say counts as one that keeps them.
+    static func keepsAttributesInFiles(_ fd: Int32) -> Bool {
+        guard let volume = capabilities(fd) else { return false }
+        let bit = UInt32(VOL_CAP_INT_EXTENDED_ATTR)
+        return volume.valid.1 & bit != 0 && volume.capabilities.1 & bit == 0
+    }
+
+    /// The `._x` among the names of a folder that only hold the attributes of their `x`, on a volume that keeps them so.
+    static func attributeFiles(in folder: String, among names: [String]) -> Set<String> {
+        let candidates = names.filter { $0.utf8.starts(with: "._".utf8) }
+        guard !candidates.isEmpty else { return [] }
+        let fd = open(folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return [] }
+        defer { close(fd) }
+        guard keepsAttributesInFiles(fd) else { return [] }
+        let present = Set(names)
+        return Set(
+            candidates.filter {
+                present.contains(String(decoding: $0.utf8.dropFirst(2), as: UTF8.self))
+                    && TreeStamp.isAppleDouble(folder + "/" + $0)
+            })
     }
 
     static func isLocked(_ info: stat) -> Bool { info.st_flags & (UInt32(UF_IMMUTABLE) | UInt32(SF_IMMUTABLE)) != 0 }

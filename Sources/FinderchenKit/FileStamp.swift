@@ -104,7 +104,7 @@ public struct TreeStamp: Equatable, Sendable {
     }
 
     /// A regular file that starts with the AppleDouble magic 0x00051607 (big endian). Unreadable: not one.
-    private static func isAppleDouble(_ path: String) -> Bool {
+    static func isAppleDouble(_ path: String) -> Bool {
         let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard descriptor >= 0 else { return false }
         defer { close(descriptor) }

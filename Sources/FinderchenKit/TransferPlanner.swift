@@ -78,9 +78,8 @@ struct TransferPlanner {
         var sourceChains: [[Identity]]
         var totalItems: Int
         var totalBytes: Int64
-        /// The target folder that was checked: what its path names itself, and the folder that is reached
-        /// through it. They differ only when the target is a link to a folder.
-        var target: (entry: Identity, folder: Identity)?
+        /// The target folder that was checked.
+        var target: TargetFolder?
     }
 
     let request: TransferRequest
@@ -94,6 +93,7 @@ struct TransferPlanner {
     func plan() throws -> Plan {
         let folder = ItemPath(request.folder)
         try FileChecks.requireWritable(folder.path, naming: folder.url)
+        let target = TargetFolder(folder)
         let folderChain = FileChecks.chain(ofFolder: folder.path)
         var skipped: [URL] = []
         let sources = try look(at: request.sources, skipped: &skipped)
@@ -112,14 +112,14 @@ struct TransferPlanner {
         }
         let items = try decide(level, into: folder, moreAfter: false, chains: chains, skipped: &skipped)
         var plan = Plan(items: items, skipped: skipped, sourceChains: chains, totalItems: 0, totalBytes: 0)
-        if let entry = Identity(path: folder.path), let reached = folderChain.first { plan.target = (entry, reached) }
+        plan.target = target
         count(items, into: &plan)
         return plan
     }
 
     // MARK: - Sources
 
-    private struct Source {
+    struct Source {
         let item: ItemPath
         let folderPath: String
         let name: String
@@ -128,8 +128,9 @@ struct TransferPlanner {
     }
 
     /// Looks at every source; a vanished one, and for a move a locked one, goes through the decider. Doubles
-    /// (same folder, same stored name) and items whose folder is in the list as well are dropped.
-    private func look(at urls: [URL], skipped: inout [URL]) throws -> [Source] {
+    /// (same folder, same stored name) and items whose folder is in the list as well are dropped. Packing and
+    /// unpacking look at their sources in the same way.
+    func look(at urls: [URL], skipped: inout [URL]) throws -> [Source] {
         var found: [Source] = []
         for url in urls {
             let item = ItemPath(url)

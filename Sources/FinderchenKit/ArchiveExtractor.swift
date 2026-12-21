@@ -112,7 +112,7 @@ private final class ExtractRun {
     func create(_ item: ArchivePlan.Item) throws {
         try extractor.control.checkpoint()
         let parent = try folder(item.components.dropLast())
-        let name = item.components[item.components.count - 1]
+        guard let name = item.components.last else { throw POSIXError(.EINVAL) }  // checked by `checkReach`
         switch item.entry {
         case let entry? where entry.kind == .file: try createFile(entry, name, in: parent.fd)
         case let entry? where entry.kind == .link: try createLink(entry, name, in: parent.fd)
@@ -147,8 +147,9 @@ private final class ExtractRun {
         let target = text.map { CChar(bitPattern: $0) } + [0]
         guard symlinkat(target, parent, name) == 0 else { throw failure() }
         extractor.onBytes(Int64(text.count))
+        // Not every volume can date a link itself. Nobody misses that date, so it never fails a whole archive.
         var times = Self.times(entry.modified)
-        guard utimensat(parent, name, &times, AT_SYMLINK_NOFOLLOW) == 0 else { throw failure() }
+        utimensat(parent, name, &times, AT_SYMLINK_NOFOLLOW)
     }
 
     // MARK: - Folders
@@ -176,8 +177,9 @@ private final class ExtractRun {
     /// folders could be finished before and the whole can be moved or removed after.
     func finishFolder(_ item: ArchivePlan.Item) throws {
         try extractor.control.checkpoint()
+        guard let name = item.components.last else { throw POSIXError(.EINVAL) }  // checked by `checkReach`
         let parent = try folder(item.components.dropLast())
-        let (fd, _) = try openMade(item.components[item.components.count - 1], in: parent.fd, number: parent.number)
+        let (fd, _) = try openMade(name, in: parent.fd, number: parent.number)
         defer { close(fd) }
         let mode = item.entry?.mode.map { mode_t($0) } ?? usualFolderMode
         guard fchmod(fd, mode & 0o777 | 0o700) == 0 else { throw failure() }
@@ -246,17 +248,8 @@ private final class ExtractRun {
 
     /// Whether inode numbers stay with their items. ExFAT makes them up from where the data lies.
     private static func keepsIdentities(_ fd: Int32) -> Bool {
-        struct Answer {
-            var length: UInt32 = 0
-            var capabilities = vol_capabilities_attr_t()
-        }
-        var list = attrlist()
-        list.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
-        list.volattr = attrgroup_t(ATTR_VOL_INFO) | attrgroup_t(ATTR_VOL_CAPABILITIES)
-        var answer = Answer()
-        guard fgetattrlist(fd, &list, &answer, MemoryLayout<Answer>.size, 0) == 0 else { return false }
-        let bit = UInt32(VOL_CAP_FMT_PERSISTENTOBJECTIDS)
-        return answer.capabilities.valid.0 & answer.capabilities.capabilities.0 & bit != 0
+        guard let volume = FileChecks.capabilities(fd) else { return false }
+        return volume.valid.0 & volume.capabilities.0 & UInt32(VOL_CAP_FMT_PERSISTENTOBJECTIDS) != 0
     }
 
     private func failure(_ code: Int32 = errno) -> POSIXError {
