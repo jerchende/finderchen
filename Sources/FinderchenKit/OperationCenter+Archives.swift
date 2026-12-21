@@ -17,14 +17,14 @@ extension OperationCenter {
     public func unpack(_ archives: [URL], decider: TransferDecider) async -> OperationOutcome {
         return await run(
             .unpack(archives.count), archives, into: JobReport.unique(archives.map { $0.deletingLastPathComponent() }),
-            decider: decider
+            notUnpacked: JobReport.unique(archives), decider: decider
         ) {
             UnpackJob(archives, environment: $0, control: $1, decider: $2, hooks: $3, progress: $4)
         }
     }
 
     private func run(
-        _ action: UndoEntry.Action, _ items: [URL], into folders: [URL], decider: TransferDecider,
+        _ action: UndoEntry.Action, _ items: [URL], into folders: [URL], notUnpacked: [URL] = [], decider: TransferDecider,
         make: (
             OperationEnvironment, OperationControl, TransferDecider, ArchiveJob.Hooks, @escaping (TransferProgress) -> Void
         ) -> ArchiveJob
@@ -34,7 +34,9 @@ extension OperationCenter {
             let record = makeRecord(
                 .archive, action: action, folder: folders.first ?? URL(fileURLWithPath: "/"), places: places,
                 phase: .preparing)
-            record.notStarted = (JobReport(), { continuation.resume(returning: Self.cancelled) })
+            var cancelled = Self.cancelled
+            cancelled.notUnpacked = notUnpacked
+            record.notStarted = (JobReport(), { [cancelled] in continuation.resume(returning: cancelled) })
             let control = record.control
             let job = make(
                 jobEnvironment(record), control, jobDecider(record, decider), hooks.archives, progressReporter(record))

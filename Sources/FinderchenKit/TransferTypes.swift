@@ -212,8 +212,12 @@ public struct OperationOutcome: Sendable {
     public var finder: FinderHandOver?
     /// Unpacking only: the archives that were not unpacked, and why; nothing of them was left on the disk.
     public var archiveRefusals: [ArchiveRefusal] = []
-    /// Packing and unpacking only: hidden files and folders of ours that could not be removed after a cancel or a
-    /// failure, where they lie now. They are half-made, never anything of the user's.
+    /// Unpacking only, after a cancel or a failure: the archives of which nothing was unpacked and that are neither
+    /// refused nor skipped, in the order asked for: the one the job ended at, and those whose turn did not come.
+    public var notUnpacked: [URL] = []
+    /// Packing and unpacking only: hidden files and folders of ours that could not be removed, where they lie now. They
+    /// are half-made or empty, never anything of the user's. Also after a success: an unpacked item has then left
+    /// its provisional folder, which stayed.
     public var leftovers: [URL] = []
     /// Originals of a move across volumes that stayed, completely or in part, because something in them
     /// changed, was skipped or could not be removed. The copy is complete in either case.

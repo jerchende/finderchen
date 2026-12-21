@@ -26,6 +26,8 @@ class ArchiveJob: @unchecked Sendable {
     var outcome = OperationOutcome()
     /// The failure the user answered with cancel, for `outcome.failure`.
     private var cancellingFailure: FileFailure?
+    /// Whether the volume of an open item keeps attributes in "._" files; tests replace it.
+    var keepsAttributesInFiles: (Int32) -> Bool = { FileChecks.keepsAttributesInFiles($0) }
     private var isPrepared = false
     private var hasRun = false
 
@@ -142,10 +144,22 @@ class ArchiveJob: @unchecked Sendable {
 
     /// Gives the item at `path` (`partial` or something in it) the name `wanted`, or the next free one, also when that
     /// is taken in the last moment. `shown` is what a failure names: a partial's name means nothing to the user.
+    ///
+    /// On a volume that keeps attributes in files, a `._x` that is none makes `x` taken: when `x` gets its name, the
+    /// kernel puts the attributes of ours over that file or removes it, without looking, and no exclusive rename
+    /// prevents it. Attributes left behind by an `x` that is gone may go.
     func place(
         _ path: String, of partial: OwnPartial, in target: TargetFolder, as wanted: String, isFolder: Bool, shown: URL
     ) throws -> ItemPath {
-        let isTaken = { (name: String) in FileChecks.info(target.item.child(name).path) != nil }
+        let hasCompanions = keepsAttributesInFiles(partial.fd)
+        let hasForeignCompanion = { (name: String) -> Bool in
+            guard hasCompanions else { return false }
+            let companion = target.item.child("._" + name).path
+            return FileChecks.info(companion) != nil && !TreeStamp.isAppleDouble(companion)
+        }
+        let isTaken = { (name: String) in
+            FileChecks.info(target.item.child(name).path) != nil || hasForeignCompanion(name)
+        }
         for _ in 0..<1000 {
             try control.checkpoint()  // a cancel before the final name leaves nothing behind
             let name = isTaken(wanted) ? FileNames.numberedName(of: wanted, isFolder: isFolder, isTaken: isTaken) : wanted
@@ -153,13 +167,18 @@ class ArchiveJob: @unchecked Sendable {
             hooks.beforeTakingName?(final.url)
             try target.require()
             try partial.requireInPlace(shown: shown)
+            if hasForeignCompanion(name) { continue }  // also one that came in the last moment
             do {
                 try FileMover.moveOwnPartial(path: path, to: final.path, retry: environment.ownStepRetry(control))
                 return final
             } catch let failure as FileFailure where failure.reason == .taken {
                 continue
             } catch var failure as FileFailure {
-                if failure.url.path == path { failure.url = shown }
+                if failure.reason == .nameTooLong {
+                    failure.url = final.url
+                } else if failure.url.path == path {
+                    failure.url = shown
+                }
                 throw failure
             }
         }
@@ -202,19 +221,20 @@ final class OwnPartial {
 
     deinit { close(fd) }
 
-    /// An empty folder with the rights `0700`. A failure names `shown`.
+    /// An empty folder with the rights `0700`. A failure names `shown`; `left` is told of what it could not remove.
     static func folder(
-        in target: ItemPath, partials: PartialNames, retry: OwnStepRetry, shown: URL
+        in target: ItemPath, partials: PartialNames, retry: OwnStepRetry, shown: URL, left: (URL) -> Void
     ) throws -> OwnPartial {
         let name = partials.make()
         let item = target.child(name)
         do {
             let code = try retry.run("mkdir of a partial", path: item.path) { mkdir(item.path, 0o700) == 0 ? 0 : errno }
             guard code == 0 else { throw FileFailure(url: shown, errno: code) }
+            let created = Identity(path: item.path)
             let fd = open(item.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard fd >= 0 else {
                 let code = errno
-                rmdir(item.path)
+                remove(created, at: item, left: left)
                 throw FileFailure(url: shown, errno: code)
             }
             return OwnPartial(item: item, name: name, fd: fd, partials: partials)
@@ -227,7 +247,7 @@ final class OwnPartial {
     /// An empty file with the usual rights, and a second descriptor to write it with, which the caller closes: the
     /// error of that `close` counts, and the file must still be known after it.
     static func file(
-        in target: ItemPath, partials: PartialNames, retry: OwnStepRetry, shown: URL
+        in target: ItemPath, partials: PartialNames, retry: OwnStepRetry, shown: URL, left: (URL) -> Void
     ) throws -> (partial: OwnPartial, output: Int32) {
         let name = partials.make()
         let item = target.child(name)
@@ -243,7 +263,7 @@ final class OwnPartial {
             var info = stat()
             let created = fstat(output, &info) == 0 ? Identity(info) : nil
             guard fd >= 0, let created, fstat(fd, &info) == 0, Identity(info) == created else {
-                if let created, Identity(path: item.path) == created { unlink(item.path) }
+                remove(created, at: item, left: left)
                 if fd >= 0 { close(fd) }
                 close(output)
                 throw FileFailure(url: shown, errno: fd >= 0 ? 0 : code2)
@@ -253,6 +273,12 @@ final class OwnPartial {
             if FileChecks.info(item.path) == nil { partials.release(name) }
             throw error
         }
+    }
+
+    /// For what was made but is not in our hands yet.
+    private static func remove(_ created: Identity?, at item: ItemPath, left: (URL) -> Void) {
+        if let created { FileChecks.removeOwn(item.path, identity: created) }
+        if mayLie(created, at: item.path) { left(item.url) }
     }
 
     private var identity: Identity? {

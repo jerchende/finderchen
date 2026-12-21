@@ -124,7 +124,8 @@ final class PackJob: ArchiveJob, @unchecked Sendable {
         guard let target else { return }
         try target.require()
         let (partial, output) = try OwnPartial.file(
-            in: target.item, partials: environment.partials, retry: environment.ownStepRetry(control), shown: shown)
+            in: target.item, partials: environment.partials, retry: environment.ownStepRetry(control), shown: shown,
+            left: { outcome.leftovers.append($0) })
         var isOpen = true
         do {
             defer { if isOpen { close(output) } }

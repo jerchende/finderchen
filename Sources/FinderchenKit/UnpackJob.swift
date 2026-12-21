@@ -85,6 +85,7 @@ final class UnpackJob: ArchiveJob, @unchecked Sendable {
     private static let maxOpen = 32
 
     private var archives: [Archive] = []
+    private var unpacked: Set<String> = []
     /// Bytes free at a path; tests replace it.
     var freeBytes: (String) -> Int64? = { Volumes.freeBytes(of: URL(fileURLWithPath: $0)) }
 
@@ -97,6 +98,13 @@ final class UnpackJob: ArchiveJob, @unchecked Sendable {
         guard String(decoding: bytes.suffix(4), as: UTF8.self).lowercased() == ".zip" else { return archive }
         let base = String(decoding: bytes.dropLast(4), as: UTF8.self)
         return ArchivePlan.isSafe(base) ? base : archive
+    }
+
+    override func outcome(endedBy error: Error) -> OperationOutcome {
+        var outcome = super.outcome(endedBy: error)
+        let settled = Set((outcome.skipped + outcome.archiveRefusals.map(\.archive)).map(\.path)).union(unpacked)
+        outcome.notUnpacked = JobReport.unique(items).filter { !settled.contains($0.path) }
+        return outcome
     }
 
     // MARK: - Before the start
@@ -183,7 +191,7 @@ final class UnpackJob: ArchiveJob, @unchecked Sendable {
         try archive.plan.requireSpace(free: freeBytes(archive.target.item.path))
         let partial = try OwnPartial.folder(
             in: archive.target.item, partials: environment.partials, retry: environment.ownStepRetry(control),
-            shown: archive.item.url)
+            shown: archive.item.url, left: { outcome.leftovers.append($0) })
         var written: Int64 = 0
         let count = { (amount: Int64) in
             written += amount
@@ -192,7 +200,7 @@ final class UnpackJob: ArchiveJob, @unchecked Sendable {
         let final: ItemPath
         do {
             var plan = archive.plan
-            if FileChecks.keepsAttributesInFiles(partial.fd) {
+            if keepsAttributesInFiles(partial.fd) {
                 plan = try plan.withoutAttributeFiles(isMarked: quarantine != nil) {
                     try ZipData.start(of: $0, count: 4, from: fd, control: control) == [0x00, 0x05, 0x16, 0x07]
                 }
@@ -209,6 +217,7 @@ final class UnpackJob: ArchiveJob, @unchecked Sendable {
             throw reason(error, for: archive)
         }
         recordPlaced(final)
+        unpacked.insert(archive.item.path)
     }
 
     private func place(_ partial: OwnPartial, of archive: Archive, quarantine: Data?) throws -> ItemPath {
@@ -243,16 +252,26 @@ final class UnpackJob: ArchiveJob, @unchecked Sendable {
 
     /// An error of the reader or the extractor, which carry no path, as what the job says about this archive.
     private func reason(_ error: Error, for archive: Archive) -> Error {
+        if let failure = error as? FileFailure, failure.reason == .nameTooLong {
+            // The archive's fault as well: its item is taken here, and with a number the name does not fit.
+            return ArchiveRefusal.Reason.nameTooLong(failure.url.lastPathComponent)
+        }
         if error is Cancelled || error is FileFailure || error is ArchiveRefusal.Reason { return error }
         if archive.change() != nil { return ArchiveChanged() }  // also the cause of damage that was not there before
         if let damage = error as? ZipDamage { return ArchiveRefusal.Reason(damage) }
-        guard let code = (error as? POSIXError)?.code.rawValue else { return error }
+        guard let error = error as? POSIXError else { return error }
+        let code = error.code.rawValue
+        // The volume did not take a name of the archive: only this archive is refused.
+        if let path = error.userInfo[NSFilePathErrorKey] as? String {
+            switch code {
+            case ENAMETOOLONG: return ArchiveRefusal.Reason.nameTooLong(path)
+            case EEXIST, EINVAL, EILSEQ: return ArchiveRefusal.Reason.nameNotStorable(path)
+            default: break  // a full disk, missing rights: the next archive would meet them too
+            }
+        }
         switch code {
-        case ENAMETOOLONG:
-            // A name of the archive, not the archive's name.
-            return ArchiveRefusal.Reason.unsafeName(archive.plan.longestPath)
-        case EEXIST, EINVAL, EILSEQ:
-            // Also names in the archive, which is not itself in the way or misnamed.
+        case EEXIST, EINVAL, EILSEQ, ENAMETOOLONG:
+            // Not about a name; what a `FileFailure` says of these codes would be false of the archive.
             FailureLog.failed(#fileID, #line, errno: code, path: archive.item.path)
             return FileFailure(url: archive.item.url, reason: .other(code))
         case ENOENT, ESTALE, ELOOP, ENOTDIR:
@@ -279,16 +298,5 @@ final class UnpackJob: ArchiveJob, @unchecked Sendable {
             default: throw FileFailure(url: archive, errno: errno)
             }
         }
-    }
-}
-
-extension ArchivePlan {
-    /// The path of the item with the longest name, or the longest path when no name passes what a volume keeps.
-    fileprivate var longestPath: String {
-        let longest = { (item: Item) in item.components.map(\.utf8.count).max() ?? 0 }
-        let whole = { (item: Item) in item.components.reduce(0) { $0 + 1 + $1.utf8.count } }
-        let byName = items.max { longest($0) < longest($1) }
-        let found = byName.map(longest) ?? 0 > Int(NAME_MAX) ? byName : items.max { whole($0) < whole($1) }
-        return found?.components.joined(separator: "/") ?? ""
     }
 }
