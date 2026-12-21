@@ -305,7 +305,8 @@ final class ArchiveExtractorTests: XCTestCase {
     func testDepthCostsNoDescriptors() throws {
         let place = try UnpackingPlace()
         let deep = String(repeating: "a/", count: 300)
-        let openCount = { (0..<Int32(getdtablesize())).filter { fcntl($0, F_GETFD) >= 0 }.count }
+        // New descriptors get the lowest free numbers, so the first thousand show every one of a few hundred.
+        let openCount = { (0..<Int32(1000)).filter { fcntl($0, F_GETFD) >= 0 }.count }
         let most = HookCount()
         let before = openCount()
         let calls = HookCount()
@@ -314,7 +315,7 @@ final class ArchiveExtractorTests: XCTestCase {
             while most.value < openCount() - before { most.next() }
         })
         XCTAssertGreaterThan(calls.value, 300)
-        XCTAssertLessThanOrEqual(most.value, 2, "the archive and the folder last used")
+        XCTAssertLessThanOrEqual(most.value, 33, "the archive and 32 folders of 300")
         XCTAssertEqual(try place.text(deep + "x"), "Inhalt")
         XCTAssertEqual(try place.text(deep + "z"), "Inhalt")
     }

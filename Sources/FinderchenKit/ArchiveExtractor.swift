@@ -48,8 +48,8 @@ struct ArchiveExtractor {
     }
 }
 
-/// One call of `extract`. Holds at most two descriptors besides the caller's, however deep the archive goes: the
-/// folder last used, and the item being made or the next folder on the way down.
+/// One call of `extract`. Besides the caller's descriptors it holds at most `maxOpen` folders on the way to the one
+/// last used, and the item being made or the next folder on the way down, however deep the archive goes.
 private final class ExtractRun {
     /// A folder made here, by the number of its parent and its name.
     private struct FolderKey: Hashable {
@@ -75,7 +75,11 @@ private final class ExtractRun {
     private let quarantine: Data?
     private let keepsIdentities: Bool
     private var made: [FolderKey: MadeFolder] = [:]
-    private var current: OpenFolder?
+    /// The deepest folders on the way to the one last used, each inside the one before.
+    private var open: [OpenFolder] = []
+    /// Enough that real archives never open a folder twice in a row, and that a hostile chain of hundreds of
+    /// folders is not walked from the top again for each of them.
+    private static let maxOpen = 32
     /// Rights of a new folder under the process's umask, as the kernel gave them to the first one without rights
     /// of its own: asking `umask` would change it for the whole process for a moment.
     private var usualFolderMode: mode_t?
@@ -88,7 +92,7 @@ private final class ExtractRun {
         keepsIdentities = Self.keepsIdentities(root)
     }
 
-    deinit { closeCurrent() }
+    deinit { open.forEach { close($0.fd) } }
 
     func create(_ item: ArchivePlan.Item) throws {
         try extractor.control.checkpoint()
@@ -165,23 +169,22 @@ private final class ExtractRun {
         guard futimens(fd, &times) == 0 else { throw failure() }
     }
 
-    /// The folder at `path`, open until the next call. Goes down from the root, or from the folder last used when
-    /// it lies on the way.
+    /// The folder at `path`, open until the next call. Goes down from the deepest open folder on the way to it.
     private func folder(_ path: ArraySlice<String>) throws -> OpenFolder {
-        if let current, !path.starts(with: current.path, by: sameBytes) { closeCurrent() }
-        while path.count > (current?.path.count ?? 0) {
-            let parent = current ?? OpenFolder(path: [], number: 0, fd: root)
-            let depth = parent.path.count
-            let next = try openMade(path[path.startIndex + depth], in: parent.fd, number: parent.number)
-            closeCurrent()
-            current = OpenFolder(path: path.prefix(depth + 1), number: next.number, fd: next.fd)
+        let shared = zip(open.last?.path ?? [], path).prefix { sameBytes($0, $1) }.count
+        while let last = open.last, last.path.count > shared {
+            close(last.fd)
+            open.removeLast()
         }
-        return current ?? OpenFolder(path: [], number: 0, fd: root)
-    }
-
-    private func closeCurrent() {
-        if let current { close(current.fd) }
-        current = nil
+        var folder = open.last ?? OpenFolder(path: [], number: 0, fd: root)
+        while folder.path.count < path.count {
+            let depth = folder.path.count
+            let next = try openMade(path[path.startIndex + depth], in: folder.fd, number: folder.number)
+            folder = OpenFolder(path: path.prefix(depth + 1), number: next.number, fd: next.fd)
+            open.append(folder)
+            if open.count > Self.maxOpen { close(open.removeFirst().fd) }
+        }
+        return folder
     }
 
     /// Opens a folder this run made. Another folder or a link in its place was put there by someone else.
