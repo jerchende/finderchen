@@ -459,6 +459,94 @@ final class FileListTests: XCTestCase {
         XCTAssertTrue(h.window.firstResponder === h.list.table)
     }
 
+    /// 1000 rows, the one named `selected` chosen and scrolled out of sight.
+    private func scrolledAway(from selected: String) -> (h: Harness, many: [FileItem]) {
+        let many = (0..<1000).map { file(String(format: "datei %04d.txt", $0), size: Int64($0)) }
+        let h = Harness(many)
+        h.open(waitingFor: 1000)
+        h.list.table.selectRowIndexes([many.firstIndex { $0.name == selected }!], byExtendingSelection: false)
+        h.list.scrollY = 5000 + 10
+        XCTAssertFalse(isInSight(selected, h), "scrolled away")
+        return (h, many)
+    }
+
+    private func isInSight(_ name: String, _ h: Harness) -> Bool {
+        guard let row = h.list.items.firstIndex(where: { $0.name == name }) else { return false }
+        return h.list.table.rows(in: h.list.table.visibleRect).contains(row)
+    }
+
+    /// Rows that come or go move neither what is in sight nor the selection, wherever the chosen row is.
+    func testRowsThatComeOrGoDoNotScrollToASelectionOutOfSight() {
+        let (h, many) = scrolledAway(from: "datei 0002.txt")
+        let top = h.list.table.row(at: NSPoint(x: 1, y: h.list.scrollY))
+        let offset = h.list.scrollY - Double(h.list.table.rect(ofRow: top).minY)
+        func expectTheSamePlace(_ what: String, line: UInt = #line) {
+            let now = h.list.table.row(at: NSPoint(x: 1, y: h.list.scrollY))
+            XCTAssertEqual(h.model.rows[now].name, many[top].name, what, line: line)
+            XCTAssertEqual(h.list.scrollY - Double(h.list.table.rect(ofRow: now).minY), offset, accuracy: 0.5, what, line: line)
+        }
+        for count in 1...3 {
+            h.content.value = (0..<count).map { file("aaa \($0).txt") } + many
+            h.model.reload()
+            h.wait { h.model.rows.count == 1000 + count }
+            expectTheSamePlace("\(count) rows above")
+            XCTAssertEqual(h.selectedNames, ["datei 0002.txt"])
+        }
+        // One of two chosen rows goes.
+        h.list.table.selectRowIndexes([5, 700], byExtendingSelection: false)
+        h.list.scrollY = h.list.table.rect(ofRow: top + 3).minY + offset
+        h.content.value = many.filter { $0.name != "datei 0002.txt" }
+        h.model.reload()
+        h.wait { h.model.rows.count == 999 }
+        expectTheSamePlace("a chosen row went")
+        XCTAssertEqual(h.selectedNames, ["datei 0697.txt"])
+    }
+
+    /// What the user asks for still brings the chosen row into sight.
+    func testAReasonStillScrollsToTheSelection() {
+        // Another order.
+        let sorted = scrolledAway(from: "datei 0002.txt").h
+        sorted.model.sort = FinderchenKit.SortOrder(key: .size, ascending: false)
+        sorted.wait { sorted.model.rows.first?.name == "datei 0999.txt" }
+        XCTAssertTrue(isInSight("datei 0002.txt", sorted), "sorted")
+
+        // A filter begins and ends.
+        let filtered = scrolledAway(from: "datei 0002.txt").h
+        filtered.type("e")
+        XCTAssertEqual(filtered.selectedNames, ["datei 0000.txt"])
+        XCTAssertTrue(isInSight("datei 0000.txt", filtered), "the first match")
+        filtered.list.clearFilter()
+        filtered.content.value = filtered.content.value + [file("rest 1.txt"), file("rest 2.txt")]
+        filtered.model.reload()
+        filtered.wait { filtered.model.rows.count == 1002 }
+        filtered.type("re")
+        filtered.list.table.selectRowIndexes([1], byExtendingSelection: false)
+        filtered.list.clearFilter()
+        XCTAssertEqual(filtered.selectedNames, ["rest 2.txt"])
+        XCTAssertTrue(isInSight("rest 2.txt", filtered), "the filter is gone")
+
+        // What an operation placed, renamed or brought back.
+        let (placed, many) = scrolledAway(from: "datei 0002.txt")
+        placed.model.select(whenShown: ["zzz.txt"])
+        placed.content.value = many + [file("zzz.txt")]
+        placed.model.reload()
+        placed.wait { placed.model.rows.count == 1001 }
+        XCTAssertEqual(placed.selectedNames, ["zzz.txt"])
+        XCTAssertTrue(isInSight("zzz.txt", placed), "newly selected")
+    }
+
+    /// A click on a header that leaves the rows as they are is no reason to scroll later, when rows come.
+    func testAnOrderThatChangesNothingDoesNotScrollLater() {
+        let (h, many) = scrolledAway(from: "datei 0002.txt")
+        h.model.sort = FinderchenKit.SortOrder(key: .kind, ascending: true)
+        h.content.value = [file("aaa neu.txt")] + many
+        h.model.reload()
+        h.wait { h.model.rows.count == 1001 }
+        XCTAssertEqual(h.model.rows.map(\.name).prefix(2), ["aaa neu.txt", "datei 0000.txt"])
+        XCTAssertFalse(isInSight("datei 0002.txt", h))
+        XCTAssertEqual(h.selectedNames, ["datei 0002.txt"])
+    }
+
     func testReplacedScrollsToTopAndScrollYCanBeRestored() {
         let many = (0..<1000).map { file(String(format: "datei %04d.txt", $0)) }
         let h = Harness(many)

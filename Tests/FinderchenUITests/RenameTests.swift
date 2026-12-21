@@ -385,6 +385,22 @@ final class RenameTests: XCTestCase {
         escape(session)
     }
 
+    /// Rows that come between the first visible one and the field push its row down: a field in sight stays in sight.
+    func testManyNewRowsDoNotPushTheFieldOutOfSight() throws {
+        let s = try setup(files: (0..<120).map { String(format: "file %03d.txt", $0) })
+        let list = s.window.list
+        list.showSelection(["file 030.txt"])
+        list.scrollY = 600
+        let session = try startRename("file 030.txt", in: s.window)
+        XCTAssertTrue(list.table.visibleRect.intersects(session.field.frame))
+        for index in 0..<100 { try Data().write(to: s.url(String(format: "file 029 %03d.txt", index))) }
+        s.window.model.reload()
+        waitUntil { s.window.model.rows.count == 220 }
+        XCTAssertTrue(s.window.renameSession === session)
+        XCTAssertTrue(list.table.visibleRect.intersects(session.field.frame))
+        escape(session)
+    }
+
     func testAFileThatGoesAwayClosesTheFieldWithAMessage() throws {
         let s = try setup(files: ["a.txt", "b.txt"])
         let session = try startRename("b.txt", in: s.window)

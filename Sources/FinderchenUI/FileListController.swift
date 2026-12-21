@@ -93,6 +93,8 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     /// The rows the table shows: what the model reported last.
     private(set) var items: [FileItem]
+    /// The order `items` were shown in last; see `modelChanged`.
+    private var shownSort: FinderchenKit.SortOrder
     /// Set while the table is changed from the model so that it is not read back.
     private var syncing = false
     /// True from a typed filter character until the next arrow, click or Esc.
@@ -126,6 +128,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         self.model = model
         self.icons = icons ?? IconProvider()
         items = model.rows
+        shownSort = model.sort
         super.init(nibName: nil, bundle: nil)
         model.onChange = { [weak self] change in self?.modelChanged(change) }
     }
@@ -144,6 +147,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         container.addSubview(messageLabel)
         view = container
         items = model.rows
+        shownSort = model.sort
         setUpTable()
         applyLocationColumn()
         setUpChrome()
@@ -319,10 +323,17 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         case .replaced:
             typing = false
             items = model.rows
+            shownSort = model.sort
             reloadTable()
             scroll(toContentY: 0)
             applyModelSelection()
         case .updated:
+            // Rows that come or go (hits of a search, changes on disk) do not move what is in sight. The list goes to
+            // the selection when the user filtered or sorted, when the model selected something new (an item that was
+            // placed, renamed or brought back), and to keep an open rename field in sight.
+            let isRenamingInSight = table.topmost.map { table.visibleRect.intersects($0.frame) } ?? false
+            var scrolls = changingFilter || isRenamingInSight
+                || !model.selection.isSubset(of: Set(selectedItems.map(\.key)))
             if items != model.rows {
                 // Typing a filter shows a different list; there is no position to keep.
                 let anchor = changingFilter ? nil : captureAnchor()
@@ -330,8 +341,12 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
                 items = model.rows
                 if changingFilter { refillTable() } else { reloadTable() }
                 if let anchor { restore(anchor, from: old) } else if changingFilter { scroll(toContentY: 0) }
+                if !changingFilter, shownSort != model.sort {
+                    shownSort = model.sort
+                    if !model.selection.isEmpty, Self.isReordered(old, items) { scrolls = true }
+                }
             }
-            applyModelSelection()
+            applyModelSelection(scrolling: scrolls)
         case .state:
             // Return and Space must never act on rows the model considers unselected.
             applyModelSelection()
@@ -417,8 +432,18 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         refreshChrome()
     }
 
-    /// Shows `model.selection` in the table, scrolling to it when that changes the selection.
-    private func applyModelSelection() {
+    /// Whether the rows both lists have stand in another order. A sort that changes nothing is not seen when it is made
+    /// (the model has nothing to report), only later, when rows come or go.
+    private static func isReordered(_ old: [FileItem], _ new: [FileItem]) -> Bool {
+        let newKeys = new.map(\.key)
+        let kept = Set(newKeys)
+        let before = old.map(\.key).filter(kept.contains)
+        let common = Set(before)
+        return before != newKeys.filter(common.contains)
+    }
+
+    /// Shows `model.selection` in the table; with `scrolling`, goes to it when that changes the selected rows.
+    private func applyModelSelection(scrolling: Bool = true) {
         let wanted = model.selection
         let shown = Set(selectedItems.map(\.key))
         if wanted == shown { return }
@@ -429,7 +454,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         syncing = true
         table.selectRowIndexes(indexes, byExtendingSelection: false)
         syncing = false
-        if let first = indexes.first { table.scrollRowToVisible(first) }
+        if scrolling, let first = indexes.first { table.scrollRowToVisible(first) }
     }
 
     func refreshSortIndicator() {
