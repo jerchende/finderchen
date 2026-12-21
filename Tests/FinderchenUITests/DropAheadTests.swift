@@ -104,6 +104,44 @@ final class DropAheadTests: XCTestCase {
         XCTAssertTrue(s.asks.all.values.allSatisfy { $0 == 1 }, "\(s.asks.all)")
     }
 
+    /// The ask ahead for the target under the pointer is answered, and its run is gone, before the pointer's update
+    /// decides: the answer waits on the main queue behind that very update. The pointer must not look up again.
+    func testAnAnswerNotAppliedYetIsNotAskedForAgainByThePointer() throws {
+        let s = try setup()
+        let drag = s.drag(["b/inner"])
+        let drops = s.window.drops
+        drops.now = {
+            // Called by the update once an ask ahead is running (not yet while the asks are only queued): hold the
+            // main thread, without running its queue, until that lookup has ended.
+            if drops.runningAhead(drag) >= 1 {
+                let deadline = Date().addingTimeInterval(30)
+                while drops.finishedChecks(drag) < 1 && Date() < deadline { Thread.sleep(forTimeInterval: 0.001) }
+                XCTAssertGreaterThanOrEqual(drops.finishedChecks(drag), 1, "the lookup ended")
+            }
+            return ProcessInfo.processInfo.systemUptime
+        }
+        _ = drops.update(drag, target: s.url("a"))
+        drops.now = { ProcessInfo.processInfo.systemUptime }
+        waitUntil { !drops.isAskingAny(drag) }
+        drainMainQueue()
+        XCTAssertEqual(s.asks.count(s.url("a")), 1, "looked up once for this drag")
+        XCTAssertNotEqual(drops.update(drag, target: s.url("a")), [], "and the answer is in")
+    }
+
+    /// The pointer's own ask joined an ask ahead that then runs out of time: its time-out is the answer, so the
+    /// target is not left without one.
+    func testAPointerTargetWhoseAskAheadRunsOutGetsTheTimeOutAnswer() throws {
+        let valve = Valve { $0.standardizedFileURL.path.hasSuffix("/a") }
+        defer { valve.open() }
+        let s = try valveSetup(valve, timeout: 0.3)
+        let drag = s.drag(["b/inner"])
+        _ = s.window.drops.update(drag, target: s.url("a"))
+        waitUntil { !s.window.drops.isAskingAny(drag) }
+        XCTAssertEqual(s.window.drops.update(drag, target: s.url("a")), [], "nothing is offered for a time-out")
+        XCTAssertFalse(s.window.drops.isAskingAny(drag), "and nothing asks again for this drag")
+        valve.open()
+    }
+
     func testATargetWhoseFactsAreInIsOfferedInTheSameCall() throws {
         let s = try setup()
         let drag = s.drag(["b/inner"])
