@@ -1,14 +1,20 @@
 import Darwin
 import Foundation
 
-/// Writes the items of an `ArchivePlan` into a fresh folder of ours and nowhere else, whatever other programs do
-/// to that folder meanwhile. Everything is reached from the folder's descriptor, name by name, and no link is
-/// ever followed; everything is created exclusively, so nothing that is there already is written to.
+/// Writes the items of an `ArchivePlan` into a fresh folder of ours. Everything is reached from the folder's
+/// descriptor, name by name, no link is ever followed, and everything is created exclusively: whatever the archive
+/// says and other programs do meanwhile, nothing that is there already is written to.
+///
+/// One limit: a folder cannot be created and opened in one step. A program of the same user that puts another
+/// folder, also his and `0700`, in the place of ours between the two would get the files meant for ours, and its
+/// rights and date changed. On volumes that do not keep owner, rights and inode numbers any folder would do.
 struct ArchiveExtractor {
     let control: OperationControl
     let onBytes: (Int64) -> Void
     /// Tests only: runs after each item was created, before the next.
     let afterItem: (@Sendable () -> Void)?
+    /// Tests only: runs right after each `mkdirat`, to stage a race.
+    var afterMkdir: (@Sendable () -> Void)?
 
     /// `onBytes` gets increments of written data; they add up to the plan's `totalBytes`.
     init(control: OperationControl, onBytes: @escaping (Int64) -> Void, afterItem: (@Sendable () -> Void)? = nil) {
@@ -17,15 +23,20 @@ struct ArchiveExtractor {
         self.afterItem = afterItem
     }
 
-    /// `archive`: the archive the plan was made of. `folder`: our fresh, empty folder; neither is closed.
+    /// `archive`: the archive the plan was made of. `folder`: our fresh, empty folder, made with `0700`; neither is
+    /// closed.
     /// `quarantine`: the archive's `com.apple.quarantine`, put on every file and folder (not on links, which run
     /// nothing, and not on `folder` itself).
     ///
     /// Throws `ZipDamage` for data that does not unpack, `POSIXError` when a step fails and `Cancelled`. On a
-    /// throw `folder` holds what was made until then, folders still `0700`; removing it is the caller's job.
+    /// throw `folder` holds what was made until then; removing it is the caller's job. Folders there are `0700`, or
+    /// have the archive's rights when they were finished already, always with `u+rwx`: each can be listed and emptied.
     func extract(_ plan: ArchivePlan, archive: Int32, into folder: Int32, quarantine: Data?) throws {
         try checkReach(of: plan, from: folder)
-        let run = ExtractRun(self, archive: archive, root: folder, quarantine: quarantine)
+        let needsUsualMode = plan.items.contains { $0.entry == nil || $0.entry?.kind == .folder && $0.entry?.mode == nil }
+        let run = ExtractRun(
+            self, archive: archive, root: folder, quarantine: quarantine,
+            usualFolderMode: needsUsualMode ? try FileChecks.usualFolderMode(in: folder) : 0o700)
         // Links last: while files are written, the tree holds none.
         for item in plan.items where item.entry?.kind != .link { try run.create(item) }
         for item in plan.items where item.entry?.kind == .link { try run.create(item) }
@@ -74,22 +85,26 @@ private final class ExtractRun {
     private let root: Int32
     private let quarantine: Data?
     private let keepsIdentities: Bool
+    private let keepsOwnerAndMode: Bool
+    private let usualFolderMode: mode_t
     private var made: [FolderKey: MadeFolder] = [:]
     /// The deepest folders on the way to the one last used, each inside the one before.
     private var open: [OpenFolder] = []
     /// Enough that real archives never open a folder twice in a row, and that a hostile chain of hundreds of
     /// folders is not walked from the top again for each of them.
     private static let maxOpen = 32
-    /// Rights of a new folder under the process's umask, as the kernel gave them to the first one without rights
-    /// of its own: asking `umask` would change it for the whole process for a moment.
-    private var usualFolderMode: mode_t?
 
-    init(_ extractor: ArchiveExtractor, archive: Int32, root: Int32, quarantine: Data?) {
+    init(_ extractor: ArchiveExtractor, archive: Int32, root: Int32, quarantine: Data?, usualFolderMode: mode_t) {
         self.extractor = extractor
         self.archive = archive
         self.root = root
         self.quarantine = quarantine
+        self.usualFolderMode = usualFolderMode
         keepsIdentities = Self.keepsIdentities(root)
+        // The root was made with `0700` like every folder here. Where it shows another owner or other rights (a
+        // server or volume that makes them up), so would ours, and neither says whose a folder is.
+        var info = stat()
+        keepsOwnerAndMode = fstat(root, &info) == 0 && Self.isOwnAndPrivate(info)
     }
 
     deinit { open.forEach { close($0.fd) } }
@@ -101,7 +116,7 @@ private final class ExtractRun {
         switch item.entry {
         case let entry? where entry.kind == .file: try createFile(entry, name, in: parent.fd)
         case let entry? where entry.kind == .link: try createLink(entry, name, in: parent.fd)
-        default: try createFolder(name, in: parent, hasMode: item.entry?.mode != nil)
+        default: try createFolder(name, in: parent)
         }
         extractor.afterItem?()
     }
@@ -139,20 +154,22 @@ private final class ExtractRun {
     // MARK: - Folders
 
     /// `0700` until everything is in it.
-    private func createFolder(_ name: String, in parent: OpenFolder, hasMode: Bool) throws {
-        let learnsMode = !hasMode && usualFolderMode == nil
-        guard mkdirat(parent.fd, name, learnsMode ? 0o777 : 0o700) == 0 else { throw failure() }
+    private func createFolder(_ name: String, in parent: OpenFolder) throws {
+        guard mkdirat(parent.fd, name, 0o700) == 0 else { throw failure() }
+        extractor.afterMkdir?()
         let fd = try openFolder(name, in: parent.fd)
         defer { close(fd) }
         var info = stat()
         guard fstat(fd, &info) == 0 else { throw failure() }
-        if learnsMode {
-            usualFolderMode = info.st_mode & 0o777
-            guard fchmod(fd, 0o700) == 0 else { throw failure() }
-        }
+        // Not the folder just made: someone put another one there before it was open.
+        if keepsOwnerAndMode, !Self.isOwnAndPrivate(info) { throw POSIXError(.ESTALE) }
         try setQuarantine(fd)
         made[FolderKey(parent: parent.number, name: name)] = MadeFolder(
             number: made.count + 1, identity: keepsIdentities ? Identity(info) : nil)
+    }
+
+    private static func isOwnAndPrivate(_ info: stat) -> Bool {
+        info.st_uid == geteuid() && info.st_mode & 0o777 == 0o700
     }
 
     /// Rights and date of a folder whose contents are complete. It stays usable for its owner, so that its own
@@ -162,7 +179,7 @@ private final class ExtractRun {
         let parent = try folder(item.components.dropLast())
         let (fd, _) = try openMade(item.components[item.components.count - 1], in: parent.fd, number: parent.number)
         defer { close(fd) }
-        let mode = item.entry?.mode.map { mode_t($0) } ?? usualFolderMode ?? 0o700
+        let mode = item.entry?.mode.map { mode_t($0) } ?? usualFolderMode
         guard fchmod(fd, mode & 0o777 | 0o700) == 0 else { throw failure() }
         guard let entry = item.entry else { return }
         var times = Self.times(entry.modified)

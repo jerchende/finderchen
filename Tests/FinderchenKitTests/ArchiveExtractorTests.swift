@@ -27,22 +27,23 @@ final class ArchiveExtractorTests: XCTestCase {
     // MARK: - Nothing outside
 
     func testRefusedArchivesWriteNothing() throws {
-        let place = try UnpackingPlace()
-        let outside = place.outside.path
-        let archives: [[ZipBuilder.Entry]] = [
-            [Hostile.file("gut"), Hostile.file("../außerhalb/x")],
-            [Hostile.file("gut"), Hostile.file("a/../../außerhalb/x")],
-            [Hostile.file("gut"), Hostile.file(outside + "/x")],
-            [Hostile.link("l", to: outside), Hostile.file("l/x")],
-            [Hostile.file("l/x"), Hostile.link("L", to: outside)],
-            [Hostile.link("l", to: "../außerhalb"), Hostile.folder("l/", mode: 0o040700)],
-            [Hostile.file("A.txt"), Hostile.file("a.txt")],
+        let archives: [(_ outside: String) -> [ZipBuilder.Entry]] = [
+            { _ in [Hostile.file("gut"), Hostile.file("../außerhalb/x")] },
+            { _ in [Hostile.file("gut"), Hostile.file("a/../../außerhalb/x")] },
+            { [Hostile.file("gut"), Hostile.file($0 + "/x")] },
+            { [Hostile.link("l", to: $0), Hostile.file("l/x")] },
+            { [Hostile.file("l/x"), Hostile.link("L", to: $0)] },
+            { _ in [Hostile.link("l", to: "../außerhalb"), Hostile.folder("l/", mode: 0o040700)] },
+            { _ in [Hostile.file("A.txt"), Hostile.file("a.txt")] },
         ]
-        for entries in archives {
-            XCTAssertThrowsError(try place.unpack(entries)) { XCTAssertTrue($0 is ArchiveRefusal.Reason, "\($0)") }
-            XCTAssertEqual(try place.names(), [])
+        for archive in archives {
+            let place = try UnpackingPlace()
+            let entries = archive(place.outside.path)
+            let last = String(decoding: entries[entries.count - 1].name, as: UTF8.self)
+            XCTAssertThrowsError(try place.unpack(entries), last) { XCTAssertTrue($0 is ArchiveRefusal.Reason, "\(last): \($0)") }
+            XCTAssertEqual(try place.names(), [], last)
+            try place.assertOutsideUntouched()
         }
-        try place.assertOutsideUntouched()
     }
 
     func testLinkIsCreatedAndItsTargetLeftAlone() throws {
@@ -108,6 +109,69 @@ final class ArchiveExtractorTests: XCTestCase {
         }
     }
 
+    /// The folder is checked as soon as it is open: another one put there right after `mkdirat` gets nothing.
+    func testNewFolderReplacedBeforeItIsOpen() throws {
+        let place = try UnpackingPlace()
+        let foreign = try place.temp.folder("fremder Ordner")
+        chmod(foreign.path, 0o751)
+        let before = try UnpackingPlace.info(foreign)
+        let from = place.folder.path + "/o"
+        let archive = try archiveFile(HostileArchives.bytes([Hostile.folder("o/"), Hostile.file("o/x")]), in: place.temp.url).archive
+        var extractor = ArchiveExtractor(control: OperationControl(), onBytes: { _ in })
+        extractor.afterMkdir = {
+            XCTAssertEqual(rename(from, from + "2"), 0)
+            XCTAssertEqual(rename(foreign.path, from), 0)
+        }
+        let plan = try ArchivePlan.make(try archive.directory(), free: nil)
+        assertError([.ESTALE]) {
+            try extractor.extract(plan, archive: archive.fd, into: place.fd, quarantine: Data("0083;5f000000;Testprogramm;".utf8))
+        }
+        let after = try place.info("o")
+        XCTAssertEqual(after.st_ino, before.st_ino)
+        XCTAssertEqual(after.st_mode, before.st_mode)
+        XCTAssertEqual(after.st_mtimespec.tv_nsec, before.st_mtimespec.tv_nsec)
+        XCTAssertNotEqual(attribute(from), Data("0083;5f000000;Testprogramm;".utf8))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: from), [])
+    }
+
+    /// A folder that is open stays the one it was: its files go where it went, and the link in its place is found
+    /// when the folder gets its rights.
+    func testOpenFolderReplacedByLink() throws {
+        let place = try UnpackingPlace()
+        let calls = HookCount()
+        let (from, outside) = (place.folder.path + "/o", place.outside.path)
+        assertError([.ELOOP, .ENOTDIR]) {
+            try place.unpack([Hostile.folder("o/"), Hostile.file("o/x"), Hostile.file("o/y")], afterItem: {
+                guard calls.next() == 2 else { return }
+                XCTAssertEqual(rename(from, from + "2"), 0)
+                XCTAssertEqual(symlink(outside, from), 0)
+            })
+        }
+        XCTAssertEqual(calls.value, 3)
+        try place.assertOutsideUntouched()
+        XCTAssertEqual(try place.names(), ["o", "o2", "o2/x", "o2/y"])
+    }
+
+    /// A folder too far up to stay open is opened again, and must still be the one made here.
+    func testClosedFolderReplacedByForeignFolder() throws {
+        let place = try UnpackingPlace()
+        let foreign = try place.temp.folder("fremder Ordner")
+        chmod(foreign.path, 0o751)
+        let from = place.folder.path + "/a"
+        let deep = String(repeating: "a/", count: 40)
+        let calls = HookCount()
+        assertError([.ESTALE]) {
+            try place.unpack([Hostile.file(deep + "x"), Hostile.file("a/y")], afterItem: {
+                guard calls.next() == 41 else { return }  // 40 folders and x
+                XCTAssertEqual(rename(from, from + "2"), 0)
+                XCTAssertEqual(rename(foreign.path, from), 0)
+            })
+        }
+        XCTAssertEqual(calls.value, 41)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: from), [])
+        XCTAssertEqual(try place.info("a").st_mode & 0o777, 0o751)
+    }
+
     // MARK: - Nothing overwritten
 
     /// Exclusive creation has the last word, also about what another program put there.
@@ -168,6 +232,11 @@ final class ArchiveExtractorTests: XCTestCase {
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: place.temp.url.path).count, 3)
         }
         let place = try UnpackingPlace()
+        defer { place.removeNamedFork(in: "o") }
+        assertError([.EINVAL]) {
+            try place.unpackUnchecked([Hostile.folder("o/"), Hostile.folder("o/..namedfork/"), Hostile.file("o/..namedfork/rsrc")])
+        }
+        XCTAssertEqual(try place.names(), [], "..namedfork")
         assertError([.EINVAL]) {
             let item = ArchivePlan.Item(components: ["../außerhalb/x"], entry: nil)
             try place.extract(ArchivePlan(items: [item], topLevel: [], totalBytes: 0), try archiveFile([0], in: place.temp.url).archive)
@@ -199,6 +268,10 @@ final class ArchiveExtractorTests: XCTestCase {
         let folder = try UnpackingPlace.info(usual.url.appendingPathComponent("ordner")).st_mode & 0o7777
         XCTAssertEqual(try mode("nur Pfad"), folder)
         XCTAssertEqual(try mode("ohne Rechte"), folder)
+
+        let empty = try UnpackingPlace()
+        XCTAssertEqual(try FileChecks.usualFolderMode(in: empty.fd), folder & 0o777 | 0o700)
+        XCTAssertEqual(try empty.names(), [], "asked without a trace")
     }
 
     func testDates() throws {
@@ -374,6 +447,18 @@ final class UnpackingPlace {
     /// Everything in the provisional folder, by its path there.
     func names() throws -> [String] {
         try FileManager.default.subpathsOfDirectory(atPath: folder.path).sorted()
+    }
+
+    /// Takes `folder/..namedfork/rsrc` away by descriptor: no path leads there, so the usual removal would fail.
+    func removeNamedFork(in folder: String) {
+        let parent = openat(fd, folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard parent >= 0 else { return }
+        defer { close(parent) }
+        let fork = openat(parent, "..namedfork", O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard fork >= 0 else { return }
+        unlinkat(fork, "rsrc", 0)
+        close(fork)
+        unlinkat(parent, "..namedfork", AT_REMOVEDIR)
     }
 
     func text(_ path: String) throws -> String {
