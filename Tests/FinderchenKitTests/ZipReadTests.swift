@@ -362,21 +362,40 @@ final class ZipReadTests: XCTestCase {
         }
     }
 
-    func testCountsTheFileCannotHoldAreBadHeader() throws {
+    func testCountsTheRecordsDoNotHaveAreBadHeader() throws {
         let temp = try TempFolder()
         var builder = ZipBuilder(entries: [.stored("a.txt", "abc")])
         builder.count = 0xFFFE
         XCTAssertEqual(try readDamage(builder.bytes, in: temp.url), .badHeader)
 
-        // Four thousand million entries claimed by a ZIP64 record in a file of a few hundred bytes.
+        // Half a million entries claimed by a ZIP64 record in a file of a few hundred bytes.
         builder.count = 0xFFFF
-        let layout = builder.build()
-        builder.beforeEnd = zip64Record(
-            count: 4_000_000_000, directorySize: layout.directoryEnd - layout.directoryOffset,
-            directoryOffset: layout.directoryOffset) + locator(at: layout.directoryEnd, disks: 1)
-        let started = Date()
+        builder.beforeEnd = zip64(builder, count: 500_000)
         XCTAssertEqual(try readDamage(builder.bytes, in: temp.url), .badHeader)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 5, "nothing allocated or done by the count")
+    }
+
+    func testEntryCap() throws {
+        let temp = try TempFolder()
+        var builder = ZipBuilder(entries: [.stored("a", "1"), .stored("b", "2"), .stored("c", "3")])
+        XCTAssertNil(try readDamage(builder.bytes, in: temp.url, maxEntries: 3))
+        XCTAssertEqual(try readDamage(builder.bytes, in: temp.url, maxEntries: 2), .tooManyEntries)
+        // Counted in the records, whatever the end record claims.
+        builder.count = 1
+        XCTAssertEqual(try readDamage(builder.bytes, in: temp.url, maxEntries: 2), .tooManyEntries)
+        // Four thousand million claimed: refused before a record is read.
+        builder.count = 0xFFFF
+        builder.beforeEnd = zip64(builder, count: 4_000_000_000)
+        XCTAssertEqual(try readDamage(builder.bytes, in: temp.url), .tooManyEntries)
+    }
+
+    func testTrailingBytesAfterTheEndRecord() throws {
+        let temp = try TempFolder()
+        let bytes = ZipBuilder(entries: [.stored("a.txt", "abc")]).bytes
+        let junk = [UInt8](repeating: 0, count: 100)
+        let read = try archiveFile(bytes + junk, in: temp.url).archive.directory()
+        XCTAssertEqual(read.entries.map(\.path), ["a.txt"], "one end record fits: accepted")
+        XCTAssertEqual(try readDamage(bytes + bytes.suffix(22) + junk, in: temp.url), .badHeader, "two fit")
+        XCTAssertEqual(try readDamage(junk + junk, in: temp.url), .noDirectory)
     }
 
     func testOffsetsAndSizesNearTheLimitDoNotOverflow() throws {
@@ -457,6 +476,14 @@ final class ZipReadTests: XCTestCase {
         field.u64(offset)
         field.u32(disks)
         return field.bytes
+    }
+
+    /// A ZIP64 end record claiming `count` entries for the builder's directory, and its locator.
+    private func zip64(_ builder: ZipBuilder, count: UInt64) -> [UInt8] {
+        let layout = builder.build()
+        return zip64Record(
+            count: count, directorySize: layout.directoryEnd - layout.directoryOffset,
+            directoryOffset: layout.directoryOffset) + locator(at: layout.directoryEnd, disks: 1)
     }
 
     private func zip64Record(count: UInt64, directorySize: UInt64, directoryOffset: UInt64) -> [UInt8] {

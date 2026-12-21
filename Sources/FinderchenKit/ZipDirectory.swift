@@ -10,35 +10,44 @@ public struct ZipDirectory: Sendable {
     public let entries: [ZipEntry]
 
     /// Reads the directory of the archive that fills the first `size` bytes of `fd` (the caller's `fstat`).
+    /// More than `maxEntries` entries, claimed or found, throw `.tooManyEntries` before memory is spent on
+    /// them: the entries take several times the directory's size.
     /// Reads with `pread` only, never at or past `size`; does not use or move the file position and does not
     /// close `fd`. Throws `ZipDamage` for a damaged or unsupported archive, `POSIXError` when reading fails.
     ///
     /// Besides the format's own rules it rejects as `.badHeader`: two end records that both reach the end of
     /// the file (readers would disagree which one counts), several disks, a local header that disagrees with
     /// the directory, and entries whose bytes overlap each other or reach into the directory.
-    public static func read(fd: Int32, size: UInt64) throws -> ZipDirectory {
-        try read(fd: fd, size: size, onRead: nil)
+    public static func read(fd: Int32, size: UInt64, maxEntries: Int = 1_000_000) throws -> ZipDirectory {
+        try read(fd: fd, size: size, maxEntries: maxEntries, onRead: nil)
     }
 
     /// `onRead`: tests only, gets the offset and length of every `pread`.
-    static func read(fd: Int32, size: UInt64, onRead: ((UInt64, Int) -> Void)?) throws -> ZipDirectory {
+    static func read(
+        fd: Int32, size: UInt64, maxEntries: Int = 1_000_000, onRead: ((UInt64, Int) -> Void)?
+    ) throws -> ZipDirectory {
         var source = ArchiveSource(fd: fd, size: size)
         source.onRead = onRead
         let location = try DirectoryLocation.find(in: &source)
-        let entries = try centralEntries(at: location, in: &source, dosTime: DOSTime())
+        let limit = UInt64(max(maxEntries, 0))
+        guard location.count <= limit else { throw ZipDamage.tooManyEntries }
+        let entries = try centralEntries(at: location, in: &source, maxEntries: Int(limit), dosTime: DOSTime())
         try checkPlacement(of: entries, before: location.offset, in: &source)
         return ZipDirectory(entries: entries)
     }
 
     private static func centralEntries(
-        at location: DirectoryLocation, in source: inout ArchiveSource, dosTime: DOSTime
+        at location: DirectoryLocation, in source: inout ArchiveSource, maxEntries: Int, dosTime: DOSTime
     ) throws -> [ZipEntry] {
         let directoryEnd = location.offset + location.size  // checked by `find`
         var entries: [ZipEntry] = []
         // Never by the count the archive claims alone: the records that are really there make the list grow.
-        entries.reserveCapacity(Int(min(location.count, location.size / ZipFormat.centralHeaderSize, 1 << 16)))
+        entries.reserveCapacity(
+            Int(min(location.count, location.size / ZipFormat.centralHeaderSize, 1 << 16, UInt64(maxEntries))))
         var cursor = location.offset
         while cursor < directoryEnd {
+            // Counted in the records themselves, whatever the end record claims, before one more is kept.
+            guard entries.count < maxEntries else { throw ZipDamage.tooManyEntries }
             let fixedEnd = try rangeEnd(cursor, ZipFormat.centralHeaderSize, within: directoryEnd, else: .badHeader)
             var header = FieldReader(try source.bytes(at: cursor, count: ZipFormat.centralHeaderSize))
             guard try header.u32() == ZipFormat.centralHeader else { throw ZipDamage.badHeader }
@@ -165,22 +174,42 @@ struct DirectoryLocation {
         let tailLength = min(source.size, ZipFormat.endRecordSize + 0xFFFF)
         let tailStart = source.size - tailLength
         let tail = Array(try source.bytes(at: tailStart, count: tailLength))
-        var found: [Int] = []
+        // Records whose comment reaches exactly to the end of the file, and others that fit inside it.
+        var exact: [Int] = []
+        var inside: [Int] = []
         var index = tail.count - Int(ZipFormat.endRecordSize)
         while index >= 0 {
-            if tail[index] == 0x50, tail[index + 1] == 0x4b, tail[index + 2] == 0x05, tail[index + 3] == 0x06,
-                index + Int(ZipFormat.endRecordSize) + (Int(tail[index + 20]) | Int(tail[index + 21]) << 8)
-                    == tail.count
-            {
-                found.append(index)
+            if tail[index] == 0x50, tail[index + 1] == 0x4b, tail[index + 2] == 0x05, tail[index + 3] == 0x06 {
+                let end = index + Int(ZipFormat.endRecordSize) + (Int(tail[index + 20]) | Int(tail[index + 21]) << 8)
+                if end == tail.count { exact.append(index) } else if end < tail.count { inside.append(index) }
             }
             index -= 1
         }
-        guard let recordIndex = found.first else { throw ZipDamage.noDirectory }
         // A second record that also reaches the end hides in the first one's comment: an archive that shows
         // other readers other contents.
-        guard found.count == 1 else { throw ZipDamage.badHeader }
+        guard exact.count <= 1 else { throw ZipDamage.badHeader }
+        if let recordIndex = exact.first {
+            return try location(ofRecordAt: recordIndex, in: tail, tailStart: tailStart, source: &source)
+        }
+        // Bytes after the end record (padding, a signature): taken only when exactly one record's directory lies
+        // in the file before it.
+        var fitting: [DirectoryLocation] = []
+        for recordIndex in inside {
+            do {
+                fitting.append(try location(ofRecordAt: recordIndex, in: tail, tailStart: tailStart, source: &source))
+            } catch is ZipDamage {
+                continue
+            }
+            guard fitting.count == 1 else { throw ZipDamage.badHeader }
+        }
+        guard let location = fitting.first else { throw ZipDamage.noDirectory }
+        return location
+    }
 
+    /// The directory that the end record at `recordIndex` of `tail` names, checked to lie before the record.
+    private static func location(
+        ofRecordAt recordIndex: Int, in tail: [UInt8], tailStart: UInt64, source: inout ArchiveSource
+    ) throws -> DirectoryLocation {
         let recordOffset = tailStart + UInt64(recordIndex)
         var record = FieldReader(tail[recordIndex..<recordIndex + Int(ZipFormat.endRecordSize)])
         try record.skip(4)
