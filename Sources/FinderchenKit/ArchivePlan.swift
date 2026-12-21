@@ -22,6 +22,8 @@ public struct ArchiveRefusal: Equatable, Sendable {
         /// in the archive too.
         case nameNotStorable(String)
         case needsSpace(Int64, free: Int64)
+        /// The volume cannot make links (`ENOTSUP`), and this entry is one. The other archives go on.
+        case linkNotStorable(String)
         /// More entries, longer paths altogether or more folders in them than are taken on.
         case tooManyEntries
         /// This entry has a name ("._x") under which the target volume keeps the attributes of `x`, and it is not

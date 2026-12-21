@@ -11,6 +11,8 @@ class ArchiveJob: @unchecked Sendable {
         var afterItem: (@Sendable () -> Void)?
         /// After a final name was found free, before it is taken.
         var beforeTakingName: (@Sendable (URL) -> Void)?
+        /// Instead of `symlinkat` when unpacking, to stage a volume that cannot make links; sets `errno` on failure.
+        var makeLink: (@Sendable (UnsafePointer<CChar>, Int32, UnsafePointer<CChar>) -> Int32)?
     }
 
     /// Thrown by `prepare` when no work is left: everything was skipped or refused, and `outcome` says so.
@@ -234,7 +236,7 @@ final class OwnPartial {
             let fd = open(item.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard fd >= 0 else {
                 let code = errno
-                remove(created, at: item, left: left)
+                removeEmpty(created, at: item, left: left)
                 throw FileFailure(url: shown, errno: code)
             }
             return OwnPartial(item: item, name: name, fd: fd, partials: partials)
@@ -273,6 +275,13 @@ final class OwnPartial {
             if FileChecks.info(item.path) == nil { partials.release(name) }
             throw error
         }
+    }
+
+    /// For the folder just made that is not usable: it is empty, so `rmdir` is all it takes, and only while it is the
+    /// one we made.
+    private static func removeEmpty(_ created: Identity?, at item: ItemPath, left: (URL) -> Void) {
+        if let created, Identity(path: item.path) == created { rmdir(item.path) }
+        if mayLie(created, at: item.path) { left(item.url) }
     }
 
     /// For what was made but is not in our hands yet.

@@ -15,6 +15,13 @@ struct ArchiveExtractor {
     let afterItem: (@Sendable () -> Void)?
     /// Tests only: runs right after each `mkdirat`, to stage a race.
     var afterMkdir: (@Sendable () -> Void)?
+    /// Tests only: instead of `symlinkat`, to stage a volume that cannot make links.
+    var makeLink: @Sendable (UnsafePointer<CChar>, Int32, UnsafePointer<CChar>) -> Int32 = { symlinkat($0, $1, $2) }
+
+    /// The volume cannot make links (`ENOTSUP` from `symlinkat`); `path` is the entry in the archive.
+    struct LinkNotStorable: Error {
+        let path: String
+    }
 
     /// `onBytes` gets increments of written data; they add up to the plan's `totalBytes`.
     init(control: OperationControl, onBytes: @escaping (Int64) -> Void, afterItem: (@Sendable () -> Void)? = nil) {
@@ -69,6 +76,7 @@ extension POSIXError {
 /// An item could not be made under its name; every later step of an item fails with a plain `POSIXError`.
 private struct NameRefused: Error {
     let code: POSIXErrorCode
+    var isLink = false
 }
 
 /// One call of `extract`. Besides the caller's descriptors it holds at most `maxOpen` folders on the way to the one
@@ -132,6 +140,8 @@ private final class ExtractRun {
             default: try createFolder(name, in: parent)
             }
         } catch let refused as NameRefused {
+            // Only that call and that code: the volume has no links, which is the fault of this archive.
+            if refused.isLink, refused.code == .ENOTSUP { throw ArchiveExtractor.LinkNotStorable(path: item.components.joined(separator: "/")) }
             throw POSIXError(refused.code, of: item)
         }
         extractor.afterItem?()
@@ -161,7 +171,7 @@ private final class ExtractRun {
         let text = try ZipData.contents(of: entry, from: archive, limit: ArchivePlan.maxLinkLength)
         guard !text.isEmpty, !text.contains(0) else { throw ZipDamage.badData }
         let target = text.map { CChar(bitPattern: $0) } + [0]
-        guard symlinkat(target, parent, name) == 0 else { throw NameRefused(code: failure().code) }
+        guard extractor.makeLink(target, parent, name) == 0 else { throw NameRefused(code: failure().code, isLink: true) }
         extractor.onBytes(Int64(text.count))
         // Not every volume can date a link itself. Nobody misses that date, so it never fails a whole archive.
         var times = Self.times(entry.modified)

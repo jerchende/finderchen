@@ -348,6 +348,43 @@ final class UnpackJobTests: XCTestCase {
         XCTAssertEqual(f.storedNames("ort"), ["Brief.txt", "a.zip", "b.zip"])
     }
 
+    /// A link that the volume cannot make (`ENOTSUP` from `symlinkat`) is the fault of that archive: the next one is
+    /// unpacked (decision 25). The call is replaced here: no volume at hand refuses links.
+    func testALinkTheVolumeCannotMakeRefusesOnlyItsArchive() throws {
+        let f = try TransferFixture()
+        try f.archive("ort/a.zip", [A.file("o/x"), A.link("o/l", to: "x")])
+        try f.archive("ort/b.zip", [A.file("Brief.txt", "Hallo")])
+        let outcome = try f.finish(f.unpackJob(["ort/a.zip", "ort/b.zip"]) { hooks in
+            hooks.makeLink = { _, _, _ in
+                errno = ENOTSUP
+                return -1
+            }
+        })
+        XCTAssertNil(outcome.failure)
+        XCTAssertEqual(outcome.archiveRefusals, [ArchiveRefusal(archive: f.url("ort/a.zip"), reason: .linkNotStorable("o/l"))])
+        XCTAssertEqual(outcome.placed, [f.url("ort/Brief.txt")])
+        XCTAssertEqual(outcome.notUnpacked, [])
+        XCTAssertEqual(f.storedNames("ort"), ["Brief.txt", "a.zip", "b.zip"])
+        XCTAssertEqual(f.partialLeftovers, [])
+    }
+
+    /// Only that code of that call: any other error of it ends the job as before.
+    func testAnotherErrorOfTheLinkCallStillEndsTheJob() throws {
+        let f = try TransferFixture()
+        try f.archive("ort/a.zip", [A.link("l", to: "x")])
+        try f.archive("ort/b.zip", [A.file("Brief.txt", "Hallo")])
+        let outcome = try f.finish(f.unpackJob(["ort/a.zip", "ort/b.zip"]) { hooks in
+            hooks.makeLink = { _, _, _ in
+                errno = EIO
+                return -1
+            }
+        })
+        XCTAssertEqual(outcome.archiveRefusals, [])
+        XCTAssertEqual(outcome.failure?.reason, .other(EIO))
+        XCTAssertEqual(outcome.notUnpacked, [f.url("ort/a.zip"), f.url("ort/b.zip")])
+        XCTAssertEqual(f.storedNames("ort"), ["a.zip", "b.zip"])
+    }
+
     /// Its own name has 255 bytes: with a number it does not fit any more.
     func testATakenNameThatFitsNoNumberRefusesOnlyItsArchive() throws {
         let f = try TransferFixture()
@@ -441,6 +478,22 @@ final class UnpackJobTests: XCTestCase {
             XCTAssertEqual(f.partialLeftovers.count, 1)
             for left in f.partialLeftovers { try FileManager.default.removeItem(at: f.url(left)) }
         }
+    }
+
+    /// A folder just made that cannot be opened is empty: it goes with `rmdir`, and is not named as a leftover when that
+    /// works. Only the read right is denied here, so a removal that has to look into the folder first would fail.
+    func testAFolderJustMadeAndNotUsableIsRemovedAtOnce() throws {
+        let f = try TransferFixture()
+        try f.archive("ort/a.zip", [A.file("x"), A.file("y")])
+        let folder = f.url("ort").path
+        let outcome = try f.finish(f.unpackJob(["ort/a.zip"])) {
+            XCTAssertEqual(
+                try runTool("/bin/chmod", ["+a", "everyone deny read,file_inherit,directory_inherit,only_inherit", folder]).status, 0)
+        }
+        XCTAssertEqual(try runTool("/bin/chmod", ["-R", "-N", folder]).status, 0)
+        XCTAssertEqual(outcome.failure?.reason, .noPermission)
+        XCTAssertEqual(outcome.leftovers, [])
+        XCTAssertEqual(f.partialLeftovers, [])
     }
 
     func testProgressReachesTheTotals() throws {

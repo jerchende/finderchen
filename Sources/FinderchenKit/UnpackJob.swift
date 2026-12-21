@@ -206,8 +206,9 @@ final class UnpackJob: ArchiveJob, @unchecked Sendable {
                 }
                 count(archive.plan.totalBytes - plan.totalBytes)
             }
-            try ArchiveExtractor(control: control, onBytes: count, afterItem: hooks.afterItem)
-                .extract(plan, archive: fd, into: partial.fd, quarantine: quarantine)
+            var extractor = ArchiveExtractor(control: control, onBytes: count, afterItem: hooks.afterItem)
+            if let makeLink = hooks.makeLink { extractor.makeLink = makeLink }
+            try extractor.extract(plan, archive: fd, into: partial.fd, quarantine: quarantine)
             // What was read while the file changed is no archive the user had.
             guard archive.change() == nil else { throw ArchiveChanged() }
             final = try place(partial, of: archive, quarantine: quarantine)
@@ -258,6 +259,7 @@ final class UnpackJob: ArchiveJob, @unchecked Sendable {
         }
         if error is Cancelled || error is FileFailure || error is ArchiveRefusal.Reason { return error }
         if archive.change() != nil { return ArchiveChanged() }  // also the cause of damage that was not there before
+        if let link = error as? ArchiveExtractor.LinkNotStorable { return ArchiveRefusal.Reason.linkNotStorable(link.path) }
         if let damage = error as? ZipDamage { return ArchiveRefusal.Reason(damage) }
         guard let error = error as? POSIXError else { return error }
         let code = error.code.rawValue
