@@ -38,11 +38,29 @@ func screenProblem() -> String? {
     return nil
 }
 
+/// The rows measured so far, so that a run that has to stop (screen locked, window covered) still shows them.
+var rows: [Row] = []
+
+/// The table and the notes about rows that did not run through. `invalid`: why the numbers cannot be trusted.
+func printResults(_ shown: [Row], invalid: String? = nil) {
+    say("")
+    if let invalid { say("UNGÜLTIG: \(invalid)") }
+    say(Row.header)
+    for row in shown { say(row.tableLine) }
+    let problems = Row.problemLines(shown)
+    if !problems.isEmpty {
+        say("")
+        say("Nicht durchgelaufen:")
+        for line in problems { say("  " + line) }
+    }
+}
+
 /// Called between the individual measurements: a screen that locks or sleeps in the middle of a
 /// run makes everything measured so far meaningless, so no numbers are reported then.
 func ensureScreen() {
     if let problem = screenProblem() {
         say("Keine Messung: \(problem) Der Bildschirm war während der Messung nicht nutzbar, die Zahlen sind nicht gültig.")
+        if !rows.isEmpty { printResults(rows, invalid: "Der Bildschirm war nicht nutzbar; was bis dahin gemessen war, steht hier nur zur Ansicht.") }
         exit(ExitCode.screenUnusable)
     }
 }
@@ -101,7 +119,6 @@ func measureWindow() -> [Row] {
         say("Keine Messung: Das Fenster ist nicht sichtbar (verdeckt oder Bildschirm aus).")
         exit(2)
     }
-    var rows: [Row] = []
 
     func openSeries(count: Int, target: Double?, targetText: String) {
         let first = Fixtures.folder(base, count: count, second: false)
@@ -317,6 +334,7 @@ func measureWindow() -> [Row] {
     archiveSeries(archiveRuns: 5)
     if !browser.isVisibleOnScreen && !ignoresLock {
         say("Keine Messung: Das Fenster war während der Messung verdeckt.")
+        printResults(rows, invalid: "Das Fenster war verdeckt; die Zeiten stehen hier nur zur Ansicht.")
         exit(2)
     }
     browser.close()
@@ -328,18 +346,22 @@ func measureApp() -> [Row] {
     let support = Fixtures.supportDirectory(base, name: "support-app")
     var start = Series()
     var beforeMain = Series()
+    var startProblem: String?
     // The first start is a warm-up for the system's caches and is dropped below.
     for _ in 0..<(1 + startRuns) {
         ensureScreen()
         guard let run = AppRun(app: appURL, supportDirectory: support), let result = run.result else {
-            fail("Die App startet nicht oder meldet kein gezeichnetes Fenster.")
+            startProblem = "Die App startet nicht oder meldet kein gezeichnetes Fenster."
+            break
         }
         run.stop()
         start.add(result.untilDrawn)
         beforeMain.add(result.beforeMain)
     }
-    start.values.removeFirst()
-    beforeMain.values.removeFirst()
+    if !start.values.isEmpty {
+        start.values.removeFirst()
+        beforeMain.values.removeFirst()
+    }
 
     // Idle: after the start settles, the CPU time the process uses over ten seconds.
     var idle = Series()
@@ -353,37 +375,29 @@ func measureApp() -> [Row] {
         if let before, let after = run.cpuSeconds { idle.add(after - before) }
         run.stop()
     }
-    if idle.values.isEmpty { fail("Leerlauf: kein CPU-Wert (App startet nicht oder Prozess nicht lesbar).") }
+    let idleProblem = idle.values.isEmpty ? "kein CPU-Wert (die App startet nicht oder der Prozess ist nicht lesbar)." : nil
+    let startShort = startProblem ?? (start.values.count < startRuns ? "weniger Läufe als geplant." : nil)
     return [
-        Row(name: "App-Start bis Fenster mit Liste", target: 500, targetText: "< 500 ms", unit: "ms", series: start, runs: startRuns),
-        Row(name: "  davon bis main (vor dem Code der App)", target: nil, targetText: "Information", unit: "ms", series: beforeMain, runs: startRuns),
-        Row(name: "Leerlauf, CPU-Zeit in 10 s", target: 0.1, targetText: "< 0,1 s", unit: "s", series: idle, runs: 1),
+        Row(name: "App-Start bis Fenster mit Liste", target: 500, targetText: "< 500 ms", unit: "ms", series: start, runs: startRuns, problem: startShort),
+        Row(name: "  davon bis main (vor dem Code der App)", target: nil, targetText: "Information", unit: "ms", series: beforeMain, runs: startRuns, problem: startShort),
+        Row(name: "Leerlauf, CPU-Zeit in 10 s", target: 0.1, targetText: "< 0,1 s", unit: "s", series: idle, runs: 1, problem: idleProblem),
     ]
 }
 
-let rows = MainActor.assumeIsolated { measureWindow() + measureApp() }
+let allRows = MainActor.assumeIsolated { measureWindow() + measureApp() }
 
 ensureScreen()
 
-say("")
-if lockWasIgnored { say("UNGÜLTIG: Messung ohne Prüfung des Bildschirms (nur ein Test des Werkzeugs).") }
-say(Row.header)
-for row in rows { say(row.tableLine) }
-let problems = Row.problemLines(rows)
-if !problems.isEmpty {
-    say("")
-    say("Nicht durchgelaufen:")
-    for line in problems { say("  " + line) }
-}
+printResults(allRows, invalid: lockWasIgnored ? "Messung ohne Prüfung des Bildschirms (nur ein Test des Werkzeugs)." : nil)
 say("")
 say("Bedingungen: Alle Ordner liegen warm im Dateisystem-Cache (eben angelegt und mehrfach gelesen); ein Ordner, der seit dem Start des Macs nicht gelesen wurde, braucht länger.")
 say("Typ- und Ordner-Symbole sind im Cache; echte Symbole von Ordnern und Paketen können später nachkommen. Die Filterzeit beginnt, wenn der Text in der App ankommt, nicht beim Tastendruck.")
 say("Umbenennen läuft von der Übernahme des Textes im Feld (nicht vom Tastendruck) bis die Zeile mit dem neuen Namen in der Liste gezeichnet ist, mit Zentrale, Watcher und Lesen im Hintergrund, soweit die Liste darauf wartet; das Feld öffnen und tippen zählt nicht.")
 say("Suchen: Der Baum hat 1.111 Ordner und 100.000 leere Dateien; er wird einmal angelegt und zählt nicht. „Erster Treffer“ und „bis fertig“ laufen vom Text im Feld (die 0,1 s Wartezeit vor dem Suchlauf sind enthalten) bis die Zeile des Treffers beziehungsweise die letzte Trefferzeile gezeichnet ist; die Datei des ersten Treffers liegt im zuerst gelesenen Ordner der dritten Ebene, die des letzten im zuletzt gelesenen.")
-say("Der Tastendruck im Suchfeld kommt, während der Suchlauf über alle 100.000 Dateien noch liest; Läufe, in denen er schon fertig war, zählen nicht. Der Leerlauf mit Suchergebnissen ist die CPU-Zeit dieses Prozesses in 10 s, 3 s nachdem die 99.998 Treffer stehen; in der Zeit läuft sonst nichts im Werkzeug.")
+say("Der Tastendruck im Suchfeld kommt, während die Suche laut Anzeige noch läuft; Läufe, in denen sie schon fertig war, zählen nicht. Gemessen wird, bis die bisherigen Treffer mit dem neuen Text im Feld gezeichnet sind, nicht bis zu den Treffern des neuen Textes. Der Leerlauf mit Suchergebnissen ist die CPU-Zeit dieses Prozesses in 10 s, 3 s nachdem die 99.998 Treffer stehen; in der Zeit läuft sonst nichts im Werkzeug.")
 say("Packen und Entpacken: die Aufträge der App (eine Warteschlange), 10.000 Dateien zu etwa 1 KB in 100 Ordnern; vom Aufruf bis zur Meldung des Endes, je 5 Läufe nach einem Vorlauf; nur Information. Archiv und entpackter Ordner werden nach jedem Lauf entfernt.")
 say("Der App-Start misst den direkten Aufruf des Programms, ohne LaunchServices, mit drei erfundenen Favoriten in der Seitenleiste.")
 say("Gezeichnet heißt: Zeilen angeordnet, dargestellt und die Transaktion abgeschickt. Nicht enthalten: GPU und Bildschirm.")
 say("Beim Scrollen mit 10.000 Dateien gilt das Ziel dem mittleren Bild; das längste Bild steht unter Maximum, ohne Grenze.")
 say("Beim Scrollen mit 100.000 Dateien zählt je Lauf (100 Seiten) das längste Bild; das Ziel gilt dem Median dieser drei Werte, Maximum ist der schlechteste Lauf. Öffnen und Filter bei 100.000 Dateien sind nur Information.")
-exit(ExitCode.of(rows: rows, screenWasUnusable: lockWasIgnored))
+exit(ExitCode.of(rows: allRows, screenWasUnusable: lockWasIgnored))

@@ -197,4 +197,21 @@ final class MeasuringTests: XCTestCase {
         XCTAssertEqual(names.count, 5)
         XCTAssertNil(browser.unpack(source, timeout: 5), "a folder is no archive")
     }
+
+    /// A packing that runs out of time is cancelled and its end is awaited: no job is left to run beside the next row,
+    /// and no partial file is left in the folder.
+    func testAPackThatRunsOutOfTimeIsCancelledAndEnded() throws {
+        let scratch = try Scratch()
+        let browser = MeasuredBrowser(supportDirectory: try scratch.folder("support"), folder: try scratch.folder("ort"))
+        defer { browser.close() }
+        for index in 0..<20 { try scratch.file("ort/Quelle/Datei \(index).txt", size: 100_000) }
+        let source = scratch.url.appendingPathComponent("ort/Quelle", isDirectory: true)
+        let folder = scratch.url.appendingPathComponent("ort", isDirectory: true)
+
+        XCTAssertNil(browser.pack(source, timeout: 0))
+
+        let left = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        XCTAssertFalse(left.contains { $0.hasPrefix(".finderchen-") }, "no partial file: \(left)")
+        XCTAssertNotNil(browser.pack(source), "the queue is free for the next job")
+    }
 }

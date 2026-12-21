@@ -335,7 +335,16 @@ public final class MeasuredBrowser {
             outcome = await start(center)
             end = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         }
-        guard spin(timeout: timeout, until: { outcome != nil }), let outcome else { return nil }
+        guard spin(timeout: timeout, until: { outcome != nil }), let outcome else {
+            // The job must not run on while the next rows are measured: cancel it and wait for its end, bounded.
+            var ended = false
+            Task { @MainActor in
+                await center.cancelAll()
+                ended = true
+            }
+            _ = spin(timeout: 15, until: { ended })
+            return nil
+        }
         return (outcome, Double(end - begin) / 1e6)
     }
 
