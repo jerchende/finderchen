@@ -71,6 +71,11 @@ extension BrowserWindowController {
         return actions
     }
 
+    /// "Pfad kopieren" of a path bar segment: the path of that folder.
+    func copyPathText(of folder: URL) {
+        copyText(ContextMenu.pathText(for: [], in: folder))
+    }
+
     private func copyText(_ text: String) {
         services.clipboard.copyText(text)
     }

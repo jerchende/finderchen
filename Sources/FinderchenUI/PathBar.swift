@@ -142,6 +142,8 @@ final class PathBar: NSView, NSTextFieldDelegate {
 
     /// A segment was clicked (the last one never reports).
     var onSelect: ((URL) -> Void)?
+    /// "Pfad kopieren" from the context menu of a segment (or the free area: the shown folder).
+    var onCopyPath: ((URL) -> Void)?
     var onBack: (() -> Void)?
     var onForward: (() -> Void)?
     /// Enter in the text field.
@@ -223,6 +225,7 @@ final class PathBar: NSView, NSTextFieldDelegate {
 
         pathArea.onClickInFreeArea = { [unowned self] in beginEditing(text: currentPath) }
         pathArea.dropTarget = { [unowned self] point in segment(at: point) }
+        pathArea.contextMenuAt = { [unowned self] point in contextMenu(at: point) }
         pathArea.onDropUpdate = { [unowned self] info, index in
             guard let index else {
                 highlightDrop(on: nil)
@@ -333,6 +336,47 @@ final class PathBar: NSView, NSTextFieldDelegate {
             menu.addItem(item)
         }
         return menu
+    }
+
+    /// The menu for a right click at `point` (of the path strip): "Pfad kopieren" for the folder of the
+    /// segment there, for the shown folder on the free area. None on "…" and in the gaps.
+    func contextMenu(at point: NSPoint) -> NSMenu? {
+        let url: URL
+        if let index = segment(at: point) {
+            url = segments[index].url
+        } else if pathArea.freeArea.contains(point), let last = segments.last {
+            url = last.url
+        } else {
+            return nil
+        }
+        let menu = NSMenu()
+        let item = NSMenuItem(title: Strings.copyPath, action: #selector(copyPathChosen(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = url
+        menu.addItem(item)
+        return menu
+    }
+
+    @objc private func copyPathChosen(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        onCopyPath?(url)
+    }
+
+    /// Centre of the visible segment `index` in the path strip, for tests.
+    func segmentCenterForTests(at index: Int) -> NSPoint? {
+        guard buttons.indices.contains(index), !buttons[index].isHidden else { return nil }
+        return NSPoint(x: buttons[index].frame.midX, y: buttons[index].frame.midY)
+    }
+
+    /// Centre of "…" while segments are collapsed, for tests.
+    var ellipsisCenterForTests: NSPoint? {
+        ellipsisButton.isHidden ? nil : NSPoint(x: ellipsisButton.frame.midX, y: ellipsisButton.frame.midY)
+    }
+
+    /// A point of the free area behind the last segment, for tests.
+    var freePointForTests: NSPoint? {
+        let free = pathArea.freeArea
+        return free.isEmpty ? nil : NSPoint(x: free.midX, y: free.midY)
     }
 
     @objc private func ellipsisPressed(_ sender: NSButton) {
@@ -643,6 +687,8 @@ final class PathArea: NSView {
     var onClickInFreeArea: (() -> Void)?
     /// The index of the segment under a point of this view that takes drops, if any.
     var dropTarget: ((NSPoint) -> Int?)?
+    /// The context menu at a point of this view (nil: none).
+    var contextMenuAt: ((NSPoint) -> NSMenu?)?
     /// What a drop at the segment (nil: none) would do; also called with nil when the drag leaves.
     var onDropUpdate: ((NSDraggingInfo, Int?) -> NSDragOperation)?
     var onDrop: ((NSDraggingInfo, Int?) -> Bool)?
@@ -663,6 +709,10 @@ final class PathArea: NSView {
     private static let help = Strings.editPathHelp as NSString
 
     override var mouseDownCanMoveWindow: Bool { false }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        contextMenuAt?(convert(event.locationInWindow, from: nil))
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -779,6 +829,9 @@ private final class SegmentButton: NSButton {
     required init?(coder: NSCoder) { fatalError() }
 
     override var mouseDownCanMoveWindow: Bool { false }
+
+    /// The strip decides what a right click on a segment offers.
+    override func menu(for event: NSEvent) -> NSMenu? { superview?.menu(for: event) }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

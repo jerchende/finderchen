@@ -210,6 +210,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         list.onSort = { [weak self] key in self?.headerClicked(key) }
         list.onModelChange = { [weak self] change in self?.modelChanged(change) }
         pathBar.onSelect = { [weak self] url in self?.go(to: url) }
+        pathBar.onCopyPath = { [weak self] url in self?.copyPathText(of: url) }
         pathBar.onBack = { [weak self] in self?.goBack(nil) }
         pathBar.onForward = { [weak self] in self?.goForward(nil) }
         pathBar.onSubmit = { [weak self] text in self?.submitPath(text) }

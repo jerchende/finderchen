@@ -63,6 +63,48 @@ final class PathBarTests: XCTestCase {
         XCTAssertTrue(urls.contains(chosen!))
     }
 
+    // MARK: - Copy path from the bar
+
+    private func copyItem(_ menu: NSMenu?) -> NSMenuItem? { menu?.items.first }
+
+    func testRightClickOnASegmentOffersCopyPathForThatFolder() throws {
+        let names = ["Benutzer", "ich", "Projekte"]
+        let (bar, urls) = bar(width: 900, names: names)
+        var copied: [URL] = []
+        bar.onCopyPath = { copied.append($0) }
+        let point = try XCTUnwrap(bar.segmentCenterForTests(at: 2))
+        let menu = try XCTUnwrap(bar.contextMenu(at: point))
+        XCTAssertEqual(menu.items.map(\.title), [Strings.copyPath])
+        let item = menu.items[0]
+        _ = item.target?.perform(item.action, with: item)
+        XCTAssertEqual(copied, [urls[2]])
+    }
+
+    func testRightClickOnTheLastSegmentAndTheFreeAreaCopiesTheShownFolder() throws {
+        let (bar, urls) = bar(width: 900, names: ["Benutzer", "ich"])
+        var copied: [URL] = []
+        bar.onCopyPath = { copied.append($0) }
+        for point in [try XCTUnwrap(bar.segmentCenterForTests(at: urls.count - 1)), try XCTUnwrap(bar.freePointForTests)] {
+            let menu = try XCTUnwrap(bar.contextMenu(at: point))
+            XCTAssertEqual(menu.items.map(\.title), [Strings.copyPath])
+            let item = menu.items[0]
+            _ = item.target?.perform(item.action, with: item)
+        }
+        XCTAssertEqual(copied, [urls.last!, urls.last!])
+    }
+
+    func testRightClickOnTheCollapsedSegmentsOffersNothing() throws {
+        let (narrow, _) = bar(width: 300, names: ["Benutzer", "ich", "Projekte", "Quartalsabschluss", "Belege", "Eingang"])
+        XCTAssertFalse(narrow.collapsedTitles.isEmpty)
+        let point = try XCTUnwrap(narrow.ellipsisCenterForTests)
+        XCTAssertNil(narrow.contextMenu(at: point))
+    }
+
+    func testRightClickOnAGapOffersNothing() {
+        let (bar, _) = bar(width: 900, names: ["Benutzer"])
+        XCTAssertNil(bar.contextMenu(at: NSPoint(x: -50, y: 5)))
+    }
+
     func testVeryNarrowBarShrinksFirstAndLast() {
         let (narrow, _) = bar(width: 150, names: ["Eine", "Sehr", "Lange Beschriftung des letzten Ordners"])
         XCTAssertEqual(narrow.visibleTitles.first, "Macintosh HD")

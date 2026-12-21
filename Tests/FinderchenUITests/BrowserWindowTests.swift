@@ -228,6 +228,24 @@ final class BrowserWindowTests: XCTestCase {
         XCTAssertEqual(services.pasteboard.string(forType: .string), "\(a.path)/one.txt\n\(a.path)/two.txt")
     }
 
+    func testCopyPathFromThePathBar() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        let services = try testServices(scratch)
+        let window = controller(at: a, services)
+        window.pathBar.frame = NSRect(x: 0, y: 0, width: 1200, height: PathBar.height)
+        window.pathBar.layoutSubtreeIfNeeded()
+        let bar = window.pathBar
+        let parent = try XCTUnwrap(bar.segmentCenterForTests(at: PathSegments.folders(for: a).count - 2))
+        let menu = try XCTUnwrap(bar.contextMenu(at: parent))
+        let item = menu.items[0]
+        _ = item.target?.perform(item.action, with: item)
+        XCTAssertEqual(services.pasteboard.string(forType: .string), a.deletingLastPathComponent().standardizedFileURL.path)
+        let free = try XCTUnwrap(bar.contextMenu(at: try XCTUnwrap(bar.freePointForTests)))
+        _ = free.items[0].target?.perform(free.items[0].action, with: free.items[0])
+        XCTAssertEqual(services.pasteboard.string(forType: .string), a.standardizedFileURL.path)
+    }
+
     func testOpenFileUsesOpener() throws {
         let scratch = try Scratch()
         let a = try scratch.folder("a")
