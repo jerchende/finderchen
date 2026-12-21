@@ -431,8 +431,12 @@ final class CenterPackTests: XCTestCase {
         }
         let packing = pack(f, ["ort/groß.bin"])
         await fulfillment(of: [hold.reached], timeout: 30)
+        // The centre says "paused" at once; only this tells that the writer has stopped.
+        let stopped = expectation(description: "the writer waits")
+        try XCTUnwrap(f.center.records[1]).control.onWaiting = { stopped.fulfill() }
         f.center.pause(1)
         hold.release()
+        await fulfillment(of: [stopped], timeout: 30)
         await reach(f, "paused with the first piece shown") {
             f.job(1)?.state == .paused && (f.job(1)?.progress.bytes ?? 0) > 0
         }
@@ -442,7 +446,7 @@ final class CenterPackTests: XCTestCase {
         mayGoOn.isSet = true
         f.center.resume(1)
         let outcome = await within("packed") { await packing.value }
-        XCTAssertEqual(whilePaused.items, [], "the writer waits at its checkpoint until the resume")
+        XCTAssertEqual(whilePaused.items, [], "nothing is read until the resume")
         XCTAssertGreaterThan(calls.value, 1)
         XCTAssertEqual(outcome?.placed, [f.url("ort/groß.zip")])
         XCTAssertEqual(f.progressSeen.last?.progress.bytes, 4 << 20)

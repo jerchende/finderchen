@@ -11,6 +11,9 @@ public final class OperationControl: @unchecked Sendable {
     private let condition = NSCondition()
     private var paused = false
     private var cancelled = false
+    /// Tests only: runs on the operation's thread when a pause has stopped it, before it waits. It must not call the
+    /// control.
+    var onWaiting: (@Sendable () -> Void)?
 
     public init() {}
 
@@ -68,6 +71,7 @@ public final class OperationControl: @unchecked Sendable {
     func waitWhilePaused() -> Bool {
         condition.lock()
         defer { condition.unlock() }
+        if paused { onWaiting?() }
         while paused && !cancelled { condition.wait() }
         return !cancelled
     }
