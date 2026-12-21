@@ -900,6 +900,19 @@ extension FolderModelTests {
         XCTAssertEqual(model.selection, ["x"])
     }
 
+    /// Fix round 1, minor 6: a wish is withdrawn only by the one who made it; a later wish of someone else stays.
+    func testWithdrawingTakesOnlyTheSameWish() {
+        let content = Content([item("x")])
+        let (model, probe) = makeModel { _ in content.value }
+        model.open(a)
+        wait(probe) { self.names(model) == ["x"] }
+        model.select(whenShown: ["new"])
+        model.withdrawSelectionWish(["other"])
+        XCTAssertTrue(model.hasSelectionWish, "not the same wish")
+        model.withdrawSelectionWish(["new"])
+        XCTAssertFalse(model.hasSelectionWish)
+    }
+
     func testChangingTheFolderDropsTheWish() {
         let content = Content([item("x")])
         let (model, probe) = makeModel { _ in content.value }

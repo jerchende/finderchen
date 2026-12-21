@@ -94,6 +94,9 @@ public final class FolderModel {
     var committingLoad = 0
     /// Grows whenever the rows shown come from a later read; see `shownLoad`.
     var shownReads = 0
+    /// The number of the window's last request to read folders of a search again; never reused, also not by a later
+    /// search.
+    var lastSearchRequest = 0
     public var onChange: ((Change) -> Void)?
 
     private struct Prepared: Sendable {

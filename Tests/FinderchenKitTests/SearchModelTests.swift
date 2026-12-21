@@ -650,4 +650,195 @@ final class SearchModelTests: XCTestCase {
         XCTAssertEqual(model.rows, [])
         finish(model)
     }
+
+    // MARK: - The window's requests to read folders again
+
+    /// Breadth first: the start folder, then s1 and d1, then e1, f1 and g1.
+    private nonisolated static let deepTree = ["hit-root.txt", "s1/hit-1.txt", "d1/e1/f1/hit-f.txt", "d1/e1/f1/g1/x.txt"]
+
+    /// Opens a tree of `paths` and starts a search for "hit" that holds before it reads `folder`. The scan's batches
+    /// go out only when the test moves the clock.
+    private func searchHeld(
+        in paths: [String] = SearchModelTests.deepTree, before folder: String, limit: Int? = nil
+    ) throws -> (temp: TempFolder, model: FolderModel, probe: SearchProbe, reader: HoldingReader, clock: ManualClock, hold: Hold) {
+        let temp = try TempFolder()
+        for path in paths { try make(temp, path) }
+        let reader = HoldingReader()
+        let clock = ManualClock()
+        let (model, probe) = makeModel(silent: true) { try reader.read($0) }
+        model.searchNow = { clock.now }
+        if let limit { model.searchLimit = limit }
+        open(model, probe, temp.url)
+        let reached = expectation(description: "the scan holds before \(folder)")
+        let hold = Hold(reached)
+        reader.hold(folder, with: hold)
+        model.search(for: "hit")
+        wait(for: [reached], timeout: 30)
+        return (temp, model, probe, reader, clock, hold)
+    }
+
+    /// Lets `hold` go with the next batch due, waits until the scan holds again before `folder`, and applies what the
+    /// session sent until then.
+    private func moveOn(_ reader: HoldingReader, _ clock: ManualClock, from hold: Hold, to folder: String) -> Hold {
+        clock.now += 1
+        let reached = expectation(description: "the scan holds before \(folder)")
+        let next = Hold(reached)
+        reader.hold(folder, with: next)
+        hold.release()
+        wait(for: [reached], timeout: 30)
+        drainMainQueue()
+        return next
+    }
+
+    /// Holds the next read of `folder` (a read the window asked for) and waits until it hangs.
+    private func holdRead(of folder: String, _ reader: HoldingReader, while request: () -> Void) -> Hold {
+        let reached = expectation(description: "the read of \(folder) holds")
+        let hold = Hold(reached)
+        reader.hold(folder, with: hold)
+        request()
+        wait(for: [reached], timeout: 30)
+        return hold
+    }
+
+    /// Ruling P10: a request is settled when its own folders are read; one that waits for the scan holds back no
+    /// other.
+    func testALaterRequestSettlesWhileAnEarlierOneWaitsForTheScan() throws {
+        let held = try searchHeld(before: "e1")
+        let model = held.model
+        let deep = try XCTUnwrap(
+            model.searchFoldersChanged([held.temp.url.appendingPathComponent("d1/e1/f1", isDirectory: true)]))
+        model.select(whenShown: ["s1/hit-1.txt"])
+        let atF1 = moveOn(held.reader, held.clock, from: held.hold, to: "f1")
+        XCTAssertFalse(model.showsRead(of: deep), "the scan has not read f1")
+        XCTAssertFalse(model.hasSelectionWish, "the later request is read: its wish is settled")
+        XCTAssertEqual(model.selection, ["s1/hit-1.txt"])
+        XCTAssertEqual(model.searchState?.phase, .searching)
+        let atG1 = moveOn(held.reader, held.clock, from: atF1, to: "g1")
+        XCTAssertTrue(model.showsRead(of: deep), "read with f1, before the scan's end")
+        XCTAssertEqual(model.searchState?.phase, .searching)
+        atG1.release()
+        wait(held.probe, model, for: "finished") { model.searchState?.phase == .finished }
+        finish(model)
+    }
+
+    /// Finding 1a: a wish for a hit in a folder the scan has not read yet waits for that read, not for an update
+    /// before it and not for the scan's end.
+    func testAWishForAFolderNotReadYetWaitsForItsRead() throws {
+        let held = try searchHeld(before: "e1")
+        let model = held.model
+        model.select(whenShown: ["d1/e1/f1/hit-f.txt"])
+        let atF1 = moveOn(held.reader, held.clock, from: held.hold, to: "f1")
+        XCTAssertTrue(model.hasSelectionWish, "f1 is not read yet")
+        XCTAssertEqual(model.selection, [])
+        let atG1 = moveOn(held.reader, held.clock, from: atF1, to: "g1")
+        XCTAssertFalse(model.hasSelectionWish, "f1 is read")
+        XCTAssertEqual(model.selection, ["d1/e1/f1/hit-f.txt"])
+        XCTAssertEqual(model.searchState?.phase, .searching, "before the scan's end")
+        atG1.release()
+        wait(held.probe, model, for: "finished") { model.searchState?.phase == .finished }
+        finish(model)
+    }
+
+    /// Finding 1a: a wish for a folder the scan never reads is given up when the scan ends, and nothing is selected.
+    func testAWishForAFolderTheScanNeverReadsEndsWithTheScan() throws {
+        let held = try searchHeld(before: "e1")
+        let model = held.model
+        model.select(whenShown: ["zz/hit-z.txt"])
+        let atF1 = moveOn(held.reader, held.clock, from: held.hold, to: "f1")
+        XCTAssertTrue(model.hasSelectionWish, "the scan may still read zz")
+        atF1.release()
+        wait(held.probe, model, for: "the wish is given up") { !model.hasSelectionWish }
+        XCTAssertEqual(model.searchState?.phase, .finished)
+        XCTAssertEqual(model.selection, [])
+        finish(model)
+    }
+
+    /// Finding 1b: a request still being read when the search starts again is read by the new scan: its wish settles
+    /// at that scan's end, not with the hits carried over nor with the scan's first batches.
+    func testARequestOutstandingAtASearchAgainSettlesWhenTheNewScanEnds() throws {
+        let temp = try TempFolder()
+        for path in Self.deepTree { try make(temp, path) }
+        let reader = HoldingReader()
+        let clock = ManualClock()
+        let (model, probe) = makeModel(silent: true) { try reader.read($0) }
+        model.searchNow = { clock.now }
+        open(model, probe, temp.url)
+        searchAndWait(model, probe, "hit")
+        let oldRead = holdRead(of: "s1", reader) { model.select(whenShown: ["s1/hit-1.txt"]) }
+        let newScan = holdRead(of: "d1", reader) { model.searchAgain() }
+        oldRead.release()
+        let atE1 = moveOn(reader, clock, from: newScan, to: "e1")
+        XCTAssertTrue(keys(model).contains("s1/hit-1.txt"))
+        XCTAssertTrue(model.hasSelectionWish, "the new scan has not ended")
+        XCTAssertEqual(model.selection, [])
+        atE1.release()
+        wait(probe, model, for: "the wish settles") { !model.hasSelectionWish }
+        XCTAssertEqual(model.searchState?.phase, .finished)
+        XCTAssertEqual(model.selection, ["s1/hit-1.txt"])
+        finish(model)
+    }
+
+    /// Finding 1c: updates the session sent before it took a wish's request, applied after the wish, do not settle it.
+    func testUpdatesSentBeforeAWishDoNotSettleIt() throws {
+        let temp = try TempFolder()
+        for path in Self.deepTree { try make(temp, path) }
+        let reader = HoldingReader()
+        let (model, probe) = makeModel(silent: true) { try reader.read($0) }
+        open(model, probe, temp.url)
+        let start = holdRead(of: temp.url.lastPathComponent, reader) { model.search(for: "hit") }
+        start.release()
+        awaitScansWithoutApplying(model)
+        // Every update of the scan waits on the main queue; the wish's read holds.
+        let read = holdRead(of: "s1", reader) { model.select(whenShown: ["s1/hit-1.txt"]) }
+        drainMainQueue()
+        XCTAssertEqual(model.searchState?.phase, .finished, "the scan's updates are applied")
+        XCTAssertTrue(keys(model).contains("s1/hit-1.txt"))
+        XCTAssertTrue(model.hasSelectionWish, "they were sent before the wish")
+        XCTAssertEqual(model.selection, [])
+        read.release()
+        wait(probe, model, for: "the wish settles") { !model.hasSelectionWish }
+        XCTAssertEqual(model.selection, ["s1/hit-1.txt"])
+        finish(model)
+    }
+
+    /// Finding 1d: a new text and the end of the search drop a waiting wish and report a change at once, so that a
+    /// Tab that waits for the wish goes on.
+    func testANewTextOrTheEndOfTheSearchDropsAWish() throws {
+        let temp = try TempFolder()
+        for path in Self.deepTree { try make(temp, path) }
+        let reader = HoldingReader()
+        let (model, probe) = makeModel(silent: true) { try reader.read($0) }
+        open(model, probe, temp.url)
+        searchAndWait(model, probe, "hit")
+        let read = holdRead(of: "s1", reader) { model.select(whenShown: ["s1/hit-1.txt"]) }
+        var reported = probe.changes.count
+        model.search(for: "hit-")
+        XCTAssertFalse(model.hasSelectionWish, "a new text drops the wish")
+        XCTAssertGreaterThan(probe.changes.count, reported, "and says so at once")
+        model.select(whenShown: ["s1/hit-1.txt"])
+        XCTAssertTrue(model.hasSelectionWish)
+        reported = probe.changes.count
+        model.endSearch()
+        XCTAssertFalse(model.hasSelectionWish, "the end of the search drops it")
+        XCTAssertGreaterThan(probe.changes.count, reported)
+        read.release()
+        finish(model)
+    }
+
+    /// Finding 1e: when the session itself stops the scan at the limit (the window's own change filled it while the
+    /// scan ran), the search says it is capped.
+    func testAScanTheSessionStopsAtTheLimitSaysSo() throws {
+        let held = try searchHeld(in: ["hit-1.txt", "d/x.txt", "d/e/hit-2.txt", "d/e/f/x.txt"], before: "d", limit: 2)
+        let model = held.model
+        try make(held.temp, "hit-new.txt")
+        model.searchFoldersChanged([held.temp.url])
+        let atF = moveOn(held.reader, held.clock, from: held.hold, to: "f")
+        XCTAssertEqual(Set(keys(model)), ["hit-1.txt", "hit-new.txt"])
+        XCTAssertEqual(model.searchState?.phase, .searching)
+        held.clock.now += 1
+        atF.release()
+        wait(held.probe, model, for: "capped") { model.searchState?.phase == .capped }
+        XCTAssertEqual(Set(keys(model)), ["hit-1.txt", "hit-new.txt"])
+        finish(model)
+    }
 }
