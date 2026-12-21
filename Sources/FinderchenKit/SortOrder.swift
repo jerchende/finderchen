@@ -2,7 +2,7 @@ import Foundation
 
 public struct SortOrder: Codable, Equatable, Sendable {
     public enum Key: String, Codable, Sendable {
-        case name, modified, size, kind
+        case name, modified, size, kind, location
     }
 
     public var key: Key
@@ -85,6 +85,7 @@ func sorted(_ items: [FileItem], by order: SortOrder, useKeys: Bool) -> [FileIte
             // Descending names reverse the order, equal names keep file ID order.
             result = directed(ranks[i], ranks[j])
             if result != 0 { return result < 0 }
+            if items[i].location != items[j].location { return items[i].location < items[j].location }
             return items[i].fileID < items[j].fileID
         case .modified:
             result = directed(items[i].modified, items[j].modified)
@@ -93,6 +94,8 @@ func sorted(_ items: [FileItem], by order: SortOrder, useKeys: Bool) -> [FileIte
                 result = directed(kindFolded[i], kindFolded[j])
                 if result == 0 { result = directed(kindNames[i], kindNames[j]) }
             }
+        case .location:
+            result = directed(items[i].location, items[j].location)
         case .size:
             if !aFolder {
                 switch (items[i].size, items[j].size) {
@@ -105,10 +108,76 @@ func sorted(_ items: [FileItem], by order: SortOrder, useKeys: Bool) -> [FileIte
         }
         if result != 0 { return result < 0 }
         if ranks[i] != ranks[j] { return ranks[i] < ranks[j] }
+        if items[i].location != items[j].location { return items[i].location < items[j].location }
         return items[i].fileID < items[j].fileID
     }
 
     var indexes = Array(0..<Int32(items.count))
     indexes.sort(by: before)
     return indexes.map { items[Int($0)] }
+}
+
+/// The order of `sorted(_:by:)` for one pair, without ranks: to insert a single item into a sorted list.
+public func sortsBefore(_ a: FileItem, _ b: FileItem, by order: SortOrder) -> Bool {
+    let ascending = order.ascending
+    func directed<T: Comparable>(_ x: T, _ y: T) -> Int {
+        if x == y { return 0 }
+        return (x < y) == ascending ? -1 : 1
+    }
+    let aFolder = a.kind == .folder
+    let bFolder = b.kind == .folder
+    if aFolder != bFolder { return aFolder }
+
+    let nameResult = compareNames(a, b, useKeys: NameKey.enabled)
+    switch order.key {
+    case .name:
+        let result = ascending ? nameResult : reversed(nameResult)
+        if result != .orderedSame { return result == .orderedAscending }
+        if a.location != b.location { return a.location < b.location }
+        return a.fileID < b.fileID
+    case .modified, .location, .kind, .size:
+        var result = 0
+        switch order.key {
+        case .modified: result = directed(a.modified, b.modified)
+        case .location: result = directed(a.location, b.location)
+        case .kind:
+            if !aFolder {
+                let x = FileKinds.name(for: a), y = FileKinds.name(for: b)
+                result = directed(x.lowercased(), y.lowercased())
+                if result == 0 { result = directed(x, y) }
+            }
+        case .size:
+            if !aFolder {
+                switch (a.size, b.size) {
+                case let (x?, y?): result = directed(x, y)
+                case (.some, nil): return true
+                case (nil, .some): return false
+                case (nil, nil): break
+                }
+            }
+        case .name: break
+        }
+        if result != 0 { return result < 0 }
+        if nameResult != .orderedSame { return nameResult == .orderedAscending }
+        if a.location != b.location { return a.location < b.location }
+        return a.fileID < b.fileID
+    }
+}
+
+private func reversed(_ result: ComparisonResult) -> ComparisonResult {
+    switch result {
+    case .orderedAscending: return .orderedDescending
+    case .orderedDescending: return .orderedAscending
+    case .orderedSame: return .orderedSame
+    }
+}
+
+/// The natural name order of two items, as `nameRanks` ranks them.
+private func compareNames(_ a: FileItem, _ b: FileItem, useKeys: Bool) -> ComparisonResult {
+    if useKeys, let x = NameKey.make(a.displayName), let y = NameKey.make(b.displayName),
+        let result = NameKey.compare(x, y) { return result }
+    let result = a.displayName.localizedStandardCompare(b.displayName)
+    if result != .orderedSame { return result }
+    if a.name == b.name { return .orderedSame }
+    return a.name < b.name ? .orderedAscending : .orderedDescending
 }

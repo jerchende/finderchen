@@ -59,6 +59,20 @@ public struct FoldedNames: Sendable {
     }
 }
 
+/// The rule of the filter for one item at a time (the search): the same folding as `FoldedNames`, on the display name.
+public struct NameQuery: Sendable {
+    private let needle: [UInt8]
+
+    public init(_ text: String) { needle = foldedBytes(text) }
+
+    public var isEmpty: Bool { needle.isEmpty }
+
+    public func matches(_ item: FileItem) -> Bool {
+        if needle.isEmpty { return false }
+        return find(needle, in: foldedBytes(item.displayName)) != nil
+    }
+}
+
 /// Range of the first hit in the original name, widened to whole characters.
 public func matchRange(of query: String, in name: String) -> Range<String.Index>? {
     if query.isEmpty { return nil }

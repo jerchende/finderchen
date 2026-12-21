@@ -182,6 +182,64 @@ final class SortFilterTests: XCTestCase {
         XCTAssertEqual(first.map(\.fileID), sorted(items, by: .byName).map(\.fileID))
         XCTAssertEqual(Set(first.map(\.fileID)).count, items.count)
     }
+
+    func testMergingEqualsSorting() {
+        var generator = SystemRandomNumberGenerator()
+        let bases = ["Müller", "Muller", "a", "b10", "b9", "Ärger", "x.txt", "Zeta", "12", "1"]
+        let locations = ["", "a", "a/b", "Ü", "z/y/x", "b"]
+        var items: [FileItem] = []
+        for index in 0..<500 {
+            let kind: FileItem.Kind = [.file, .file, .folder, .package].randomElement(using: &generator)!
+            var entry = item(
+                bases.randomElement(using: &generator)!, kind,
+                size: Bool.random(using: &generator) ? Int64.random(in: 0..<5, using: &generator) : nil,
+                modified: TimeInterval(Int.random(in: 0..<5, using: &generator)), id: UInt64(index))
+            if Int.random(in: 0..<4, using: &generator) == 0 { entry.size = nil }
+            entry.location = locations.randomElement(using: &generator)!
+            items.append(entry)
+        }
+        for key in [SortOrder.Key.name, .modified, .size, .kind, .location] {
+            for ascending in [true, false] {
+                let order = SortOrder(key: key, ascending: ascending)
+                var merged: [FileItem] = []
+                for entry in items {
+                    let position = merged.firstIndex { sortsBefore(entry, $0, by: order) } ?? merged.count
+                    merged.insert(entry, at: position)
+                }
+                XCTAssertEqual(merged, sorted(items, by: order), "\(key) \(ascending)")
+            }
+        }
+    }
+
+    func testLocationBreaksTiesOfEqualNames() {
+        var a = item("same", id: 2), b = item("same", id: 1)
+        a.location = "a"
+        b.location = "b"
+        XCTAssertEqual(sorted([b, a], by: .byName).map(\.location), ["a", "b"])
+        XCTAssertTrue(sortsBefore(a, b, by: .byName))
+        XCTAssertEqual(SortOrder.Key.location.rawValue, "location")
+    }
+
+    func testQueryMatchesLikeTheFilter() {
+        let query = NameQuery("muller")
+        for name in ["Müller.txt", "Mu\u{0308}ller.txt", "MÜLLER", "my muller"] {
+            XCTAssertTrue(query.matches(item(name)), name)
+        }
+        XCTAssertFalse(query.matches(item("Miller")))
+        XCTAssertTrue(NameQuery("").isEmpty)
+        XCTAssertFalse(query.isEmpty)
+        XCTAssertFalse(NameQuery("").matches(item("a")))
+
+        let pool = ["Müller", "Mu\u{0308}ller", "MÜLLER", "Muller", "mull", "ller", "Ärger", "arger", "x.txt", "X.TXT", "résumé", "Resume"]
+        let items = (0..<200).map { index in item(pool[index % pool.count] + String(index % 7), id: UInt64(index)) }
+        let folded = FoldedNames(items)
+        for text in ["muller", "ARGER", "x.t", "resume", "ll", "6", "zzz"] {
+            let expected = Set(folded.indexes(matching: text))
+            let actual = Set(items.indices.filter { NameQuery(text).matches(items[$0]) })
+            XCTAssertEqual(actual, expected, text)
+            XCTAssertFalse(expected.isEmpty && text != "zzz", text)
+        }
+    }
 }
 
 final class NameKeyTests: XCTestCase {
@@ -254,4 +312,5 @@ final class NameKeyTests: XCTestCase {
             sorted(items, by: SortOrder(key: .name, ascending: false), useKeys: false).map(\.name),
             Array(expected.reversed()))
     }
+
 }

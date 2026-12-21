@@ -52,3 +52,44 @@ final class FileItemURLTests: XCTestCase {
         }
     }
 }
+
+/// A search hit is a row that knows its folder below the start folder.
+final class FileItemHitTests: XCTestCase {
+    private func hit(_ name: String, _ location: String, _ kind: FileItem.Kind = .file, link: Bool = false) -> FileItem {
+        FileItem(
+            name: name, displayName: name, kind: kind, isSymlink: link, isHidden: false,
+            size: kind == .file ? 1 : nil, modified: Date(timeIntervalSince1970: 0), fileID: 1,
+            location: location)
+    }
+
+    func testKeyAndURLOfAHit() {
+        let root = URL(fileURLWithPath: "/tmp/start", isDirectory: true)
+        let plain = hit("b.txt", "x/y")
+        XCTAssertEqual(plain.key, "x/y/b.txt")
+        XCTAssertEqual(plain.url(in: root).path, "/tmp/start/x/y/b.txt")
+        XCTAssertFalse(plain.url(in: root).absoluteString.hasSuffix("/"))
+        XCTAssertTrue(hit("d", "x", .folder).url(in: root).absoluteString.hasSuffix("/"))
+        XCTAssertFalse(hit("l", "x", .folder, link: true).url(in: root).absoluteString.hasSuffix("/"))
+        // A rename replaces only the last part.
+        XCTAssertEqual(plain.url(in: root, named: "c.txt").path, "/tmp/start/x/y/c.txt")
+        // In the folder view nothing changes.
+        let row = hit("a", "")
+        XCTAssertEqual(row.key, "a")
+        XCTAssertEqual(row.url(in: root).path, "/tmp/start/a")
+
+        let names = ["a:b", "U\u{0308}ber", "line\nbreak", "plain"]
+        for first in names {
+            for second in names {
+                let item = hit(second, first)
+                let url = item.url(in: root)
+                let key = FileItem.key(of: url, below: root)
+                XCTAssertEqual(key?.unicodeScalars.map(\.value), item.key.unicodeScalars.map(\.value))
+                XCTAssertEqual(Array(item.key.utf8), Array((first + "/" + second).utf8))
+            }
+        }
+        XCTAssertNil(FileItem.key(of: root, below: root))
+        XCTAssertNil(FileItem.key(of: URL(fileURLWithPath: "/tmp/startx/a"), below: root))
+        XCTAssertNil(FileItem.key(of: URL(fileURLWithPath: "/tmp/other"), below: root))
+        XCTAssertEqual(FileItem.key(of: URL(fileURLWithPath: "/a/b"), below: URL(fileURLWithPath: "/")), "a/b")
+    }
+}

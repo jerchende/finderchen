@@ -94,6 +94,21 @@ final class DirectoryReaderTests: XCTestCase {
         }
     }
 
+    func testMountPointsAreMarked() throws {
+        let volumes = URL(fileURLWithPath: "/System/Volumes", isDirectory: true)
+        for items in [try DirectoryReader.read(volumes), try DirectoryReader.readWithReaddir(volumes)] {
+            let data = try XCTUnwrap(items.first { $0.name == "Data" })
+            XCTAssertTrue(data.isMountPoint)
+        }
+        let temp = try TempFolder()
+        try temp.folder("Sub")
+        try temp.file("f")
+        for items in [try DirectoryReader.read(temp.url), try DirectoryReader.readWithReaddir(temp.url)] {
+            XCTAssertEqual(items.count, 2)
+            XCTAssertFalse(items.contains { $0.isMountPoint })
+        }
+    }
+
     func testFallbackMatchesBulkResult() throws {
         let temp = try TempFolder()
         try temp.file("a.txt", size: 10, modified: Date(timeIntervalSince1970: 1_500_000_000))

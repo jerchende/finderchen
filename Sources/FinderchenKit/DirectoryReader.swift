@@ -42,6 +42,7 @@ public enum DirectoryReader {
         request.commonattr = attrgroup_t(ATTR_CMN_RETURNED_ATTRS) | attrgroup_t(ATTR_CMN_ERROR)
             | attrgroup_t(ATTR_CMN_NAME) | attrgroup_t(ATTR_CMN_OBJTYPE) | attrgroup_t(ATTR_CMN_MODTIME)
             | attrgroup_t(ATTR_CMN_FLAGS) | attrgroup_t(ATTR_CMN_FILEID)
+        request.dirattr = attrgroup_t(ATTR_DIR_MOUNTSTATUS)
         request.fileattr = attrgroup_t(ATTR_FILE_DATALENGTH)
 
         let buffer = UnsafeMutableRawPointer.allocate(byteCount: bufferSize, alignment: 8)
@@ -98,6 +99,12 @@ public enum DirectoryReader {
             raw.fileID = entry.loadUnaligned(fromByteOffset: offset, as: UInt64.self)
             offset += 8
         }
+        // Not the device: the list reports the parent's device for a mount point.
+        if returned.dirattr & attrgroup_t(ATTR_DIR_MOUNTSTATUS) != 0 {
+            let status = entry.loadUnaligned(fromByteOffset: offset, as: UInt32.self)
+            raw.isMountPoint = status & UInt32(DIR_MNTSTATUS_MNTPOINT) != 0
+            offset += 4
+        }
         if returned.fileattr & attrgroup_t(ATTR_FILE_DATALENGTH) != 0 {
             raw.size = entry.loadUnaligned(fromByteOffset: offset, as: Int64.self)
         }
@@ -136,6 +143,15 @@ public enum DirectoryReader {
                 raw.fileID = info.st_ino
                 raw.size = Int64(info.st_size)
                 raw.modified = date(info.st_mtimespec)
+                if raw.type == UInt32(VDIR.rawValue) {
+                    var mount = statfs()
+                    if statfs(context.path(of: name), &mount) == 0 {
+                        let mountedOn = withUnsafePointer(to: &mount.f_mntonname) {
+                            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+                        }
+                        raw.isMountPoint = mountedOn == context.path(of: name)
+                    }
+                }
             } else {
                 raw.failed = true
             }
@@ -156,6 +172,7 @@ public enum DirectoryReader {
         var size: Int64?
         var modified: Date?
         var failed = false
+        var isMountPoint = false
     }
 
     private struct Context {
@@ -214,7 +231,8 @@ public enum DirectoryReader {
         }
         return FileItem(
             name: raw.name, displayName: displayName, kind: kind, isSymlink: isSymlink,
-            isHidden: isHidden, size: size, modified: raw.modified ?? .distantPast, fileID: raw.fileID)
+            isHidden: isHidden, size: size, modified: raw.modified ?? .distantPast, fileID: raw.fileID,
+            isMountPoint: raw.isMountPoint)
     }
 
     private static func linkTargetName(_ path: String) -> String? {
