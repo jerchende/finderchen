@@ -29,6 +29,24 @@ private final class FolderHold: @unchecked Sendable {
     }
 }
 
+/// Holds a job of the operation center before its work until the test lets it go.
+private final class LaneHold: @unchecked Sendable {
+    private let lock = NSLock()
+    private let gate = DispatchSemaphore(value: 0)
+    private var holding = false
+
+    var isHolding: Bool { lock.lock(); defer { lock.unlock() }; return holding }
+
+    func hold() {
+        lock.lock()
+        holding = true
+        lock.unlock()
+        if gate.wait(timeout: .now() + 30) == .timedOut { XCTFail("a held job was never let go") }
+    }
+
+    func release() { gate.signal() }
+}
+
 /// The file commands on search hits: two hits share their name, and every command acts on exactly the one the user
 /// chose, in its own folder. A real tree in a throwaway folder, the test's own pasteboard, the fake Trash and a
 /// recording opener; no window is shown.
@@ -240,11 +258,26 @@ final class HitCommandTests: XCTestCase {
 
     func testAHitThatNoLongerMatchesItsNewNameLeavesAndNothingIsSelected() throws {
         let s = try setup()
+        // Fix round 3: the order a loaded machine produced, made certain. The rename is done on disk and the list has
+        // read the hit's folder again before the operation's end reaches the main thread: the old key is gone, and in
+        // a search no wish exists yet (the answer makes it), while the field still waits for the answer.
+        let lane = LaneHold()
+        s.services.operations.hooks.afterRun = { _ in lane.hold() }
         let session = try startRename("b/x.txt", in: s)
         type("anders.md", in: session)
         enter(session)
-        waitUntil { s.exists("b/anders.md") && !s.keys.contains("b/x.txt") && !s.model.hasSelectionWish }
-        XCTAssertEqual(session.phase, .ended)
+        waitUntil { lane.isHolding }
+        XCTAssertTrue(s.exists("b/anders.md"))
+        s.model.searchFoldersChanged([s.url("b")])
+        waitUntil { !s.keys.contains("b/x.txt") }
+        XCTAssertEqual(session.phase, .waiting, "the answer is not in yet")
+        XCTAssertFalse(s.model.hasSelectionWish, "nor the wish it makes")
+        lane.release()
+        // What the test is about: the rename's end. Its wish is made with the answer, before the end; it is given up
+        // once the hit's folder is read again.
+        waitUntil { session.phase == .ended }
+        XCTAssertEqual(session.ending, .renamed(to: "anders.md"))
+        waitUntil { !s.model.hasSelectionWish }
         XCTAssertEqual(s.keys, ["x.txt", "a/x.txt"])
         XCTAssertEqual(s.model.selection, [])
         XCTAssertEqual(s.list.selectedItems.map(\.key), [])
