@@ -1,3 +1,4 @@
+import FinderchenKit
 import XCTest
 @testable import finderchen_bench
 
@@ -54,5 +55,107 @@ final class StatisticsTests: XCTestCase {
         // A run without frames adds nothing, so a series without runs has no value (an error).
         XCTAssertTrue(Series.longestFrames(ofRuns: []).values.isEmpty)
         XCTAssertEqual(ExitCode.of(rows: [row(Series.longestFrames(ofRuns: []).values, target: 16.7)], screenWasUnusable: false), 3)
+    }
+
+    // MARK: - Rows of the search, packing and unpacking
+
+    func testSearchRowsHaveTheirNamesAndTargets() {
+        let table = SearchRows.all.map { [$0.name, $0.targetText, $0.unit] }
+        XCTAssertEqual(table, [
+            ["Suche, erster Treffer, 100.000 Dateien in 1.111 Ordnern", "< 250 ms", "ms"],
+            ["Suche bis fertig, 100.000 Dateien", "< 500 ms", "ms"],
+            ["Tastendruck im Suchfeld während einer Suche", "< 16 ms", "ms"],
+            ["Leerlauf mit Suchergebnissen, CPU-Zeit in 10 s", "< 0,1 s", "s"],
+            ["Packen, 10.000 kleine Dateien", "Information", "ms"],
+            ["Entpacken, dieselben", "Information", "ms"],
+        ])
+        XCTAssertEqual(SearchRows.all.map(\.target), [250, 500, 16, 0.1, nil, nil])
+    }
+
+    func testEachSearchTargetCountsForTheExitCode() {
+        func code(_ spec: RowSpec, _ value: Double) -> Int32 {
+            ExitCode.of(rows: [spec.row(Series(values: [value]), runs: 1)], screenWasUnusable: false)
+        }
+        XCTAssertEqual(code(SearchRows.first, 249), 0)
+        XCTAssertEqual(code(SearchRows.first, 250), 1)
+        XCTAssertEqual(code(SearchRows.finished, 500), 1)
+        XCTAssertEqual(code(SearchRows.key, 16.5), 1)
+        XCTAssertEqual(code(SearchRows.idle, 0.09), 0)
+        XCTAssertEqual(code(SearchRows.idle, 0.1), 1)
+        // Packing and unpacking are for information: however long, they miss nothing, and without a value no error.
+        XCTAssertEqual(code(SearchRows.pack, 60_000), 0)
+        XCTAssertEqual(code(SearchRows.unpack, 60_000), 0)
+        XCTAssertEqual(ExitCode.of(rows: [SearchRows.pack.row(Series(), runs: 5)], screenWasUnusable: false), 0)
+        // A search row without a value is an error, not a missed target.
+        XCTAssertEqual(ExitCode.of(rows: [SearchRows.key.row(Series(), runs: 20)], screenWasUnusable: false), 3)
+    }
+
+    // MARK: - Fixtures
+
+    private func scratch() throws -> URL {
+        let url = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("finderchen-bench-test-\(UUID().uuidString)", isDirectory: true).standardizedFileURL
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    private func hits(_ text: String, in root: URL) -> (hits: [FileItem], folders: [String]) {
+        var found: [FileItem] = []
+        var folders: [String] = []
+        let scan = NameScan(root: root, query: NameQuery(text), showHidden: false) { batch in
+            found += batch.hits
+            folders += batch.readFolders
+        }
+        scan.run()
+        return (found, folders)
+    }
+
+    /// The tree has the shape of the measured one in small: folders in three levels, files in the last, the common name
+    /// in all but two, and the first hit in the folder the search reads first, the last in the folder it reads last.
+    func testTreeHasItsShapeAndTheHitsAtTheEnds() throws {
+        let base = try scratch()
+        let root = try Fixtures.tree(base, fanout: 4, files: 6)
+
+        var folders = 0
+        var files = 0
+        for case let url as URL in try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey])) {
+            if try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true { folders += 1 } else { files += 1 }
+        }
+        XCTAssertEqual(folders, 4 + 16 + 64)
+        XCTAssertEqual(files, 64 * 6)
+        XCTAssertEqual(hits(Fixtures.commonName, in: root).hits.count, 64 * 6 - 2)
+
+        let first = hits(Fixtures.firstHit, in: root)
+        XCTAssertEqual(first.hits.count, 1)
+        let leaves = first.folders.filter { $0.split(separator: "/").count == 3 }
+        XCTAssertEqual(leaves.count, 64)
+        XCTAssertEqual(first.hits.first?.location, leaves.first)
+
+        let last = hits(Fixtures.lastHit, in: root)
+        XCTAssertEqual(last.hits.count, 1)
+        XCTAssertEqual(last.hits.first?.location, last.folders.last)
+        XCTAssertNotEqual(first.hits.first?.location, last.hits.first?.location)
+    }
+
+    func testTreeIsMadeOnceAndUsedAgain() throws {
+        let base = try scratch()
+        let root = try Fixtures.tree(base, fanout: 2, files: 3)
+        let marker = root.appendingPathComponent("Ordner 0/Ordner 0/Ordner 0/Spur.txt")
+        XCTAssertTrue(FileManager.default.createFile(atPath: marker.path, contents: nil))
+
+        XCTAssertEqual(try Fixtures.tree(base, fanout: 2, files: 3), root)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path), "the second call made nothing new")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: base.appendingPathComponent("folders/tree-partial").path))
+    }
+
+    func testArchiveSourceHoldsSmallFilesWithContent() throws {
+        let base = try scratch()
+        let source = try Fixtures.archiveSource(base, folders: 3, files: 4)
+        let file = source.appendingPathComponent("Ordner 2/Datei 3.txt")
+        XCTAssertEqual(source.lastPathComponent, "Beispielordner")
+        XCTAssertGreaterThanOrEqual(try Data(contentsOf: file).count, 1_000)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: source.path).count, 3)
     }
 }

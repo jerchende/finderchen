@@ -37,6 +37,31 @@ struct Row {
     }
 }
 
+/// Name, target and unit of the rows of stage 3, in one place so that the table and its tests agree. `target` nil:
+/// information only, never counted for the exit code.
+struct RowSpec {
+    var name: String
+    var target: Double?
+    var targetText: String
+    var unit: String
+
+    func row(_ series: Series, runs: Int) -> Row {
+        Row(name: name, target: target, targetText: targetText, unit: unit, series: series, runs: runs)
+    }
+}
+
+enum SearchRows {
+    static let first = RowSpec(
+        name: "Suche, erster Treffer, 100.000 Dateien in 1.111 Ordnern", target: 250, targetText: "< 250 ms", unit: "ms")
+    static let finished = RowSpec(name: "Suche bis fertig, 100.000 Dateien", target: 500, targetText: "< 500 ms", unit: "ms")
+    static let key = RowSpec(name: "Tastendruck im Suchfeld während einer Suche", target: 16, targetText: "< 16 ms", unit: "ms")
+    static let idle = RowSpec(
+        name: "Leerlauf mit Suchergebnissen, CPU-Zeit in 10 s", target: 0.1, targetText: "< 0,1 s", unit: "s")
+    static let pack = RowSpec(name: "Packen, 10.000 kleine Dateien", target: nil, targetText: "Information", unit: "ms")
+    static let unpack = RowSpec(name: "Entpacken, dieselben", target: nil, targetText: "Information", unit: "ms")
+    static let all = [first, finished, key, idle, pack, unpack]
+}
+
 /// Exit codes of the tool, kept apart so that an error is never taken for a missed target.
 enum ExitCode {
     static let allMet: Int32 = 0

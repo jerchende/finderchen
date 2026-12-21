@@ -1,4 +1,5 @@
 import AppKit
+import FinderchenKit
 import XCTest
 @_spi(Measure) @testable import FinderchenUI
 
@@ -54,5 +55,94 @@ final class MeasuringTests: XCTestCase {
         XCTAssertNil(browser.rename("missing.txt", to: "c.txt", timeout: 2))
         XCTAssertNil(browser.rename("a.txt", to: "b.txt", timeout: 2), "never over an existing file")
         XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("a.txt").path))
+    }
+
+    // MARK: - Search, packing and unpacking (the window is never shown)
+
+    private func searchBrowser(_ scratch: Scratch) throws -> (browser: MeasuredBrowser, folder: URL) {
+        let folder = try scratch.folder("baum")
+        for leaf in ["a/x", "a/y", "b/x", "b/y"] {
+            for index in 0..<5 { try scratch.file("baum/\(leaf)/Beispiel \(index).txt") }
+        }
+        try scratch.file("baum/b/y/Ende.txt")
+        let browser = MeasuredBrowser(supportDirectory: try scratch.folder("support"), folder: folder)
+        XCTAssertNotNil(browser.open(folder))
+        return (browser, folder)
+    }
+
+    func testSearchIsMeasuredFromTheTextToTheDrawnHits() throws {
+        let scratch = try Scratch()
+        let (browser, folder) = try searchBrowser(scratch)
+        defer { browser.close() }
+
+        let times = try XCTUnwrap(browser.search("Ende"))
+
+        XCTAssertGreaterThanOrEqual(times.first, FolderModel.searchDelay * 1000, "the pause before the scan is in it")
+        XCTAssertGreaterThanOrEqual(times.finished, times.first)
+        XCTAssertEqual(browser.hitCount, 1)
+        XCTAssertEqual(browser.rowName(at: 0), "Ende.txt")
+        XCTAssertFalse(browser.isSearchRunning)
+
+        XCTAssertTrue(browser.endSearch())
+        XCTAssertEqual(browser.hitCount, 0)
+        XCTAssertEqual(browser.rowCount, 2, "the folder is shown again")
+        XCTAssertEqual(browser.rowName(at: 0), "a")
+        _ = folder
+    }
+
+    func testSearchWithoutAHitGivesNoNumber() throws {
+        let scratch = try Scratch()
+        let (browser, _) = try searchBrowser(scratch)
+        defer { browser.close() }
+
+        XCTAssertNil(browser.search("gibt es nicht"))
+        XCTAssertNil(browser.beginSearch("gibt es auch nicht"))
+        XCTAssertTrue(browser.endSearch())
+    }
+
+    func testAKeyInTheSearchFieldIsTimedAndNarrowsTheSearch() throws {
+        let scratch = try Scratch()
+        let (browser, _) = try searchBrowser(scratch)
+        defer { browser.close() }
+        XCTAssertNotNil(browser.beginSearch("Beispiel"))
+
+        let time = browser.typeInSearch(" 3")
+
+        XCTAssertGreaterThan(time, 0)
+        XCTAssertTrue(browser.endSearch())
+    }
+
+    func testIdleCPUIsTheTimeOfThisProcessWhileNothingHappens() throws {
+        let scratch = try Scratch()
+        let (browser, _) = try searchBrowser(scratch)
+        defer { browser.close() }
+        XCTAssertNotNil(browser.search("Beispiel"))
+
+        let used = try XCTUnwrap(browser.idleCPU(seconds: 0.3))
+
+        XCTAssertGreaterThanOrEqual(used, 0)
+        XCTAssertLessThan(used, 1)
+        XCTAssertTrue(browser.endSearch())
+    }
+
+    /// The rows "Packen" and "Entpacken" use the center's jobs: the archive and the result lie beside the folder, in
+    /// the temporary folder of the test.
+    func testPackAndUnpackUseTheRealJobs() throws {
+        let scratch = try Scratch()
+        let browser = MeasuredBrowser(supportDirectory: try scratch.folder("support"), folder: try scratch.folder("ort"))
+        defer { browser.close() }
+        for index in 0..<5 { try scratch.file("ort/Quelle/Ordner \(index % 2)/Datei \(index).txt") }
+        let source = scratch.url.appendingPathComponent("ort/Quelle", isDirectory: true)
+
+        let packed = try XCTUnwrap(browser.pack(source))
+        let unpacked = try XCTUnwrap(browser.unpack(packed.archive))
+
+        XCTAssertEqual(packed.archive.lastPathComponent, "Quelle.zip")
+        XCTAssertGreaterThan(packed.milliseconds, 0)
+        XCTAssertGreaterThan(unpacked.milliseconds, 0)
+        XCTAssertEqual(unpacked.result.lastPathComponent, "Quelle 2")
+        let names = try FileManager.default.subpathsOfDirectory(atPath: unpacked.result.path).filter { $0.hasSuffix(".txt") }
+        XCTAssertEqual(names.count, 5)
+        XCTAssertNil(browser.unpack(source, timeout: 5), "a folder is no archive")
     }
 }

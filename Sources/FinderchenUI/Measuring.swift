@@ -43,6 +43,13 @@ extension BrowserWindowController {
     }
 }
 
+/// Answers nothing: the archives of the measurement meet no conflict and no failure; if one comes anyway the job ends.
+private struct NoQuestions: TransferDecider {
+    func resolve(_ conflict: Conflict) -> (choice: ConflictChoice, forAll: Bool)? { nil }
+    func handle(_ failure: FileFailure) -> FailureChoice { .cancel }
+    func confirmPermanentDeletion(of urls: [URL]) -> Bool { false }
+}
+
 /// The measurements never trash anything.
 private struct NoTrash: Trasher {
     func trash(_ url: URL) throws -> URL { throw FileFailure(url: url, reason: .noTrash) }
@@ -61,7 +68,9 @@ private struct NoTrash: Trasher {
 /// - Type and folder icons are cached; the real icons of folders and packages may arrive later
 ///   (a placeholder is drawn first), so they are not in the time.
 /// - A filter time starts when the text arrives in the app (the call of the list), not at the key
-///   press: the system's event delivery before that is not included.
+///   press: the system's event delivery before that is not included. The same holds for the text of a search.
+/// - A search time includes the pause of `FolderModel.searchDelay` after the text; "drawn" for a hit means that the
+///   list holds the row of the hit and the window has displayed it.
 @_spi(Measure)
 @MainActor
 public final class MeasuredBrowser {
@@ -214,5 +223,124 @@ public final class MeasuredBrowser {
         let list = controller.list
         list.scrollY += Double(list.table.visibleRect.height - ListMetrics.rowHeight)
         return drawn(since: start)
+    }
+
+    // MARK: - Search
+
+    /// The state of the search is that of the text last put in: its hits are shown, and the list holds them.
+    private var listShowsHits: Bool {
+        guard let state = controller.model.searchState, state.showsHitsOfText else { return false }
+        return !controller.model.rows.isEmpty && controller.list.items.count == controller.model.rows.count
+    }
+
+    private var searchHasEnded: Bool {
+        switch controller.model.searchState?.phase {
+        case .finished?, .capped?, .failed?: true
+        default: false
+        }
+    }
+
+    /// Whether the scan of the typed text is still reading folders.
+    public var isSearchRunning: Bool { controller.model.searchState?.phase == .searching }
+    /// The hits the search shows.
+    public var hitCount: Int { controller.model.searchState?.hits ?? 0 }
+
+    /// ⌘F and the text, as the user does it: the field opens (not timed) and `text` is put in; the time runs from there
+    /// until the list shows and has drawn the first hit, including the pause before the scan starts. The scan goes on.
+    /// Nil on timeout or when the search ends without a hit.
+    private func enter(_ text: String, timeout: TimeInterval) -> (start: UInt64, first: Double)? {
+        controller.find(nil)
+        window.displayIfNeeded()
+        let start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        controller.pathBar.searchField.replace(with: text)
+        guard spin(timeout: timeout, until: { listShowsHits || searchHasEnded }), listShowsHits else { return nil }
+        return (start, drawn(since: start))
+    }
+
+    /// Milliseconds from the text until the first hit is drawn; the scan goes on (see `isSearchRunning`).
+    public func beginSearch(_ text: String, timeout: TimeInterval = 30) -> Double? {
+        enter(text, timeout: timeout)?.first
+    }
+
+    /// A search to its end: milliseconds from the text until the first hit is drawn, and until the search is finished
+    /// and the list shows all hits, drawn. Both include the pause before the scan starts. Nil on timeout, without a hit,
+    /// or when the search ends at its hit limit or fails.
+    public func search(_ text: String, timeout: TimeInterval = 30) -> (first: Double, finished: Double)? {
+        guard let entered = enter(text, timeout: timeout) else { return nil }
+        let allShown = {
+            self.controller.model.searchState?.phase == .finished
+                && self.controller.list.items.count == self.controller.model.rows.count
+        }
+        guard spin(timeout: timeout, until: allShown) else { return nil }
+        return (entered.first, drawn(since: entered.start))
+    }
+
+    /// One character typed into the open search field, as the field reports it; milliseconds from there until what
+    /// the window shows of it is drawn. Called while a scan runs, it is a key press during a search.
+    public func typeInSearch(_ character: String) -> Double {
+        let start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        controller.pathBar.searchField.append(character)
+        return drawn(since: start)
+    }
+
+    /// Esc in the field: the search ends and the folder shows again. Waits until it does.
+    public func endSearch(timeout: TimeInterval = 30) -> Bool {
+        controller.endSearchByUser()
+        return spin(timeout: timeout, until: { controller.model.searchState == nil && controller.model.state == .loaded })
+    }
+
+    /// CPU time of this process, user and system, over `seconds` of doing nothing: the run loop only waits, and it
+    /// does not handle events. Whatever the window keeps running (the watcher of the hits, timers) is in it, and
+    /// nothing else of the tool.
+    public func idleCPU(seconds: TimeInterval) -> Double? {
+        guard let before = Self.processCPUSeconds() else { return nil }
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end { RunLoop.current.run(mode: .default, before: end) }
+        guard let after = Self.processCPUSeconds() else { return nil }
+        return after - before
+    }
+
+    private static func processCPUSeconds() -> Double? {
+        var info = proc_taskinfo()
+        let size = Int32(MemoryLayout<proc_taskinfo>.size)
+        guard proc_pidinfo(getpid(), PROC_PIDTASKINFO, 0, &info, size) == size else { return nil }
+        var base = mach_timebase_info_data_t()
+        mach_timebase_info(&base)
+        return Double(info.pti_total_user + info.pti_total_system) * Double(base.numer) / Double(base.denom) / 1e9
+    }
+
+    // MARK: - Packing and unpacking
+
+    /// Waits for what the job of the center answers; the job runs in the real queue.
+    private func finished(_ start: @escaping @MainActor (OperationCenter) async -> OperationOutcome, timeout: TimeInterval)
+        -> (outcome: OperationOutcome, milliseconds: Double)?
+    {
+        let center = controller.services.operations
+        var outcome: OperationOutcome?
+        let begin = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        var end = begin
+        Task { @MainActor in
+            outcome = await start(center)
+            end = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        }
+        guard spin(timeout: timeout, until: { outcome != nil }), let outcome else { return nil }
+        return (outcome, Double(end - begin) / 1e6)
+    }
+
+    /// Packs `item` the way the menu does (`OperationCenter.pack`: the one queue, the real job) and returns the
+    /// archive; milliseconds from the call until the center reports the end. Nil unless an archive was made.
+    public func pack(_ item: URL, timeout: TimeInterval = 120) -> (archive: URL, milliseconds: Double)? {
+        guard let done = finished({ await $0.pack([item], severalName: Strings.archiveName, decider: NoQuestions()) }, timeout: timeout),
+            done.outcome.failure == nil, !done.outcome.isCancelled, done.outcome.placed.count == 1
+        else { return nil }
+        return (done.outcome.placed[0], done.milliseconds)
+    }
+
+    /// Unpacks `archive` beside itself (`OperationCenter.unpack`) and returns what was made; milliseconds as for `pack`.
+    public func unpack(_ archive: URL, timeout: TimeInterval = 120) -> (result: URL, milliseconds: Double)? {
+        guard let done = finished({ await $0.unpack([archive], decider: NoQuestions()) }, timeout: timeout),
+            done.outcome.failure == nil, !done.outcome.isCancelled, done.outcome.placed.count == 1
+        else { return nil }
+        return (done.outcome.placed[0], done.milliseconds)
     }
 }

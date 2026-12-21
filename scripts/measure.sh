@@ -6,7 +6,8 @@
 # TMPDIR must be set (it always is in a normal session). Everything lives in one new directory
 # below it (invented, empty files, own settings for the app and the tool). The directory is removed
 # on exit, also after an error, Ctrl-C or TERM. The windows of the tool and of the app appear briefly
-# on the screen: frame times cannot be measured without one.
+# on the screen: frame times cannot be measured without one. The search tree (100,000 files in 1,111
+# folders) and the 10,000 small files for packing are made once, before the measuring, and are not timed.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -53,7 +54,8 @@ run_tool() {
     return "$status"
 }
 
-echo "Lege Messordner an (700, 10.000 und 100.000 leere Dateien, je zweimal, dazu ein Ordner mit 10.000 Dateien zum Umbenennen) …"
+echo "Lege Messordner an (700, 10.000 und 100.000 leere Dateien, je zweimal, ein Ordner mit 10.000 Dateien zum Umbenennen, ein Suchbaum mit 100.000 Dateien in 1.111 Ordnern, 10.000 kleine Dateien zum Packen) …"
+echo "Das dauert etwas, und es zählt nicht zur Messung."
 run_tool prepare "$base" || { echo "Vorbereiten fehlgeschlagen." >&2; exit 3; }
 status=0
 run_tool run "$base" "$(pwd)/build/finderchen.app" "${MEASURE_RUNS:-20}" || status=$?
