@@ -20,6 +20,9 @@ public struct ArchiveRefusal: Equatable, Sendable {
         case needsSpace(Int64, free: Int64)
         /// More entries, longer paths altogether or more folders in them than are taken on.
         case tooManyEntries
+        /// This entry has a name ("._x") under which the target volume keeps the attributes of `x`, and it is not
+        /// such attributes: the volume cannot keep it beside `x`, nor mark it as downloaded.
+        case attributeName(String)
 
         /// What the reader found wrong, as a refusal.
         public init(_ damage: ZipDamage) {
@@ -105,13 +108,60 @@ struct ArchivePlan: Sendable {
             total = sum
         }
         guard !tree.items.isEmpty else { throw ArchiveRefusal.Reason.empty }
-        if let free {
-            let (needed, overflow) = total.addingReportingOverflow(Int64(tree.items.count) * bytesPerItem)
-            guard !overflow, needed <= free else {
-                throw ArchiveRefusal.Reason.needsSpace(overflow ? .max : needed, free: free)
-            }
+        let plan = ArchivePlan(items: tree.items, topLevel: tree.topLevel, totalBytes: total)
+        try plan.requireSpace(free: free)
+        return plan
+    }
+
+    /// Asked again when a job runs, which may be long after the plan was made. `free` as for `make`.
+    func requireSpace(free: Int64?) throws {
+        guard let free else { return }
+        let (needed, overflow) = totalBytes.addingReportingOverflow(Int64(items.count) * Self.bytesPerItem)
+        guard !overflow, needed <= free else {
+            throw ArchiveRefusal.Reason.needsSpace(overflow ? .max : needed, free: free)
         }
-        return ArchivePlan(items: tree.items, topLevel: tree.topLevel, totalBytes: total)
+    }
+
+    /// The plan for a volume that keeps the attributes of `x` in a file `._x`. There the system takes that name as soon
+    /// as `x` is made, because it notes something about every new file, and `._x` itself can have no attributes. Plain
+    /// `ditto` puts the attributes of every file into such an entry beside it: those are left out, as `__MACOSX/` is
+    /// everywhere. One that `isAttributes` says is something else is the user's and refused. So is a `._x` without its
+    /// `x` in an archive that `isMarked` as downloaded, because it cannot carry the mark. `topLevel` stays, so that an
+    /// archive unpacks into the same folder on every volume.
+    func withoutAttributeFiles(isMarked: Bool, _ isAttributes: (ZipEntry) throws -> Bool) throws -> ArchivePlan {
+        func place(_ item: Item, name: String) -> String {
+            (item.components.dropLast() + [name]).map(NameFolding.key).joined(separator: "/")
+        }
+        /// The place of the `x` each `._x` belongs to.
+        var owners: [Int: String] = [:]
+        for (index, item) in items.enumerated() {
+            guard let name = item.components.last, name.utf8.starts(with: "._".utf8) else { continue }
+            owners[index] = place(item, name: String(decoding: name.utf8.dropFirst(2), as: UTF8.self))
+        }
+        guard !owners.isEmpty else { return self }
+        let wanted = Set(owners.values)
+        var present: Set<String> = []
+        for item in items {
+            let own = place(item, name: item.components.last ?? "")
+            if wanted.contains(own) { present.insert(own) }
+        }
+        var plan = self
+        plan.items = []
+        for (index, item) in items.enumerated() {
+            guard let owner = owners[index] else {
+                plan.items.append(item)
+                continue
+            }
+            guard isMarked || present.contains(owner) else {
+                plan.items.append(item)
+                continue
+            }
+            guard let entry = item.entry, entry.kind == .file, present.contains(owner), try isAttributes(entry) else {
+                throw ArchiveRefusal.Reason.attributeName(item.components.joined(separator: "/"))
+            }
+            plan.totalBytes -= Int64(entry.size)
+        }
+        return plan
     }
 
     /// The longest link text the system takes, without its NUL.
@@ -193,7 +243,7 @@ private struct PlanTree {
         }
         switch (known[index].kind, isLast ? entry.kind : .folder) {
         case (.folder, .folder):
-            guard sameBytes(there[there.count - 1], parts[parts.count - 1]) else { throw sameName() }
+            guard sameBytes(there.last ?? "", parts.last ?? "") else { throw sameName() }
             if isLast, items[index].entry == nil { items[index].entry = entry }
         case (.link, .folder) where !isLast:
             throw ArchiveRefusal.Reason.throughLink(entry.path)

@@ -32,6 +32,20 @@ public enum ZipData {
         return bytes
     }
 
+    /// The first `count` bytes of an entry, or all when it has fewer; unpacks no more than the first piece they are
+    /// in, so neither size nor CRC of the whole are checked.
+    static func start(of entry: ZipEntry, count: Int, from archive: Int32, control: OperationControl) throws -> [UInt8] {
+        struct Enough: Error {}
+        var bytes: [UInt8] = []
+        do {
+            try unpack(entry, from: archive, control: control, betweenPieces: nil) { piece in
+                bytes.append(contentsOf: piece.prefix(count - bytes.count))
+                if bytes.count == count { throw Enough() }
+            }
+        } catch is Enough {}
+        return bytes
+    }
+
     /// Tests only: `betweenPieces` runs after each piece of output, `afterReading` after each piece read from
     /// the archive, each right before its checkpoint.
     static func extract(
