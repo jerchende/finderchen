@@ -2,7 +2,7 @@
 
 **Wunsch:** Ein einfacher Dateimanager, der sich sofort anfühlt. Der Finder gefällt nicht, Path Finder ist träge geworden und hat viel, was nie gebraucht wird. Im Alltag geht es um Umbenennen, Verschieben, Kopieren und Einfügen, ab und zu Suchen, dazu Favoriten und das Auswerfen von Laufwerken.
 
-**Stand:** Umfang und Bedienung sind an einem klickbaren Mockup abgestimmt. Die Stufen 1 bis 3 sind gebaut, Stufe 4 fehlt noch (siehe „Reihenfolge“). Was mit „(Entwurf)“ markiert ist, hat der Entwurf festgelegt und nicht der Nutzer.
+**Stand:** Umfang und Bedienung sind an einem klickbaren Mockup abgestimmt. Die Stufen 1 bis 4 sind gebaut (siehe „Reihenfolge“); Stufe 4 ist noch nicht von Hand ausprobiert. Was mit „(Entwurf)“ markiert ist, hat der Entwurf festgelegt und nicht der Nutzer.
 
 ## Ziele
 
@@ -92,19 +92,19 @@ Kompakte Zeilen (24 pt), Pfadleiste oben in der Titelzeile, Statusleiste unten. 
 - Ziehen verschiebt auf demselben Laufwerk und kopiert auf ein anderes; ⌥ erzwingt Kopieren, ⌘ Verschieben.
 - Einfügen in denselben Ordner erzeugt „Name Kopie“, „Name Kopie 2“.
 - Gibt es den neuen Namen schon, bleibt das Feld offen und sagt es. Eine geänderte Endung wird ohne Rückfrage übernommen (Entwurf; ⌘Z hilft).
-- Kontextmenü: Öffnen, Öffnen mit, bei Paketen Paketinhalt zeigen, in einer Suche Im Ordner zeigen, Vorschau, Umbenennen, Kopieren, Ausschneiden, Einfügen, Pfad kopieren, Als ZIP packen, bei ZIP-Archiven dazu Entpacken, In den Papierkorb, Neuer Ordner.
+- Kontextmenü: Öffnen, Öffnen mit (mit ⇧ Immer öffnen mit; beides nicht bei Ordnern und Programmen), bei Paketen Paketinhalt zeigen, in einer Suche Im Ordner zeigen, Vorschau, Umbenennen, Kopieren, Ausschneiden, Einfügen, Pfad kopieren, Als ZIP packen, bei ZIP-Archiven dazu Entpacken, In den Papierkorb, Neuer Ordner.
 
 ### „Öffnen mit“ und Standardprogramm (vom Nutzer gewünscht)
 
 Viele Dateitypen öffnen sich mit dem falschen Programm, und in Path Finder bleibt die Änderung nie hängen.
 
 - „Öffnen mit“ listet die passenden Programme, das aktuelle Standardprogramm zuerst, dazu „Anderes Programm…“.
-- **Mit gedrückter Umschalttaste wird daraus „Immer öffnen mit“**, sichtbar schon im offenen Menü. Die Wahl öffnet die Datei und macht das Programm zum **Standard für alle Dateien dieses Typs**, nicht nur für diese eine.
-- Seit macOS 26.4 fragt das System bei jeder solchen Änderung nach („Verwenden“ oder „Behalten“). Abschalten lässt sich das nicht. Chromium dokumentiert, dass der Dialog hinter Fenstern landen kann; dann wird die Änderung nie bestätigt. Das ist eine plausible, aber nicht nachgewiesene Ursache für das Verhalten von Path Finder; auch eine Ausnahme an der einzelnen Datei oder mehrere Typen für dieselbe Endung kommen infrage. finderchen versucht, den Dialog nach vorn zu holen, ohne dafür eine weitere Berechtigung zu verlangen. Gelingt das nicht, weist die Statusleiste auf den wartenden Dialog hin, bis er beantwortet ist (Entwurf). Quelle: scriptingosx.com, „macOS 26.4 brings more default app confirmation prompts“.
-- Danach **prüft finderchen nach**, welches Programm nun eingetragen ist, und meldet es: „PDF-Dokumente öffnen jetzt mit Vorschau“ oder „Unverändert: PDF-Dokumente öffnen weiter mit …“.
-- Eine Ausnahme, die nur an der angeklickten Datei hängt (`com.apple.LaunchServices.OpenWith`), wird dabei entfernt, sonst würde sie den neuen Standard überstimmen.
-- Bei mehreren Dateitypen in der Auswahl gilt die Wahl für jeden Typ, den das Programm öffnen kann; macOS fragt je Typ.
-- Für Endungen, die kein Programm angemeldet hat, muss die Umsetzung prüfen, ob macOS den Standard annimmt. Wenn nicht, sagt die Meldung das.
+- **Mit gedrückter Umschalttaste wird daraus „Immer öffnen mit“**, sichtbar schon im offenen Menü. Die Wahl macht das Programm zum **Standard für alle Dateien dieses Typs**, nicht nur für diese eine, und öffnet dann die Datei. Erst wird umgestellt, dann geöffnet, auch nach „Behalten“: Öffnete sich das Programm zuerst, läge sein Fenster womöglich über der Frage von macOS.
+- Seit macOS 26.4 fragt das System bei jeder solchen Änderung nach („Verwenden“ oder „Behalten“). Abschalten lässt sich das nicht. Chromium dokumentiert, dass der Dialog hinter Fenstern landen kann; dann wird die Änderung nie bestätigt. Das ist eine plausible, aber nicht nachgewiesene Ursache für das Verhalten von Path Finder; auch eine Ausnahme an der einzelnen Datei oder mehrere Typen für dieselbe Endung kommen infrage. finderchen holt den Dialog nicht selbst nach vorn: Im Versuch mit macOS 27.2 kam er von selbst vor das Fenster der aufrufenden App. Solange finderchen auf macOS wartet, sagt das die Statusleiste. Quelle: scriptingosx.com, „macOS 26.4 brings more default app confirmation prompts“.
+- Danach **prüft finderchen nach**, welches Programm nun eingetragen ist, und meldet es: „.pdf-Dateien öffnen jetzt mit ‚Vorschau‘.“ oder „Unverändert: .pdf-Dateien öffnen weiter mit ‚…‘.“. War das Programm schon der Standard, wird macOS nicht gefragt.
+- Eine Ausnahme, die nur an der angeklickten Datei hängt (`com.apple.LaunchServices.OpenWith`), wird entfernt, wenn das Programm danach der Standard ist, sonst würde sie ihn überstimmen. Gelingt das nicht, nennt die Meldung die Datei.
+- Bei mehreren Dateitypen in der Auswahl gilt die Wahl für jeden Typ, auch für einen, den das gewählte Programm nicht nennt (über „Anderes Programm…“), denn macOS nimmt das an; die Liste selbst zeigt nur Programme, die alle öffnen können. macOS fragt je Typ, und „Behalten“ bei einem hält die anderen nicht auf.
+- Auch für Endungen, die kein Programm angemeldet hat, nimmt macOS einen Standard an. Ohne Endung bleibt „Immer öffnen mit“ ausgegraut: Es würde sonst alle unbekannten Dateien umstellen.
 
 ### Dateioperationen
 
@@ -128,13 +128,13 @@ Cloud-Ordner wie Google Drive sind für finderchen normale Ordner. Anzeigen, Sor
 
 ### Finder ersetzen
 
-- Ein Schalter in den Einstellungen macht finderchen zum Standard für Ordner und für „Im Finder zeigen“, ein zweiter Klick stellt den Finder wieder her. Danach ist eine Neuanmeldung oder ein Neustart nötig, das sagt die App. Ein vorher eingetragener anderer Dateimanager wird dabei ersetzt.
-- „Im Finder zeigen“ aus anderen Programmen holt ein Fenster nach vorn, das den Ordner schon zeigt, sonst öffnet es ein neues, und markiert die Datei.
+- Ein Schalter in den Einstellungen macht finderchen zum Standard für Ordner (`public.folder`) und für „Im Finder zeigen“ (globale Einstellung `NSFileViewer`), erst für Ordner; wählt der Nutzer dort „Behalten“, ändert sich nichts. Ein zweiter Klick stellt den Finder wieder her, nicht einen früher eingetragenen anderen Dateimanager; geändert wird dabei nur, was auf finderchen zeigt. Neu gestartete Programme halten sich sofort daran, laufende vielleicht erst nach einem Neustart oder einer Neuanmeldung, das sagt die App. Umschalten kann nur ein finderchen im Ordner „Programme“. Gegen die echten Einstellungen ist der Schalter noch nicht gelaufen.
+- „Im Finder zeigen“ aus anderen Programmen holt ein Fenster nach vorn, das den Ordner schon zeigt, sonst öffnet es ein neues, und markiert die Datei. Wird statt einer Datei ein Ordner genannt, wird er geöffnet, nicht in seinem übergeordneten Ordner markiert: „Ordner öffnen“ und „Ordner zeigen“ kommen gleich an. Nennt ein Programm nur den Ordner, in dem es etwas zeigen will, und keine Datei, kommt der Ordner nicht an; finderchen kommt nur nach vorn.
 - Schreibtisch, Öffnen/Sichern-Dialoge und Programme, die ausdrücklich den Finder ansprechen, bleiben beim Finder.
 
 ### Einstellungen
 
-Wenige: Standard-Dateimanager, versteckte Dateien, Ordner für neue Fenster (bis Stufe 4 ohne eigene Bedienung, Standard Downloads). Favoriten, Sortierungen und Fenster liegen nur lokal unter `~/Library/Application Support/finderchen/`.
+Wenige: Standard-Dateimanager, versteckte Dateien, Ordner für neue Fenster (Standard Downloads), in einem kleinen Fenster (⌘,); alles gilt sofort. Favoriten, Sortierungen und Fenster liegen nur lokal unter `~/Library/Application Support/finderchen/`.
 
 ## Geschwindigkeit
 
@@ -171,7 +171,7 @@ Jede Stufe ist für sich benutzbar:
 3. **Finden und Packen:** Suche mit Unterordnern, ZIP.
 4. **Einbinden:** „Immer öffnen mit“, Standard-Dateimanager, Einstellungen.
 
-**Zwei Annahmen** sind noch ungeprüft: wie „Im Finder zeigen“ bei einer eigenen App ankommt, und ob das Setzen eines Standardprogramms samt Systemdialog wie beschrieben klappt. Beides betrifft nur Stufe 4, die Stufen 1 bis 3 hängen nicht davon ab. Geprüft wird am Anfang von Stufe 4 mit einer kleinen Wegwerf-App. Weil das Systemeinstellungen verändert, geschieht es nur nach Rückfrage beim Nutzer, und der alte Zustand wird danach wiederhergestellt. Scheitert eine Annahme, entfällt oder ändert sich nur die betroffene Funktion, nach Absprache.
+**Zwei Annahmen** wurden am Anfang von Stufe 4 mit Wegwerf-Apps unter macOS 27.2 geprüft, nach Rückfrage beim Nutzer; der alte Zustand ist wiederhergestellt. „Im Finder zeigen“ mit einer Datei kommt bei einer eigenen App, die als `NSFileViewer` eingetragen ist, als gewöhnliches „Dokument öffnen“ mit den Dateien an, ohne Hinweis, dass „zeigen“ gemeint war; nennt das Programm nur einen Ordner, wird die App bloß erneut geöffnet, ohne den Ordner. Das Setzen eines Standardprogramms klappt: macOS fragte jedes Mal, bei „Verwenden“ gilt das neue Programm sofort, bei „Behalten“ bleibt das alte. Nicht geprüft ist, ob macOS für Ordner (`public.folder`) eine eigene App annimmt und ob schon laufende Programme einem neuen `NSFileViewer` folgen. Lehnt macOS Ordner ab, meldet der Schalter, dass das Einschalten nicht geklappt hat; was dann aus ihm wird, ist mit dem Nutzer abzusprechen.
 
 ## Dem Umsetzer überlassen
 
