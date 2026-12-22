@@ -61,7 +61,7 @@ final class SoundEffectTests: XCTestCase {
         if noTrash || trasher != nil {
             let replaced = Services.make(
                 supportDirectory: scratch.url.appendingPathComponent("support"), trasher: try trasher?(scratch) ?? NoTrash(), finder: nil,
-                pasteboard: scratch.pasteboard())
+                apps: FakeApps(), pasteboard: scratch.pasteboard())
             services.operations = replaced.operations
         }
         let manager = WindowManager(services: services, showsWindows: false)

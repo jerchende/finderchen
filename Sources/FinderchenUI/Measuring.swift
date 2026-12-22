@@ -1,5 +1,6 @@
 import AppKit
 import FinderchenKit
+import UniformTypeIdentifiers
 
 /// A single line on standard error that marks a moment of the start, for `scripts/measure.sh`.
 /// It only exists when the environment variable FINDERCHEN_MEASURE_START is set: without it the
@@ -55,6 +56,14 @@ private struct NoTrash: Trasher {
     func trash(_ url: URL) throws -> URL { throw FileFailure(url: url, reason: .noTrash) }
 }
 
+/// The measurements ask for no applications and change no default.
+private struct NoApps: AppRegistry {
+    func apps(for type: UTType) -> [AppInfo] { [] }
+    func defaultApp(for type: UTType) -> AppInfo? { nil }
+    func info(of app: URL) -> AppInfo { AppInfo(url: app, bundleID: nil, name: "", version: nil) }
+    func setDefault(_ app: URL, for type: UTType) async throws { throw CocoaError(.featureUnsupported) }
+}
+
 /// One real browser window (real list, model and services) for the measuring tool.
 /// Everything the window reads and writes lives in `supportDirectory`.
 ///
@@ -82,7 +91,8 @@ public final class MeasuredBrowser {
     /// Own settings only: no favorites, no drives, the hint about Full Disk Access dismissed.
     /// `folderReader`: how folders are read for the window and its searches; a test puts in one that holds.
     public init(supportDirectory: URL, folder: URL, folderReader: FolderModel.Reader? = nil) {
-        var services = Services.make(supportDirectory: supportDirectory, trasher: NoTrash(), finder: nil, pasteboard: pasteboard)
+        var services = Services.make(
+            supportDirectory: supportDirectory, trasher: NoTrash(), finder: nil, apps: NoApps(), pasteboard: pasteboard)
         services.home = supportDirectory
         services.favorites.value = Favorites(folders: [])
         services.view.value.accessHintDismissed = true

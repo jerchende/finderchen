@@ -27,6 +27,8 @@ struct Services {
     var pasteboard: NSPasteboard { clipboard.pasteboard }
     /// The bubble at a rename field; tests put a recorder in its place.
     var renameBubble: () -> RenameBubble = { PopoverBubble() }
+    /// Which applications open which type. No default, as for the Trash: no test reaches the user's defaults.
+    var apps: any AppRegistry
     /// Opens a file or package with its application.
     var opener: (URL) -> Void = Opener.open
     /// Reads a folder for the windows and their searches: only called off the main thread. Tests put in one that
@@ -85,11 +87,12 @@ struct Services {
     }
 
     /// The small settings files are read here, once at start. `trasher` is the Trash the operations use, `finder`
-    /// what they ask to trash items the Trash refused for missing rights (`nil`: such a refusal is a question), and
-    /// `pasteboard` the one the clipboard works on. No defaults: only the app passes the real ones.
+    /// what they ask to trash items the Trash refused for missing rights (`nil`: such a refusal is a question), `apps`
+    /// knows which applications open what, and `pasteboard` is the one the clipboard works on. No defaults: only the
+    /// app passes the real ones.
     static func make(
         supportDirectory: URL = Services.defaultSupportDirectory, trasher: any Trasher, finder: (any FinderTrasher)?,
-        pasteboard: NSPasteboard
+        apps: any AppRegistry, pasteboard: NSPasteboard
     ) -> Services {
         func file(_ name: String) -> URL { supportDirectory.appendingPathComponent(name) }
         let partials = PartialNames(installation: PartialNames.installation(in: supportDirectory))
@@ -105,7 +108,7 @@ struct Services {
             view: JSONStore(file: file("view.json"), default: ViewSettings()),
             icons: IconProvider(),
             operations: operations,
-            dialogs: DialogQueue.shared, clipboard: FileClipboard(pasteboard: pasteboard))
+            dialogs: DialogQueue.shared, clipboard: FileClipboard(pasteboard: pasteboard), apps: apps)
         services.quitGate = quitGate
         return services
     }

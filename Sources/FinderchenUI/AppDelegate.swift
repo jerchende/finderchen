@@ -14,7 +14,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = MainMenu.build()
-        let services = Services.make(trasher: SystemTrasher(), finder: SystemFinder(), pasteboard: .general)
+        let services = Services.make(
+            trasher: SystemTrasher(), finder: SystemFinder(), apps: SystemApps(), pasteboard: .general)
         // Only here: a question while the app is not in front makes the Dock icon jump once.
         services.dialogs.isAppActive = { NSApp.isActive }
         services.dialogs.requestAttention = { _ = NSApp.requestUserAttention(.informationalRequest) }

@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import XCTest
 @testable import FinderchenKit
 @testable import FinderchenUI
@@ -120,14 +121,53 @@ final class FakeFinder: FinderTrasher, @unchecked Sendable {
     }
 }
 
+/// Stands in for Launch Services: knows the applications a test puts in (none by default) and records every change
+/// of a default. Never the user's.
+final class FakeApps: AppRegistry, @unchecked Sendable {
+    private let lock = NSLock()
+    private var made: [(app: URL, type: UTType)] = []
+    private let known: [UTType: [AppInfo]]
+    private let defaults: [UTType: AppInfo]
+
+    init(_ known: [UTType: [AppInfo]] = [:], defaults: [UTType: AppInfo] = [:]) {
+        self.known = known
+        self.defaults = defaults
+    }
+
+    var changes: [(app: URL, type: UTType)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return made
+    }
+
+    func apps(for type: UTType) -> [AppInfo] { known[type] ?? [] }
+
+    func defaultApp(for type: UTType) -> AppInfo? { defaults[type] }
+
+    func info(of app: URL) -> AppInfo {
+        known.values.joined().first { $0.url == app }
+            ?? AppInfo(url: app, bundleID: nil, name: app.deletingPathExtension().lastPathComponent, version: nil)
+    }
+
+    func setDefault(_ app: URL, for type: UTType) async throws { record(app, type) }
+
+    private func record(_ app: URL, _ type: UTType) {
+        lock.lock()
+        made.append((app, type))
+        lock.unlock()
+    }
+}
+
 /// Services that touch nothing outside the scratch folder: own settings folder, own pasteboard,
-/// an opener that only records, a Trash and a Finder of their own.
+/// an opener that only records, a Trash, a Finder and an app registry of their own.
 @MainActor
-func testServices(_ scratch: Scratch, opened: OpenerLog = OpenerLog(), finder: FakeFinder = FakeFinder()) throws -> Services {
+func testServices(
+    _ scratch: Scratch, opened: OpenerLog = OpenerLog(), finder: FakeFinder = FakeFinder(), apps: FakeApps = FakeApps()
+) throws -> Services {
     let support = try scratch.folder("support")
     var services = Services.make(
         supportDirectory: support, trasher: FakeTrasher(folder: try scratch.folder("trash")), finder: finder,
-        pasteboard: scratch.pasteboard())
+        apps: apps, pasteboard: scratch.pasteboard())
     services.home = try scratch.folder("home")
     services.opener = { opened.urls.append($0) }
     services.freeSpace = { _ in 4_321_000 }

@@ -192,7 +192,7 @@ final class FinderTrashTests: XCTestCase {
         let scratch = try Scratch()
         let services = Services.make(
             supportDirectory: try scratch.folder("support"), trasher: FakeTrasher(folder: try scratch.folder("trash")),
-            finder: SystemFinder(), pasteboard: scratch.pasteboard())
+            finder: SystemFinder(), apps: FakeApps(), pasteboard: scratch.pasteboard())
         XCTAssertTrue(services.operations.environment.finder is SystemFinder)
         XCTAssertTrue(services.operations.environment.mayAskFinder())
         services.quitGate.close()

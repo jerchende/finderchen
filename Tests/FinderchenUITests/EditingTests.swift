@@ -40,7 +40,8 @@ final class EditingTests: XCTestCase {
         var services = try testServices(scratch)
         if noTrash {
             let replaced = Services.make(
-                supportDirectory: scratch.url.appendingPathComponent("support"), trasher: NoTrash(), finder: nil, pasteboard: scratch.pasteboard())
+                supportDirectory: scratch.url.appendingPathComponent("support"), trasher: NoTrash(), finder: nil, apps: FakeApps(),
+                pasteboard: scratch.pasteboard())
             services.operations = replaced.operations
         }
         let manager = WindowManager(services: services, showsWindows: false)
