@@ -55,6 +55,7 @@ extension BrowserWindowController {
         }
         actions.rename = { [weak self] folder, items in self?.renameFromMenu(items, in: folder) }
         actions.preview = { [weak self] folder, items in
+            self?.userActed()
             self?.afterRenames(of: items, in: folder) { items in
                 // The window has to be key and main, or the system hands the panel to another window.
                 if let self { (self.bringToFront ?? { self.window?.makeKeyAndOrderFront(nil) })() }
@@ -181,6 +182,7 @@ extension BrowserWindowController {
 
     @objc func togglePreview(_ sender: Any?) {
         let selected = list.selectedItems
+        userActed()
         afterRenames(of: selected, in: model.folder) { [weak self] _ in self?.preview.toggle() }
     }
 

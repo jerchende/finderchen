@@ -25,6 +25,8 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     var onSelectionChange: (() -> Void)?
     /// The user changed the selection (not the model or the list itself).
     var onUserSelection: (() -> Void)?
+    /// The user typed, shortened or cleared the filter.
+    var onUserFilter: (() -> Void)?
     /// Called after the list has processed a change of the model.
     var onModelChange: ((FolderModel.Change) -> Void)?
     /// A key of the list that belongs to the search field while it is open; true when the window took it.
@@ -253,7 +255,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         messageLabel.isHidden = true
         statusBar.onClearFilter = { [unowned self] in
             typing = false
-            setFilter("")
+            userSetsFilter("")
             view.window?.makeFirstResponder(table)
         }
         refreshSortIndicator()
@@ -380,10 +382,15 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         renderedFilter = model.filter
     }
 
-    /// Clears the filter, as the ✕ of its chip does.
+    /// Clears the filter for something the list is to show; not an act of the user.
     func clearFilter() {
         typing = false
         setFilter("")
+    }
+
+    private func userSetsFilter(_ filter: String) {
+        setFilter(filter)
+        onUserFilter?()
     }
 
     /// Typing does not always report a change (when the rows stay the same), so the list looks
@@ -577,7 +584,7 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     private func typed(_ text: String) {
         if onSearchKey?(.text(text)) == true { return }
         typing = true
-        setFilter(model.filter + text)
+        userSetsFilter(model.filter + text)
     }
 
     /// Returns true when the key is dealt with.
@@ -585,13 +592,13 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         switch key {
         case .backspace:
             if onSearchKey?(.backspace) == true { return true }
-            if !model.filter.isEmpty { setFilter(String(model.filter.dropLast())) }
+            if !model.filter.isEmpty { userSetsFilter(String(model.filter.dropLast())) }
             if model.filter.isEmpty { typing = false }
             return true
         case .escape:
             typing = false
             if onSearchKey?(.escape) == true { return true }
-            if !model.filter.isEmpty { setFilter("") }
+            if !model.filter.isEmpty { userSetsFilter("") }
             return true
         case .space:
             if typing && !model.filter.isEmpty { return false }

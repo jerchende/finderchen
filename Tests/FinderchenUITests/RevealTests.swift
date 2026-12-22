@@ -233,7 +233,12 @@ final class RevealTests: XCTestCase {
         XCTAssertEqual(window.model.filter, "one")
         s.manager.reveal([one.deletingLastPathComponent().appendingPathComponent(".dot")])
         waitUntil { self.message(window) != nil }
-        XCTAssertEqual(window.model.filter, "one", "not the filter hides it")
+        XCTAssertEqual(window.model.filter, "", "⇧⌘. alone would not show it")
+        window.list.statusBar.clearMessage()
+        window.model.filter = "do"
+        s.manager.reveal([one.deletingLastPathComponent().appendingPathComponent(".dot")])
+        waitUntil { self.message(window) != nil }
+        XCTAssertEqual(window.model.filter, "do", "it lets the file through")
         s.manager.reveal([two])
         waitUntil { self.selection(window) == ["two.txt"] }
         XCTAssertEqual(window.model.filter, "")
@@ -326,6 +331,246 @@ final class RevealTests: XCTestCase {
         XCTAssertNil(message(window))
     }
 
+    /// A window on "a" with these files whose read of the folder is held, so that the reveal of "new.txt" waits.
+    private func waitingReveal(_ files: [String]) throws -> (setup: Setup, window: BrowserWindowController, folder: URL, gate: ReadGate) {
+        let s = try Setup()
+        let folder = try s.scratch.folder("a")
+        for name in files { try s.scratch.file("a/" + name) }
+        let gate = ReadGate()
+        gate.open()
+        s.services.folderReader = { url in
+            let items = try DirectoryReader.read(url)
+            gate.pass(url)
+            return items
+        }
+        let window = s.window(at: folder)
+        gate.close()
+        let new = try s.scratch.file("a/new.txt")
+        s.manager.reveal([new, folder.appendingPathComponent("gone.txt")])
+        waitUntil { window.pendingReveal?.isReading == true }
+        addTeardownBlock { gate.open() }
+        return (s, window, folder, gate)
+    }
+
+    func testTypingWhileAFileIsAwaitedKeepsTheFilter() throws {
+        let (_, window, _, gate) = try waitingReveal(["one.txt", "two.txt"])
+        window.list.table.onText?("on")
+        XCTAssertEqual(message(window), "„gone.txt“ wurde nicht gefunden.", "what is not on disk is still said")
+        gate.open()
+        waitUntil { window.model.totalCount == 3 }
+        XCTAssertEqual(window.model.filter, "on")
+        XCTAssertEqual(selection(window), ["one.txt"])
+    }
+
+    func testARenameFieldOpenedWhileAFileIsAwaitedStays() throws {
+        let (_, window, _, gate) = try waitingReveal(["one.txt", "two.txt"])
+        window.list.showSelection(["one.txt"])
+        window.renameSelection(nil)
+        let session = try XCTUnwrap(window.renameSession)
+        gate.open()
+        waitUntil { window.list.items.count == 3 }
+        XCTAssertTrue(window.renameSession === session)
+        XCTAssertEqual(session.phase, .editing)
+        XCTAssertEqual(selection(window), ["one.txt"])
+        XCTAssertEqual(message(window), "„gone.txt“ wurde nicht gefunden.")
+        session.cancel()
+    }
+
+    func testANewFolderMadeWhileAFileIsAwaitedGetsItsField() throws {
+        let (s, window, _, gate) = try waitingReveal(["one.txt"])
+        window.newFolder(nil)
+        XCTAssertNil(window.pendingReveal)
+        waitUntil { s.services.isSettled }
+        gate.open()
+        waitUntil { window.renameSession != nil }
+        XCTAssertEqual(selection(window), ["Neuer Ordner"])
+        window.renameSession?.cancel()
+    }
+
+    func testTheSelectionAfterATrashStaysWhileAFileIsAwaited() throws {
+        // The Finder's sound at the end of each trash job, expected here: 1 job(s).
+        _ = ExpectedEffects(self, expecting: [.movedToTrash])
+        let (s, window, _, gate) = try waitingReveal(["one.txt", "two.txt"])
+        window.list.showSelection(["one.txt"])
+        window.moveToTrash(nil)
+        XCTAssertEqual(selection(window), ["two.txt"])
+        waitUntil { s.services.isSettled }
+        gate.open()
+        waitUntil { window.list.items.map(\.name) == ["new.txt", "two.txt"] }
+        XCTAssertEqual(selection(window), ["two.txt"])
+    }
+
+    func testAskingForTheFolderAgainWhileAFileIsAwaitedWins() throws {
+        let (_, window, folder, gate) = try waitingReveal(["one.txt", "two.txt"])
+        window.go(to: folder, select: ["one.txt"])
+        gate.open()
+        waitUntil { window.list.items.count == 3 }
+        XCTAssertEqual(selection(window), ["one.txt"])
+        XCTAssertEqual(message(window), "„gone.txt“ wurde nicht gefunden.")
+    }
+
+    func testWhatAPastePlacesIsSelectedWhileAFileIsAwaited() throws {
+        let (s, window, folder, gate) = try waitingReveal(["one.txt"])
+        let source = try s.scratch.file("b/pasted.txt", size: 3)
+        XCTAssertTrue(window.transfer([source], kind: .copy, into: folder))
+        gate.open()
+        waitUntil { s.services.isSettled && window.list.items.count == 3 }
+        waitUntil { self.selection(window) == ["pasted.txt"] }
+    }
+
+    func testASearchWhileAFileIsAwaitedWinsAlsoOnceItEnded() throws {
+        let (_, window, _, gate) = try waitingReveal(["one.txt", "two.txt"])
+        window.list.showSelection(["one.txt"])
+        window.find(nil)
+        window.searchTextChanged("two")
+        window.endSearchByUser()
+        gate.open()
+        waitUntil { window.model.searchState == nil && window.list.items.count == 3 }
+        XCTAssertEqual(selection(window), ["one.txt"])
+    }
+
+    func testTheArchiveMadeWhileAFileIsAwaitedIsSelected() throws {
+        let (s, window, folder, gate) = try waitingReveal(["one.txt"])
+        window.pack(window.list.items, in: folder)
+        gate.open()
+        waitUntil { s.services.isSettled && window.list.items.count == 3 }
+        waitUntil { self.selection(window) == ["one.zip"] }
+    }
+
+    // MARK: - A rename on its way
+
+    private func type(_ name: String, over old: String, in window: BrowserWindowController) throws -> RenameSession {
+        window.list.showSelection([old])
+        window.renameSelection(nil)
+        let session = try XCTUnwrap(window.renameSession)
+        let editor = try XCTUnwrap(session.field.currentEditor() as? NSTextView)
+        editor.selectAll(nil)
+        editor.insertText(name, replacementRange: editor.selectedRange)
+        return session
+    }
+
+    /// A window on "a" with "one.txt" (being renamed to "changed.txt", the answer held), "three.txt" and "two.txt".
+    private func heldRename() throws -> (setup: Setup, window: BrowserWindowController, folder: URL, release: () -> Void) {
+        let s = try Setup()
+        let folder = try s.scratch.folder("a")
+        for name in ["one.txt", "two.txt", "three.txt"] { try s.scratch.file("a/" + name) }
+        let window = s.window(at: folder)
+        let hold = DispatchSemaphore(value: 0)
+        s.services.operations.hooks.beforeRun = { _ in
+            hold.wait()
+            hold.signal()
+        }
+        addTeardownBlock { hold.signal() }
+        _ = try type("changed.txt", over: "one.txt", in: window)
+        s.manager.reveal([folder.appendingPathComponent("one.txt"), folder.appendingPathComponent("gone.txt")])
+        drain(s.manager)
+        XCTAssertNil(window.renameSession, "committed, and the answer is awaited")
+        return (s, window, folder, { hold.signal() })
+    }
+
+    private func waitForChange(_ s: Setup, _ window: BrowserWindowController) {
+        waitUntil { s.services.isSettled && window.allRenames.isEmpty && window.list.items.contains { $0.name == "changed.txt" } }
+    }
+
+    func testAChoiceDuringAHeldRenameWins() throws {
+        let (s, window, _, release) = try heldRename()
+        let row = try XCTUnwrap(window.list.items.firstIndex { $0.name == "two.txt" })
+        window.list.table.selectRowIndexes([row], byExtendingSelection: false)
+        release()
+        waitForChange(s, window)
+        XCTAssertEqual(selection(window), ["two.txt"])
+        XCTAssertEqual(message(window), "„gone.txt“ wurde nicht gefunden.")
+    }
+
+    func testGoingAwayAndBackDuringAHeldRenameWins() throws {
+        let (s, window, folder, release) = try heldRename()
+        let other = try s.scratch.folder("b")
+        window.go(to: other)
+        window.waitForRows(of: other)
+        window.go(to: folder, select: ["two.txt"])
+        window.waitForRows(of: folder)
+        release()
+        waitForChange(s, window)
+        XCTAssertEqual(selection(window), ["two.txt"])
+    }
+
+    func testALaterRevealIsNotUndoneByAnEarlierOneThatWaited() throws {
+        let (s, window, folder, release) = try heldRename()
+        s.manager.reveal([folder.appendingPathComponent("three.txt")])
+        waitUntil { self.selection(window) == ["three.txt"] }
+        release()
+        waitForChange(s, window)
+        XCTAssertEqual(selection(window), ["three.txt"])
+        XCTAssertEqual(message(window), "„gone.txt“ wurde nicht gefunden.")
+    }
+
+    func testAFailedRenameHoldsNoOtherFileBack() throws {
+        let s = try Setup()
+        let folder = try s.scratch.folder("a")
+        for name in ["one.txt", "two.txt", "three.txt"] { try s.scratch.file("a/" + name) }
+        let window = s.window(at: folder)
+        _ = try type("two.txt", over: "one.txt", in: window)
+        s.manager.reveal(["one.txt", "three.txt", "gone.txt"].map { folder.appendingPathComponent($0) })
+        waitUntil { Set(self.selection(window)) == ["one.txt", "three.txt"] }
+        let text = try XCTUnwrap(message(window))
+        XCTAssertTrue(text.hasSuffix(" „gone.txt“ wurde nicht gefunden."), text)
+        XCTAssertTrue(text.contains("two.txt"), "why the rename failed is still said: \(text)")
+    }
+
+    /// Tab was pressed and the list does not show the new name yet: the next field must not open over the reveal.
+    func testAFieldThatWouldGoOnToTheNextRowDoesNot() throws {
+        let s = try Setup()
+        let folder = try s.scratch.folder("a")
+        for name in ["a1.txt", "a2.txt", "a3.txt"] { try s.scratch.file("a/" + name) }
+        let window = s.window(at: folder)
+        let session = try type("a1x.txt", over: "a1.txt", in: window)
+        session.settleLimitForTests = 0.2
+        var ended = false
+        let final = session.onFinal
+        session.onFinal = {
+            final?()
+            ended = true
+        }
+        session.didSettle = { window.show(["a3.txt"], missing: []) }
+        let editor = try XCTUnwrap(session.field.currentEditor() as? NSTextView)
+        _ = session.control(session.field, textView: editor, doCommandBy: #selector(NSResponder.insertTab(_:)))
+        waitUntil { ended && window.list.items.contains { $0.name == "a1x.txt" } }
+        XCTAssertNil(window.renameSession)
+        XCTAssertEqual(selection(window), ["a3.txt"])
+    }
+
+    // MARK: - The state of the window
+
+    /// A subfolder that is gone leads the model back to the folder already shown, where nothing changes.
+    func testARevealAfterAVanishedSubfolder() throws {
+        let s = try Setup()
+        let folder = try s.scratch.folder("a")
+        let file = try s.scratch.file("a/one.txt")
+        let window = s.window(at: folder)
+        window.go(to: folder.appendingPathComponent("sub", isDirectory: true))
+        waitUntil { window.model.requestedFolder.isSamePlace(as: folder) }
+        waitUntil { window.pending == nil }
+        XCTAssertFalse(window.history.canGoBack)
+        XCTAssertTrue(window.pathBarFolder?.isSamePlace(as: folder) == true)
+        s.manager.reveal([file, folder.appendingPathComponent("gone.txt")])
+        waitUntil { self.selection(window) == ["one.txt"] }
+        XCTAssertEqual(message(window), "„gone.txt“ wurde nicht gefunden.")
+    }
+
+    /// The rows follow the hidden setting a moment later.
+    func testARevealRightAfterHiddenFilesAreShown() throws {
+        let s = try Setup()
+        let folder = try s.scratch.folder("a")
+        for name in [".dot", "one.txt"] { try s.scratch.file("a/" + name) }
+        let window = s.window(at: folder)
+        window.model.filter = "do"
+        window.model.showHidden = true
+        window.show([".dot"], missing: [])
+        waitUntil { self.selection(window) == [".dot"] }
+        XCTAssertEqual(window.model.filter, "do")
+        XCTAssertNil(message(window))
+    }
+
     func testAMissingFolderShowsTheNearestOne() throws {
         let s = try Setup()
         let folder = try s.scratch.folder("a")
@@ -380,6 +625,23 @@ final class RevealTests: XCTestCase {
         s.manager.reveal([inside])
         waitUntil { self.message(front) == "Backup wird gerade ausgeworfen." }
         XCTAssertEqual(s.manager.controllers.count, 1)
+
+        // The eject began while the question about many folders was open.
+        front.list.statusBar.clearMessage()
+        var proceed: (() -> Void)?
+        front.confirmOpening = { _, go in proceed = go }
+        let late = try s.scratch.folder("late")
+        let folders = try (0..<11).map { try s.scratch.folder("late/f\($0)") }
+        s.manager.reveal(folders)
+        waitUntil { proceed != nil }
+        let second = Volume(
+            url: late, name: "Daten", isEjectable: true, isNetwork: false, freeBytes: 1, deviceID: "disk8", identity: "uuid:D",
+            isDiskImage: false)
+        Task { @MainActor in _ = await source.eject(second) }
+        waitUntil { source.ejectionRefusal(for: late) != nil }
+        proceed?()
+        XCTAssertEqual(s.manager.controllers.count, 1)
+        XCTAssertEqual(message(front), "Daten wird gerade ausgeworfen.")
         released.finish()
         waitUntil { ended }
         s.manager.reveal([inside])

@@ -64,6 +64,7 @@ extension BrowserWindowController {
             beep()
             return
         }
+        userActed()
         let click = click()
         afterRenames(of: items, in: folder) { [weak self] renamed in
             self?.startPack(renamed, from: items, in: folder, click: click)
@@ -95,6 +96,7 @@ extension BrowserWindowController {
             beep()
             return
         }
+        userActed()
         let click = click()
         afterRenames(of: items, in: folder) { [weak self] renamed in
             self?.startUnpack(renamed, from: items, in: folder, click: click)

@@ -14,6 +14,7 @@ extension BrowserWindowController {
             endSearchByUser()
             model.filter = ""
             list.showSelection(select)
+            userActed()
             return
         }
         begin(target, kind: .visit, select: select, scrollY: nil)
@@ -50,7 +51,6 @@ extension BrowserWindowController {
             isStepping = false
         }
         closePathField()
-        pendingReveal = nil
         // Every change of folder ends a search, and what the history keeps of the folder is the folder's own.
         endSearchForNavigation()
         // The old message goes before the commit, which may report: that stays. What a rename reported while the
@@ -61,6 +61,8 @@ extension BrowserWindowController {
             keptMessage = nil
             list.statusBar.clearMessage()
         }
+        // After the old message went: what a reveal did not find is still said.
+        userActed()
         answeredRenames = []
         folderChanges += 1
         // A change of folder commits what is typed; the rename runs to its end in the old folder. A window that
@@ -141,6 +143,23 @@ extension BrowserWindowController {
             // The folder vanished and the model moved up by itself.
             history.replaceCurrent(with: shown)
         }
+    }
+
+    /// The folder asked for was gone and the model went back to the one shown already: nothing is replaced, so the
+    /// navigation ends here. Called when the rows are in place.
+    func settlePending() {
+        guard let current = pending, !current.arrived, model.state != .loading, model.requestedFolder.isSamePlace(as: model.folder)
+        else { return }
+        pending = nil
+        // A visit has not touched the history yet; a step has moved it to the folder that is gone.
+        if current.kind != .visit { history.replaceCurrent(with: model.folder) }
+        if current.kind == .initial {
+            updateTitle()
+            refreshFreeSpace()
+        }
+        refreshPathBar()
+        refreshNavigationControls()
+        onStateChange?(self)
     }
 
     /// Selection and scroll position, once the rows are there. A filter typed meanwhile wins.
@@ -296,6 +315,8 @@ extension BrowserWindowController {
         var folder: URL
         var names: Set<String>
         var missing: [String]
+        /// The message on the status bar when they were asked for: one that came since is kept.
+        var messageBefore: String?
         /// The read that was the newest when they were asked for (`FolderModel.newestRead`).
         var after: Int
         /// A read of its own was asked for.
@@ -304,39 +325,64 @@ extension BrowserWindowController {
 
     /// Marks `names` in the folder this window shows or is opening, as soon as the rows hold them, and scrolls to
     /// them. What cannot be shown is said: `missing` were not found on disk, others may turn out to be hidden or
-    /// gone. A field that is open commits first, and a file being renamed is marked under its new name. Without names
-    /// the window stays as it is.
+    /// gone. A field that is open commits first, and a file being renamed is marked under the name it has then.
+    /// Whatever the user does here meanwhile wins, and so does a later reveal; what was not found is said all the
+    /// same. Without names the window stays as it is.
     func show(_ names: [String], missing: [String]) {
-        guard !names.isEmpty else { return sayNotShown(missing: missing, hidden: []) }
+        let before = list.statusBar.messageText
+        guard !names.isEmpty else { return sayNotShown(missing: missing, hidden: [], news: news(since: before)) }
         closePathField()
         closeSearchField()
         pendingNewFolder = nil
-        // Here and not only in `afterRenames`, which lets a field that waits for the list go on to the next row: that
-        // would take the selection again.
+        // Also a field that only waits for the list to go on to the next row: that would take the selection again.
         renameSession?.commitAndDetach()
+        // An earlier one that still waits gives way, but what it did not find is still said.
+        let missing = (pendingReveal?.missing ?? []) + missing
+        pendingReveal = nil
+        revealTurn += 1
+        let turn = revealTurn
         let folder = model.requestedFolder
         let wanted = Set(names)
         let rows = list.items.filter { wanted.contains($0.key) }
-        afterRenames(of: rows, in: folder) { [weak self] renamed in
-            guard let self, !self.isClosed, self.model.requestedFolder.isSamePlace(as: folder) else { return }
-            let current = wanted.subtracting(rows.map(\.name)).union(renamed.map(\.name))
-            // An earlier one that still waits gives way, but what it did not find is still said.
+        whenNamed(rows, in: folder) { [weak self] current in
+            guard let self, !self.isClosed else { return }
+            guard self.revealTurn == turn else {
+                return self.sayNotShown(missing: missing, hidden: [], news: self.news(since: before))
+            }
             self.pendingReveal = PendingReveal(
-                folder: folder, names: current, missing: (self.pendingReveal?.missing ?? []) + missing, after: self.model.newestRead)
+                folder: folder, names: wanted.subtracting(rows.map(\.name)).union(current), missing: missing,
+                messageBefore: before, after: self.model.newestRead)
             self.finishReveal()
         }
     }
 
-    /// Once the folder is shown, and after every read of it. A name the rows lack may be newer than they are: that is
-    /// decided by a read started after it was asked for.
+    /// Hands on the names `rows` of `folder` go by once every rename of one of them has ended. One that failed keeps
+    /// its old name and holds back no other.
+    private func whenNamed(_ rows: [FileItem], in folder: URL, _ action: @escaping ([String]) -> Void) {
+        let state = CurrentNames(rows.map(\.name))
+        for (index, row) in rows.enumerated() {
+            if let name = currentName(of: row, in: folder) {
+                state.names[index] = name
+            } else if let session = allRenames.first(where: { $0.covers(row, in: folder) }) {
+                state.waiting += 1
+                session.whenDone { [weak self] in
+                    if let name = self?.currentName(of: row, in: folder) { state.names[index] = name }
+                    state.waiting -= 1
+                    if state.waiting == 0 { action(state.names) }
+                }
+            }
+        }
+        if state.waiting == 0 { action(state.names) }
+    }
+
+    /// Once the folder is shown, and whenever its rows are in place again. A name the rows lack may be newer than they
+    /// are: that is decided by a read started after it was asked for.
     func finishReveal() {
         guard var reveal = pendingReveal, pending == nil, model.state != .loading,
-            model.folder.isSamePlace(as: model.requestedFolder)
+            model.folder.isSamePlace(as: model.requestedFolder), model.rowsFollowHiddenSetting
         else { return }
-        // The user searches here by now: the hits stay.
-        guard model.searchState == nil else { return giveUpReveal() }
         // Another folder: the one asked for vanished, and the model moved up by itself.
-        let found = model.folder.isSamePlace(as: reveal.folder) ? model.found(reveal.names) : (listed: [], hidden: [])
+        let found = model.folder.isSamePlace(as: reveal.folder) ? model.found(reveal.names) : FolderModel.Found()
         let absent = reveal.names.subtracting(found.listed).subtracting(found.hidden)
         if !absent.isEmpty, !model.hasRead(after: reveal.after) {
             guard !reveal.isReading else { return }
@@ -346,8 +392,11 @@ extension BrowserWindowController {
             return
         }
         pendingReveal = nil
+        // Before the filter goes, which clears the status bar.
+        let news = news(since: reveal.messageBefore)
+        // For a hidden file too: showing hidden files must be enough to see it.
+        if found.isFiltered { list.clearFilter() }
         if !found.listed.isEmpty {
-            if !model.filter.isEmpty, !found.listed.isSubset(of: list.items.map(\.name)) { list.clearFilter() }
             list.showSelection(found.listed)
             // The list scrolls only when the selection changes.
             if let row = list.table.selectedRowIndexes.first { list.table.scrollRowToVisible(row) }
@@ -355,19 +404,31 @@ extension BrowserWindowController {
         // A folder that cannot be read says so itself; whether the files are there is not known then.
         var missing = reveal.missing
         if model.state == .loaded { missing += absent }
-        sayNotShown(missing: missing, hidden: Array(found.hidden))
+        sayNotShown(missing: missing, hidden: Array(found.hidden), news: news)
     }
 
-    /// The user chose something else meanwhile.
-    func giveUpReveal() {
+    /// The user did something here that a late reveal would undo: selected, typed a filter or a search, opened a field,
+    /// started a job whose result is selected at its end, looked at the preview, or asked for a folder. A reveal that
+    /// still waits is over; what it did not find is said.
+    func userActed() {
+        revealTurn += 1
         guard let reveal = pendingReveal else { return }
         pendingReveal = nil
-        sayNotShown(missing: reveal.missing, hidden: [])
+        sayNotShown(missing: reveal.missing, hidden: [], news: news(since: reveal.messageBefore))
     }
 
-    private func sayNotShown(missing: [String], hidden: [String]) {
-        guard let text = Strings.notRevealed(missing: missing, hidden: hidden) else { return }
-        list.statusBar.addMessage(text, staysUntilSeen: false)
+    /// The message on the status bar now, when it came after `before` or waits to be seen.
+    private func news(since before: String?) -> (text: String, stays: Bool)? {
+        let bar = list.statusBar
+        guard let text = bar.messageText, text != before || bar.holdsStayingMessage else { return nil }
+        return (text, bar.holdsStayingMessage)
+    }
+
+    /// `news` stays readable: the text joins it.
+    private func sayNotShown(missing: [String], hidden: [String], news: (text: String, stays: Bool)?) {
+        let text = [news?.text, Strings.notRevealed(missing: missing, hidden: hidden)].compactMap { $0 }.joined(separator: " ")
+        guard !text.isEmpty, text != list.statusBar.messageText else { return }
+        list.statusBar.showMessage(text, staysUntilSeen: news?.stays ?? false)
     }
 
     // MARK: - Path text field
@@ -410,4 +471,11 @@ extension BrowserWindowController {
         pathToken += 1
         window?.makeFirstResponder(list.table)
     }
+}
+
+/// The names of rows while renames are awaited; shared by the blocks of one `whenNamed` call.
+private final class CurrentNames {
+    var names: [String]
+    var waiting = 0
+    init(_ names: [String]) { self.names = names }
 }

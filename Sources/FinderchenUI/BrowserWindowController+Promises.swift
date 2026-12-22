@@ -126,6 +126,7 @@ extension BrowserWindowController {
         // Refused at once, like any other change: while the app quits, and onto a volume that is being ejected as far
         // as that is known without file access.
         guard !promises.isEmpty, canChangeFiles(in: target) else { return false }
+        if target.isSamePlace(as: model.folder) { userActed() }
         let folder: ReceivingFolder
         switch ReceivingFolder.create(in: target, partials: services.operations.partials) {
         case let .failure(failure):

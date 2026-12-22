@@ -72,6 +72,7 @@ extension BrowserWindowController {
             guard open.phase == .editing else { return }
             open.commitAndDetach()
         }
+        userActed()
         renameChain = chain ?? list.items.map { RenameStop(key: $0.key, fileID: $0.fileID) }
         // Selecting also scrolls the row into view.
         list.showSelection([item.key])
@@ -337,6 +338,7 @@ extension BrowserWindowController {
         // An undo may give a renamed item its old name back before the list shows either: from now on the rows
         // the list shows are taken as they are.
         answeredRenames = []
+        userActed()
         let folder = model.folder
         run(.undo, requested: [], in: folder, start: { center, dialogs in await center.undo(decider: dialogs) })
     }
@@ -368,6 +370,7 @@ extension BrowserWindowController {
             }
             open.commitAndDetach()
         }
+        userActed()
         if pathBar.isEditing { pathBar.cancelEditing() }
         if !model.filter.isEmpty { list.clearFilter() }
         let names = Set(list.items.map(\.name))
@@ -465,6 +468,7 @@ extension BrowserWindowController {
             beep()
             return
         }
+        if shown { userActed() }
         let keys = Set(items.map(\.key))
         let paths = Set(items.map { $0.url(in: folder).path })
         var moved = Set(list.selectedItems.map(\.key))

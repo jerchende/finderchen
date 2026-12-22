@@ -105,14 +105,26 @@ extension WindowManager {
         var refusal: String?
         switch outcome {
         case let .value(targets):
-            // Nothing opens on a volume while it is being ejected.
-            refusal = targets.lazy.compactMap { self.sidebar.ejectionRefusal(for: $0.folder) }.first
-            show(targets.filter { sidebar.ejectionRefusal(for: $0.folder) == nil })
+            let allowed = allowed(targets)
+            refusal = allowed.refusal
+            show(allowed.targets)
         case .timedOut:
             refusal = Strings.revealTimedOut(urls)
         }
         if startsWithReveal, controllers.isEmpty { restore() }
         startsWithReveal = false
+        say(refusal)
+    }
+
+    /// Nothing opens on a volume while it is being ejected: the targets that may open now, and the text for the others.
+    private func allowed(_ targets: [RevealTarget]) -> (targets: [RevealTarget], refusal: String?) {
+        (
+            targets.filter { sidebar.ejectionRefusal(for: $0.folder) == nil },
+            targets.lazy.compactMap { self.sidebar.ejectionRefusal(for: $0.folder) }.first
+        )
+    }
+
+    private func say(_ refusal: String?) {
         guard let refusal else { return }
         if let front = frontController { bringBack(front) }
         showOnAnyWindow(refusal, stays: false)
@@ -129,7 +141,13 @@ extension WindowManager {
         } else {
             asking = show(rest.removeFirst())
         }
-        confirmReveal(asking, targets.count) { [weak self] in rest.forEach { self?.show($0) } }
+        confirmReveal(asking, targets.count) { [weak self] in
+            guard let self else { return }
+            // The question may have waited long.
+            let allowed = self.allowed(rest)
+            allowed.targets.forEach { self.show($0) }
+            self.say(allowed.refusal)
+        }
     }
 
     /// The window that shows or opens the folder already and does not search comes to the front, else a new one opens.

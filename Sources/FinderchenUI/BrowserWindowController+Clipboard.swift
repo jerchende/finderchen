@@ -107,6 +107,8 @@ extension BrowserWindowController {
             return false
         }
         let request = TransferRequest(kind: kind, sources: urls, folder: folder)
+        // Received files come long after their drop, which was the act of the user.
+        if kind != .receive, folder.isSamePlace(as: model.folder) { userActed() }
         let before = Set(list.selectedItems.map(\.key))
         run(.transfer(kind), requested: urls, in: folder, note: note, start: { [weak self] center, dialogs in
             await center.transfer(request, decider: dialogs) {

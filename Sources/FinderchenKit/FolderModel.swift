@@ -98,8 +98,9 @@ public final class FolderModel {
     /// search.
     var lastSearchRequest = 0
     public var onChange: ((Change) -> Void)?
-    /// A read of the folder has ended and its rows, or its error, are in place; called also when nothing changed.
-    public var onRead: (() -> Void)?
+    /// The rows, or the error, of a read of the folder are in place, or the rows follow a new order or hidden setting;
+    /// called also when nothing changed.
+    public var onSettled: (() -> Void)?
 
     private struct Prepared: Sendable {
         var items: [FileItem] = []
@@ -414,7 +415,7 @@ public final class FolderModel {
             externalReloadQueued = false
             reloadAfterCalm()
         }
-        onRead?()
+        onSettled?()
     }
 
     /// A reload caused by file changes: at once after a quiet phase, otherwise after the calm time.
@@ -521,20 +522,35 @@ public final class FolderModel {
         prepared = result
         refilter()
         report(since: before)
+        onSettled?()
     }
 
     /// Whether the loaded folder has an item of this name that the rows would show without the filter.
     public func holds(_ name: String) -> Bool { prepared.items.contains { $0.name == name } }
 
-    /// Which of `names` the last read of the folder found: those the rows show without the filter, and those they
-    /// leave out because hidden files are off.
-    public func found(_ names: Set<String>) -> (listed: Set<String>, hidden: Set<String>) {
-        var listed: Set<String> = []
-        var hidden: Set<String> = []
+    /// False from a change of `showHidden` until the rows follow it; `onSettled` tells when they do.
+    public var rowsFollowHiddenSetting: Bool { raw.isEmpty || prepared.showHidden == showHidden }
+
+    public struct Found: Equatable {
+        /// Those the rows show without the filter.
+        public var listed: Set<String> = []
+        /// Those the rows leave out because hidden files are off.
+        public var hidden: Set<String> = []
+        /// The filter does not let one of them through, hidden or not.
+        public var isFiltered = false
+
+        public init() {}
+    }
+
+    /// Which of `names` the last read of the folder found.
+    public func found(_ names: Set<String>) -> Found {
+        var found = Found()
+        let query = filter.isEmpty ? nil : NameQuery(filter)
         for item in raw where names.contains(item.name) {
-            if item.isHidden, !showHidden { hidden.insert(item.name) } else { listed.insert(item.name) }
+            if item.isHidden, !showHidden { found.hidden.insert(item.name) } else { found.listed.insert(item.name) }
+            if let query, !query.isEmpty, !query.matches(item) { found.isFiltered = true }
         }
-        return (listed, hidden)
+        return found
     }
 
     /// Rows from the prepared names; names that are gone or hidden by the filter leave the selection. While searching

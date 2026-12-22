@@ -43,6 +43,7 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
     var onEnd: (() -> Void)?
     /// Nothing is left to do: the field is gone and the answer is in.
     var onDone: (() -> Void)?
+    private var endBlocks: [() -> Void] = []
     /// Same, for the window manager, which keeps every unfinished session whatever happens to its window.
     var onFinal: (() -> Void)?
     /// The commit was caused by leaving (a click elsewhere, a change of folder, closing): its reports are the last word.
@@ -162,6 +163,11 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
     /// that changed nothing. It never runs for a failure, which is shown instead.
     func whenAnswered(_ block: @escaping (String?) -> Void) {
         answerBlocks.append(block)
+    }
+
+    /// Runs `block` once nothing is left to do, however it ended: renamed, unchanged, refused or failed.
+    func whenDone(_ block: @escaping () -> Void) {
+        endBlocks.append(block)
     }
 
     /// The folder was renamed or moved in finderchen.
@@ -420,6 +426,9 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
         onFinal = nil
         done?()
         final?()
+        let blocks = endBlocks
+        endBlocks.removeAll()
+        for block in blocks { block() }
     }
 
     // MARK: - Field

@@ -27,6 +27,7 @@ extension BrowserWindowController {
 
     /// The text of the field changed: the search follows it; an empty text ends it and leaves the field open.
     func searchTextChanged(_ text: String) {
+        userActed()
         keepsSearchField = text.isEmpty
         defer { keepsSearchField = false }
         model.search(for: text)
