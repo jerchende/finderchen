@@ -49,68 +49,116 @@ final class OpenWithTests: XCTestCase {
         return actions
     }
 
+    /// The applications of the entry, with Shift down if it has to be there for the title.
     private func submenu(_ title: String, of menu: NSMenu, file: StaticString = #filePath, line: UInt = #line) throws -> NSMenu {
-        try XCTUnwrap(menu.items.first { $0.title == title }?.submenu, "no submenu \(title)", file: file, line: line)
+        let item = try XCTUnwrap(menu.items.compactMap { $0 as? OpenWithItem }.first, "no entry", file: file, line: line)
+        press(title == "Immer öffnen mit" ? .shift : [])
+        item.followKeys()
+        XCTAssertEqual(item.title, title, file: file, line: line)
+        return item.apps
     }
 
     // MARK: - The menu
 
-    func testAFileHasBothEntriesTheSecondInPlaceOfTheFirstWithShift() throws {
+    /// The item, with Shift as the test says.
+    private func item(of menu: NSMenu) throws -> OpenWithItem {
+        try XCTUnwrap(menu.items.compactMap { $0 as? OpenWithItem }.first)
+    }
+
+    private func press(_ keys: NSEvent.ModifierFlags) {
+        OpenWithItem.modifiers = { keys }
+    }
+
+    override func setUp() async throws { press([]) }
+    override func tearDown() async throws { OpenWithItem.modifiers = { NSEvent.modifierFlags } }
+
+    func testShiftChangesTheOneEntryAndKeepsItsSubmenu() throws {
         let pending = Pending()
         let menu = ContextMenu.menu(for: [file("a.txt")], actions: actions(pending))
-        XCTAssertEqual(titles(menu), ["Öffnen", "Öffnen mit", "Immer öffnen mit", "-", "Vorschau", "Pfad kopieren"])
-        guard menu.numberOfItems > 2 else { return }
-        let (once, always) = (menu.items[1], menu.items[2])
-        XCTAssertFalse(once.isAlternate)
-        XCTAssertEqual(once.keyEquivalentModifierMask, [])
-        XCTAssertTrue(always.isAlternate)
-        XCTAssertEqual(always.keyEquivalentModifierMask, .shift)
-        XCTAssertEqual([once.keyEquivalent, always.keyEquivalent], ["", ""])
-        XCTAssertNotNil(once.submenu)
-        XCTAssertNotNil(always.submenu)
-        XCTAssertTrue(once.isEnabled)
-        XCTAssertTrue(always.isEnabled)
-        XCTAssertEqual(pending.types, [[.plainText]], "one lookup for both submenus")
+        XCTAssertEqual(titles(menu), ["Öffnen", "Öffnen mit", "-", "Vorschau", "Pfad kopieren"])
+        let item = try item(of: menu)
+        let sub = try XCTUnwrap(item.submenu)
+        try XCTUnwrap(pending.apps.first)(choices(standard: viewer, others: [editor]))
+        let entries = sub.items
+        press(.shift)
+        item.followKeys()
+        XCTAssertEqual(titles(menu), ["Öffnen", "Immer öffnen mit", "-", "Vorschau", "Pfad kopieren"])
+        XCTAssertTrue(item.submenu === sub)
+        XCTAssertEqual(sub.items, entries, "an open submenu keeps its entries")
+        XCTAssertTrue(item.isEnabled)
+        press([])
+        item.followKeys()
+        XCTAssertEqual(item.title, "Öffnen mit")
+        XCTAssertEqual(pending.types, [[.plainText]], "one lookup")
     }
 
-    func testAPackageThatIsNoApplicationHasBothEntries() {
+    func testTheOpenMenuFollowsShiftByItselfUntilItCloses() throws {
+        _ = NSApplication.shared
+        let menu = ContextMenu.menu(for: [file("a.txt")], actions: actions(Pending()))
+        let item = try item(of: menu)
+        let delegate = try XCTUnwrap(menu.delegate)
+        XCTAssertTrue(delegate === item)
+        func run(until done: () -> Bool, atMost seconds: TimeInterval) {
+            let deadline = Date().addingTimeInterval(seconds)
+            while !done() && Date() < deadline {
+                _ = RunLoop.current.run(mode: .eventTracking, before: Date().addingTimeInterval(0.01))
+            }
+        }
+        item.menuNeedsUpdate(menu)
+        XCTAssertEqual(item.title, "Öffnen mit")
+        let width = menu.size.width
+        item.menuWillOpen(menu)
+        press(.shift)
+        run(until: { item.title == "Immer öffnen mit" }, atMost: 30)
+        XCTAssertEqual(item.title, "Immer öffnen mit")
+        XCTAssertEqual(menu.size.width, width, "the submenu does not move")
+        item.menuDidClose(menu)
+        press([])
+        run(until: { false }, atMost: 0.2)
+        XCTAssertEqual(item.title, "Immer öffnen mit", "nothing runs once the menu is closed")
+    }
+
+    func testShiftHeldBeforeTheMenuOpensCounts() throws {
+        let menu = ContextMenu.menu(for: [file("a.txt")], actions: actions(Pending()))
+        press(.shift)
+        try item(of: menu).menuNeedsUpdate(menu)
+        XCTAssertEqual(try item(of: menu).title, "Immer öffnen mit")
+    }
+
+    func testAPackageThatIsNoApplicationHasTheEntry() {
         let menu = ContextMenu.menu(for: [package("Letter.rtfd")], actions: actions(Pending()))
-        XCTAssertEqual(Array(titles(menu).prefix(4)), ["Öffnen", "Öffnen mit", "Immer öffnen mit", "Paketinhalt zeigen"])
+        XCTAssertEqual(Array(titles(menu).prefix(4)), ["Öffnen", "Öffnen mit", "Paketinhalt zeigen", "-"])
     }
 
-    func testFoldersApplicationsAndEmptySpaceHaveNeitherEntry() {
+    func testFoldersApplicationsAndEmptySpaceHaveNoEntry() {
         let pending = Pending()
         let actions = actions(pending)
         for items in [[folder("dir")], [package("Thing.app")], [file("a.txt"), folder("dir")], [package("Thing.APP"), file("a.txt")], []] {
             let shown = titles(ContextMenu.menu(for: items, actions: actions))
             XCTAssertFalse(shown.contains("Öffnen mit"), "\(items.map(\.name))")
-            XCTAssertFalse(shown.contains("Immer öffnen mit"), "\(items.map(\.name))")
         }
         XCTAssertTrue(pending.types.isEmpty, "nothing to look up")
     }
 
-    func testTheSubmenusSayLoadingUntilTheApplicationsAreThereAndThenFillThemselves() throws {
+    func testTheSubmenuSaysLoadingUntilTheApplicationsAreThereAndThenFillsItself() throws {
         let pending = Pending()
         let menu = ContextMenu.menu(for: [file("a.txt")], actions: actions(pending))
-        for title in ["Öffnen mit", "Immer öffnen mit"] {
-            let sub = try submenu(title, of: menu)
-            XCTAssertEqual(titles(sub), ["Lädt…"])
-            XCTAssertEqual(sub.items.first?.isEnabled, false)
-        }
+        let sub = try submenu("Öffnen mit", of: menu)
+        XCTAssertEqual(titles(sub), ["Lädt…"])
+        XCTAssertEqual(sub.items.first?.isEnabled, false)
+        press(.shift)
+        try item(of: menu).followKeys()
+        press([])
+        try item(of: menu).followKeys()
+        XCTAssertEqual(sub.items.first?.isEnabled, false, "Shift does not switch it on")
         try XCTUnwrap(pending.apps.first)(choices(standard: viewer, others: [editor, writer]))
-        for title in ["Öffnen mit", "Immer öffnen mit"] {
-            let sub = try submenu(title, of: menu)
-            XCTAssertEqual(titles(sub), ["Viewer (Standard)", "-", "Editor", "Writer", "-", "Anderes Programm…"])
-            XCTAssertTrue(sub.items.allSatisfy { $0.isSeparatorItem || $0.isEnabled })
-        }
+        XCTAssertEqual(titles(sub), ["Viewer (Standard)", "-", "Editor", "Writer", "-", "Anderes Programm…"])
+        XCTAssertTrue(sub.items.allSatisfy { $0.isSeparatorItem || $0.isEnabled })
         XCTAssertEqual(pending.icons.map(\.urls), [[viewer.url, editor.url, writer.url]])
         let icons = [viewer, editor, writer].map { _ in NSImage(size: NSSize(width: 16, height: 16)) }
         try XCTUnwrap(pending.icons.first).deliver(icons)
-        for title in ["Öffnen mit", "Immer öffnen mit"] {
-            let images = try submenu(title, of: menu).items.map(\.image)
-            XCTAssertEqual(images.map { $0.map(ObjectIdentifier.init) },
-                [ObjectIdentifier(icons[0]), nil, ObjectIdentifier(icons[1]), ObjectIdentifier(icons[2]), nil, nil])
-        }
+        XCTAssertEqual(sub.items.map { $0.image.map(ObjectIdentifier.init) },
+            [ObjectIdentifier(icons[0]), nil, ObjectIdentifier(icons[1]), ObjectIdentifier(icons[2]), nil, nil])
     }
 
     func testTheSubmenuWithoutADefaultOrWithoutOtherApplications() throws {
@@ -129,9 +177,10 @@ final class OpenWithTests: XCTestCase {
         let pending = Pending()
         let menu = ContextMenu.menu(for: [file("a.txt")], actions: actions(pending))
         try XCTUnwrap(pending.apps.first)(choices(standard: viewer, others: [editor]))
-        let once = try submenu("Öffnen mit", of: menu)
-        let always = try submenu("Immer öffnen mit", of: menu)
-        for sub in [once, always] {
+        let sub = try submenu("Öffnen mit", of: menu)
+        for keys: NSEvent.ModifierFlags in [[], .shift] {
+            press(keys)
+            try item(of: menu).followKeys()
             for title in ["Viewer (Standard)", "Editor", "Anderes Programm…"] {
                 sub.fire(at: sub.indexOfItem(withTitle: title))
             }
@@ -142,10 +191,22 @@ final class OpenWithTests: XCTestCase {
         ])
     }
 
-    func testWithoutAnExtensionThereIsNoAlways() throws {
-        let menu = ContextMenu.menu(for: [file("README")], actions: actions(Pending()))
-        XCTAssertEqual(menu.items.first { $0.title == "Öffnen mit" }?.isEnabled, true)
-        XCTAssertEqual(menu.items.first { $0.title == "Immer öffnen mit" }?.isEnabled, false)
+    func testWithoutAnExtensionNothingCanBeChosenForAlways() throws {
+        for shiftFirst in [false, true] {
+            let pending = Pending()
+            let menu = ContextMenu.menu(for: [file("README")], actions: actions(pending))
+            let item = try item(of: menu)
+            press(shiftFirst ? .shift : [])
+            item.followKeys()
+            try XCTUnwrap(pending.apps.first)(choices(standard: viewer, others: [editor]))
+            press(.shift)
+            item.followKeys()
+            XCTAssertEqual(item.title, "Immer öffnen mit")
+            XCTAssertTrue(item.apps.items.allSatisfy { $0.isSeparatorItem || !$0.isEnabled })
+            press([])
+            item.followKeys()
+            XCTAssertTrue(item.apps.items.allSatisfy { $0.isSeparatorItem || $0.isEnabled })
+        }
     }
 
     func testALateDeliveryAfterTheMenuIsGoneChangesNothing() throws {
