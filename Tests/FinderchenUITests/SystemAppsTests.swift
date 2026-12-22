@@ -3,42 +3,23 @@ import XCTest
 @testable import FinderchenKit
 @testable import FinderchenUI
 
-/// The switch of the services works on the registries they were made with and takes its turn with the other changes of
-/// default applications. With an installed path of its own: a test run is not always installed, which switching needs.
+/// The switch of the services works on the registry they were made with and leaves the applications for file types and
+/// folders alone. With an installed path of its own: a test run is not always installed, which switching needs.
 @MainActor
 final class FileManagerSwitchWiringTests: XCTestCase {
-    func testTheSwitchOfTheServicesWaitsForTheOtherChanges() async throws {
+    func testTheSwitchOfTheServicesChangesOnlyTheirFileViewer() async throws {
         let id = "test.own"
-        let own = AppInfo(url: URL(fileURLWithPath: "/Applications/Own.app", isDirectory: true), bundleID: id, name: "Own", version: nil)
-        let other = AppInfo(url: URL(fileURLWithPath: "/nowhere/X.app", isDirectory: true), bundleID: nil, name: "X", version: nil)
-        let apps = FakeApps(defaults: [.folder: own], asks: true)
-        let viewer = FakeViewer(id)
-        let services = try testServices(try Scratch(), apps: apps, viewer: viewer, app: own.url, bundleID: id)
-        let change = services.defaultAppChange
-        let toggle = services.fileManagerSwitch
-        let first = Task { await change.run(other, types: [.pdf], files: [], timeLimit: 30) }
-        try await until { apps.isAsking }
-        let second = Task { await toggle.turnOff() }
-        // Either it waits its turn, or it has wrongly asked: then the test ends, as the fake holds one question only.
-        try await until { await change.waitingCount == 1 || apps.changes.count > 1 }
-        guard apps.changes.count == 1 else { return XCTFail("asked while another question was open") }
-        apps.answer(accept: false)
-        _ = await first.value
-        try await until { apps.isAsking }
-        XCTAssertEqual(apps.changes.map(\.type), [.pdf, .folder])
-        apps.answer(accept: false)
-        let outcome = await second.value
-        XCTAssertEqual(outcome, .partly(.init(folders: true, reveals: false)))
-        let entry = await Task.detached { viewer.fileViewer() }.value
-        XCTAssertEqual(entry, .absent)
-    }
-
-    private func until(_ condition: () async -> Bool, line: UInt = #line) async throws {
-        let deadline = Date().addingTimeInterval(30)
-        while !(await condition()) {
-            guard Date() < deadline else { return XCTFail("timed out", line: line) }
-            try await Task.sleep(nanoseconds: 1_000_000)
-        }
+        let app = URL(fileURLWithPath: "/Applications/Own.app", isDirectory: true)
+        let apps = FakeApps()
+        let viewer = FakeViewer()
+        let toggle = try testServices(try Scratch(), apps: apps, viewer: viewer, app: app, bundleID: id).fileManagerSwitch
+        let on = await Task.detached { (toggle.turnOn(), viewer.fileViewer()) }.value
+        XCTAssertEqual(on.0, .done)
+        XCTAssertEqual(on.1, .app(id))
+        let off = await Task.detached { (toggle.turnOff(), viewer.fileViewer()) }.value
+        XCTAssertEqual(off.0, .done)
+        XCTAssertEqual(off.1, .absent)
+        XCTAssertTrue(apps.changes.isEmpty)
     }
 }
 

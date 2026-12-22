@@ -1231,8 +1231,7 @@ extension Strings {
 
 extension Strings {
     static let settingsTitle = "Einstellungen"
-    static let standardFileManager = "finderchen als Standard-Dateimanager"
-    static let backToFinder = "Zurück zum Finder"
+    static let standardFileManager = "„Im Finder zeigen“ mit finderchen"
     static let newWindowsOpenIn = "Neue Fenster öffnen in"
     static let downloads = "Downloads"
     static let homeFolder = "Benutzerordner"
@@ -1257,80 +1256,50 @@ extension Strings {
         return "\(name) (\(FileNames.shown(place)))"
     }
 
-    // The standard file manager. "Führen zu finderchen" is what the two entries say: the desktop and programs that
-    // address the Finder itself stay with it.
+    // The switch for "Im Finder zeigen". "Führt zu finderchen" is what the entry says: programs that address the Finder
+    // itself stay with it.
     static let readingFileManager = "Wird gelesen …"
     /// The system has not said in time where finderchen is entered; the answer may still come.
     static let fileManagerSilent =
         "macOS antwortet gerade nicht. Ob finderchen eingetragen ist, ist deshalb unklar; sobald die Antwort da ist, steht sie hier."
 
-    /// While a change runs: the system may ask about folders, not ask at all, or still have a question open about
-    /// something else, for which this change waits.
-    static func changingFileManager(on: Bool) -> String {
-        "Wird \(on ? "ein" : "aus")geschaltet: finderchen wartet auf macOS. Ist noch eine Frage von macOS offen, beantworte sie bitte."
-    }
+    static func changingFileManager(on: Bool) -> String { "Wird \(on ? "ein" : "aus")geschaltet …" }
 
-    private static let foldersOfOthers = "Ordner aus anderen Programmen"
-    private static let revealsOfOthers = "„Im Finder zeigen“"
-
-    /// Where finderchen is entered.
-    private static func fileManagerPlaces(_ state: FileManagerSwitch.State) -> String {
-        let (folders, reveals) = (foldersOfOthers, revealsOfOthers)
-        switch (state.folders, state.reveals, state.isRevealsKnown) {
-        case (true, true, _): return "\(folders) und \(reveals) führen zu finderchen."
-        case (true, false, true): return "\(folders) führen zu finderchen, \(reveals) nicht."
-        case (true, false, false):
-            return "\(folders) führen zu finderchen. Ob \(reveals) das auch tut, kann finderchen gerade nicht feststellen."
-        case (false, true, _): return "\(reveals) führt zu finderchen, \(folders) nicht."
-        case (false, false, true): return "\(folders) und \(reveals) führen nicht zu finderchen."
-        case (false, false, false):
-            return "\(folders) führen nicht zu finderchen. Ob \(reveals) das tut, kann finderchen gerade nicht feststellen."
+    /// Where "Im Finder zeigen" leads.
+    private static func fileManagerPlace(_ state: FileManagerSwitch.State) -> String {
+        let reveals = "„Im Finder zeigen“ in anderen Programmen"
+        return switch state {
+        case .on: "\(reveals) führt zu finderchen."
+        case .off: "\(reveals) führt nicht zu finderchen."
+        case .unknown: "Ob \(reveals) zu finderchen führt, kann finderchen gerade nicht feststellen."
         }
     }
 
-    /// The same, and what the user can do about it.
+    /// The same, and what the user should know or can do about it.
     static func fileManager(_ state: FileManagerSwitch.State) -> String {
-        let places = fileManagerPlaces(state)
-        let foldersBack = "„\(backToFinder)“ stellt für Ordner den Finder ein."
-        switch (state.folders, state.reveals, state.isRevealsKnown) {
-        case (true, true, _):
-            return "\(places) Laufende Programme merken das vielleicht erst nach einem Neustart oder einer Neuanmeldung. "
-                + "Ausschalten stellt den Finder ein."
-        case (true, false, true): return "Nur halb eingeschaltet: \(places) Einschalten ergänzt das Fehlende, \(foldersBack)"
-        case (true, false, false): return "\(places) Einschalten versucht beides, \(foldersBack)"
-        case (false, true, _):
-            return "Nur halb eingeschaltet: \(places) "
-                + "Einschalten ergänzt das Fehlende, „\(backToFinder)“ stellt \(revealsOfOthers) auf den Finder um."
-        case (false, false, true):
-            return "\(places) Beim Einschalten fragt macOS vielleicht nach. Späteres Ausschalten stellt den Finder ein."
-        case (false, false, false):
-            return "\(places) Versuch es mit dem Schalter oder öffne dieses Fenster später noch einmal."
+        let place = fileManagerPlace(state)
+        // macOS protects their type: no other application can be set for it.
+        let folders = "Ordner, die ein Programm oder das Dock direkt öffnet, bleiben beim Finder; macOS lässt nichts anderes zu."
+        return switch state {
+        case .on:
+            "\(place.dropLast()), bei laufenden vielleicht erst nach ihrem Neustart. \(folders) Ausschalten stellt den Finder ein."
+        case .off: "\(place) \(folders)"
+        case .unknown: "\(place) Öffne dieses Fenster später noch einmal; einschalten kannst du es trotzdem."
         }
     }
 
-    /// For the status bar when the settings are closed: a change that did not work, or only half, and what is true
-    /// after it, in the words of the settings; `nil` for the other ends.
+    /// For the status bar when the settings are closed: a change that did not work, and what is true after it, in the
+    /// words of the settings; `nil` for the other ends.
     static func fileManagerUnseenEnd(_ outcome: FileManagerSwitch.Outcome, on: Bool) -> String? {
-        switch outcome {
-        case let .partly(state), let .failed(state):
-            return [fileManagerEnd(outcome, on: on), fileManagerPlaces(state)].compactMap { $0 }.joined(separator: " ")
-        case .done, .declined, .notInstalled: return nil
-        }
+        guard case let .failed(state) = outcome, let end = fileManagerEnd(outcome, on: on) else { return nil }
+        return "\(end) \(fileManagerPlace(state))"
     }
 
     /// The end of a change, said before `fileManager`; `nil` when that says it all. Only what happened: the state may
     /// be another one by the time this is read.
     static func fileManagerEnd(_ outcome: FileManagerSwitch.Outcome, on: Bool) -> String? {
         switch outcome {
-        case .done:
-            return on
-                ? nil
-                : "Ausgeschaltet. Laufende Programme merken das vielleicht erst nach einem Neustart oder einer Neuanmeldung."
-        case .declined:
-            return on
-                ? "Du hast für Ordner das bisherige Programm behalten, deshalb wurde nichts geändert."
-                : "Du hast für Ordner finderchen behalten, deshalb wurde nichts geändert."
-        case .partly: return "Das \(on ? "Ein" : "Aus")schalten hat nicht ganz geklappt."
+        case .done: return on ? nil : "Ausgeschaltet. Laufende Programme merken das vielleicht erst nach ihrem Neustart."
         case .failed: return "Das \(on ? "Ein" : "Aus")schalten hat nicht geklappt."
         // The switch is off limits where finderchen is not installed, so only a copy without an identifier gets here.
         case .notInstalled: return "Mit diesem finderchen geht das nicht, es wurde nichts geändert. Installier es neu."
@@ -1341,13 +1310,6 @@ extension Strings {
     /// another copy, or from before this one was moved) has to be said.
     static func fileManagerNotInstalled(_ state: FileManagerSwitch.State?) -> String {
         let reason = "Umschalten geht nur, wenn finderchen im Ordner „Programme“ liegt. Leg es dort hinein und öffne es von dort."
-        let entered: String
-        switch (state?.folders ?? false, state?.reveals ?? false) {
-        case (true, true): entered = "für Ordner aus anderen Programmen und für „Im Finder zeigen“"
-        case (true, false): entered = "für Ordner aus anderen Programmen"
-        case (false, true): entered = "für „Im Finder zeigen“"
-        case (false, false): return reason
-        }
-        return reason + " Eingetragen ist ein finderchen trotzdem schon: \(entered)."
+        return state == .on ? reason + " Eingetragen ist ein finderchen für „Im Finder zeigen“ trotzdem schon." : reason
     }
 }

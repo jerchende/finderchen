@@ -1,7 +1,7 @@
 import AppKit
 import FinderchenKit
 
-/// What the settings show of the standard file manager: worked out from what is known, apart from the window.
+/// What the settings show of the switch for "Im Finder zeigen": worked out from what is known, apart from the window.
 struct SwitchDisplay: Equatable {
     enum Change: Equatable {
         /// `on`: what the user wants.
@@ -14,9 +14,6 @@ struct SwitchDisplay: Equatable {
     var isShown = true
     var isOn = false
     var isEnabled = false
-    /// Only one of the two entries is finderchen's: the switch then shows "off" and turns the rest on, and a button
-    /// gives back the one there is.
-    var offersFinder = false
     var text: String
 
     /// `state` is `nil` until it is read; `isSilent`: the system has not answered in time. `change` is the one under
@@ -26,7 +23,6 @@ struct SwitchDisplay: Equatable {
             text = Strings.fileManagerNotInstalled(state) + (isSilent ? " " + Strings.fileManagerSilent : "")
             return
         }
-        if let state { offersFinder = !state.isOn && (state.folders || state.reveals) }
         if case let .running(on) = change {
             isOn = on
             text = Strings.changingFileManager(on: on)
@@ -35,14 +31,14 @@ struct SwitchDisplay: Equatable {
         var end: String?
         if case let .ended(on, outcome) = change { end = Strings.fileManagerEnd(outcome, on: on) }
         isShown = state != nil
-        isOn = state?.isOn ?? false
+        isOn = state == .on
         isEnabled = state != nil
         let now = state.map(Strings.fileManager) ?? (isSilent ? Strings.fileManagerSilent : Strings.readingFileManager)
         text = [end, now].compactMap { $0 }.joined(separator: " ")
     }
 }
 
-/// The settings: the standard file manager, hidden files and the folder for new windows. Everything applies at once.
+/// The settings: "Im Finder zeigen" of other apps, hidden files and the folder for new windows. Everything applies at once.
 /// A window of its own kind, not one of the browser windows. It is an ordinary window, no panel: while it is in front
 /// it is the main window too, so no command on files reaches a browser window behind it.
 @MainActor
@@ -53,7 +49,6 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSMenuItemVali
 
     let fileManagerToggle = NSSwitch()
     let fileManagerText = SettingsWindow.note()
-    let backToFinder = NSButton(title: Strings.backToFinder, target: nil, action: nil)
     let hiddenFilesBox = NSButton(checkboxWithTitle: Strings.showHiddenFiles, target: nil, action: nil)
     let folderPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let folderText = SettingsWindow.note()
@@ -78,9 +73,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSMenuItemVali
     /// answer came while the window was closed: the next read is then taken for a joined one and asked once more.
     private var awaitsState = false
     private var cancelRead: (() -> Void)?
-    /// A change ended in the open window and is not announced yet.
-    private var isEndUnsaid = false
-    /// A change did not work, or only half, while this window was closed: the text for another place.
+    /// A change did not work while this window was closed: the text for another place.
     var onUnseenEnd: ((String) -> Void)?
     /// For tests: how many changes have ended.
     private(set) var endedChangesForTests = 0
@@ -144,7 +137,6 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSMenuItemVali
         isOpen = false
         cancelFolderCheck?()
         cancelRead?()
-        isEndUnsaid = false
         guard !isChanging else { return }
         state = nil
         isSilent = false
@@ -197,7 +189,6 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSMenuItemVali
         state = new
         isSilent = false
         showSwitch()
-        announceEnd()
     }
 
     private func readTakesLong(token: Int) {
@@ -207,14 +198,11 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSMenuItemVali
         state = nil
         isSilent = true
         showSwitch()
-        announceEnd()
     }
 
     @objc private func fileManagerToggled(_ sender: Any?) { changeFileManager(on: fileManagerToggle.state == .on) }
-    @objc private func finderWanted(_ sender: Any?) { changeFileManager(on: false) }
 
-    /// May take as long as the user likes: the system asks, or still has another question open. Nothing here keeps the
-    /// window.
+    /// One at a time. The system may take long to store the entry: nothing here keeps the window.
     private func changeFileManager(on: Bool) {
         guard !isChanging else { return }
         // A read still under way is from before the change: its answer is dropped, and no later read joins it.
@@ -224,38 +212,31 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSMenuItemVali
         awaitsState = false
         change = .running(on: on)
         showSwitch()
-        Task { [weak self, switcher] in
-            // Off the main thread: both are not bound to it.
-            let outcome = on ? await switcher.turnOn() : await switcher.turnOff()
-            self?.changeEnded(outcome, on: on)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, switcher] in
+            let outcome = on ? switcher.turnOn() : switcher.turnOff()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.changeEnded(outcome, on: on) }
+            }
         }
     }
 
     private func changeEnded(_ outcome: FileManagerSwitch.Outcome, on: Bool) {
         endedChangesForTests += 1
         change = .ended(on: on, outcome)
-        isEndUnsaid = isOpen
-        // A closed window says how it ended when it opens again, next to the state of then.
-        state = nil
-        guard isOpen else {
+        guard isOpen, let window else {
+            // A closed window says how it ended when it opens again, next to the state of then.
+            state = nil
             showSwitch()
             if let text = Strings.fileManagerUnseenEnd(outcome, on: on) { onUnseenEnd?(text) }
             return
         }
         switch outcome {
-        case .done: state = FileManagerSwitch.State(folders: on, reveals: on)
-        case let .partly(now), let .failed(now): state = now
-        // They carry no state. Until it is read, or for as long as the time limit, the window stays as it is.
-        case .declined, .notInstalled: return readState()
+        case .done: state = on ? .on : .off
+        case let .failed(now): state = now
+        // Nothing was changed.
+        case .notInstalled: break
         }
         showSwitch()
-        announceEnd()
-    }
-
-    /// Says the end of a change once, together with the state shown then.
-    private func announceEnd() {
-        guard isEndUnsaid, let window else { return }
-        isEndUnsaid = false
         services.announce(fileManagerText.stringValue, window)
     }
 
@@ -269,9 +250,6 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSMenuItemVali
         fileManagerToggle.isEnabled = display.isEnabled
         fileManagerToggle.setAccessibilityHelp(display.text)
         fileManagerText.stringValue = display.text
-        backToFinder.isHidden = !display.offersFinder
-        backToFinder.isEnabled = display.isEnabled
-        rows.setCustomSpacing(display.offersFinder ? 8 : 16, after: fileManagerText)
         fitHeight()
     }
 
@@ -401,8 +379,6 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSMenuItemVali
     private func build() {
         fileManagerToggle.target = self
         fileManagerToggle.action = #selector(fileManagerToggled(_:))
-        backToFinder.target = self
-        backToFinder.action = #selector(finderWanted(_:))
         hiddenFilesBox.target = self
         hiddenFilesBox.action = #selector(toggleHiddenFiles(_:))
         folderPopup.target = self
@@ -419,16 +395,14 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSMenuItemVali
         rows.alignment = .leading
         rows.spacing = 8
         rows.setViews(
-            [Self.row(Strings.standardFileManager, fileManagerToggle), fileManagerText, backToFinder, line, hiddenFilesBox, folderRow,
-             folderText], in: .top)
-        for view in [line, hiddenFilesBox] { rows.setCustomSpacing(16, after: view) }
-        rows.setCustomSpacing(16, after: backToFinder)
+            [Self.row(Strings.standardFileManager, fileManagerToggle), fileManagerText, line, hiddenFilesBox, folderRow, folderText], in: .top)
+        for view in [fileManagerText, line, hiddenFilesBox] { rows.setCustomSpacing(16, after: view) }
         rows.translatesAutoresizingMaskIntoConstraints = false
 
         // Room for the longer of the two usual texts from the start, so that the window does not grow as soon as the
         // state is read.
-        let usual = [true, false].map { on -> CGFloat in
-            fileManagerText.stringValue = Strings.fileManager(FileManagerSwitch.State(folders: on, reveals: on))
+        let usual = [FileManagerSwitch.State.on, .off].map { state -> CGFloat in
+            fileManagerText.stringValue = Strings.fileManager(state)
             return fileManagerText.intrinsicContentSize.height
         }
         fileManagerText.heightAnchor.constraint(greaterThanOrEqualToConstant: usual.max() ?? 0).isActive = true

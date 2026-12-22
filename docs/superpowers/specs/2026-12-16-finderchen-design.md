@@ -2,7 +2,7 @@
 
 **Wunsch:** Ein einfacher Dateimanager, der sich sofort anfühlt. Der Finder gefällt nicht, Path Finder ist träge geworden und hat viel, was nie gebraucht wird. Im Alltag geht es um Umbenennen, Verschieben, Kopieren und Einfügen, ab und zu Suchen, dazu Favoriten und das Auswerfen von Laufwerken.
 
-**Stand:** Umfang und Bedienung sind an einem klickbaren Mockup abgestimmt. Die Stufen 1 bis 4 sind gebaut (siehe „Reihenfolge“); Stufe 4 ist noch nicht von Hand ausprobiert. Was mit „(Entwurf)“ markiert ist, hat der Entwurf festgelegt und nicht der Nutzer.
+**Stand:** Umfang und Bedienung sind an einem klickbaren Mockup abgestimmt. Die Stufen 1 bis 4 sind gebaut (siehe „Reihenfolge“); von Stufe 4 ist der Schalter für „Im Finder zeigen“ noch nicht gegen den echten Eintrag ausprobiert. Was mit „(Entwurf)“ markiert ist, hat der Entwurf festgelegt und nicht der Nutzer.
 
 ## Ziele
 
@@ -128,13 +128,14 @@ Cloud-Ordner wie Google Drive sind für finderchen normale Ordner. Anzeigen, Sor
 
 ### Finder ersetzen
 
-- Ein Schalter in den Einstellungen macht finderchen zum Standard für Ordner (`public.folder`) und für „Im Finder zeigen“ (globale Einstellung `NSFileViewer`), erst für Ordner; wählt der Nutzer dort „Behalten“, ändert sich nichts. Ein zweiter Klick stellt den Finder wieder her, nicht einen früher eingetragenen anderen Dateimanager; geändert wird dabei nur, was auf finderchen zeigt. Neu gestartete Programme halten sich sofort daran, laufende vielleicht erst nach einem Neustart oder einer Neuanmeldung, das sagt die App. Umschalten kann nur ein finderchen im Ordner „Programme“. Gegen die echten Einstellungen ist der Schalter noch nicht gelaufen.
+- Ein Schalter in den Einstellungen lässt „Im Finder zeigen“ in anderen Programmen zu finderchen führen (globale Einstellung `NSFileViewer`). Ein zweiter Klick stellt den Finder wieder her, nicht einen früher eingetragenen anderen Dateimanager; geändert wird dabei nur, was auf finderchen zeigt. Neu gestartete Programme halten sich sofort daran, laufende vielleicht erst nach einem Neustart oder einer Neuanmeldung, das sagt die App. Umschalten kann nur ein finderchen im Ordner „Programme“. Gegen den echten Eintrag ist der Schalter noch nicht gelaufen.
+- Ordner, die ein Programm oder das Dock direkt öffnet, bleiben beim Finder: macOS 27.2 schützt den Typ `public.folder` und lehnt jedes andere Programm dafür ohne Rückfrage ab. finderchen meldet den Typ trotzdem als Dokumenttyp an, damit „Öffnen mit“ und das Ablegen von Ordnern auf dem Symbol gehen.
 - „Im Finder zeigen“ aus anderen Programmen holt ein Fenster nach vorn, das den Ordner schon zeigt, sonst öffnet es ein neues, und markiert die Datei. Wird statt einer Datei ein Ordner genannt, wird er geöffnet, nicht in seinem übergeordneten Ordner markiert: „Ordner öffnen“ und „Ordner zeigen“ kommen gleich an. Nennt ein Programm nur den Ordner, in dem es etwas zeigen will, und keine Datei, kommt der Ordner nicht an; finderchen kommt nur nach vorn.
 - Schreibtisch, Öffnen/Sichern-Dialoge und Programme, die ausdrücklich den Finder ansprechen, bleiben beim Finder.
 
 ### Einstellungen
 
-Wenige: Standard-Dateimanager, versteckte Dateien, Ordner für neue Fenster (Standard Downloads), in einem kleinen Fenster (⌘,); alles gilt sofort. Favoriten, Sortierungen und Fenster liegen nur lokal unter `~/Library/Application Support/finderchen/`.
+Wenige: „Im Finder zeigen“ mit finderchen, versteckte Dateien, Ordner für neue Fenster (Standard Downloads), in einem kleinen Fenster (⌘,); alles gilt sofort. Favoriten, Sortierungen und Fenster liegen nur lokal unter `~/Library/Application Support/finderchen/`.
 
 ## Geschwindigkeit
 
@@ -169,9 +170,9 @@ Jede Stufe ist für sich benutzbar:
 1. **Ansehen:** Fenster, Liste, Seitenleiste mit Auswerfen, Pfadleiste, Sortieren, Filtern, Öffnen, Quick Look, Beobachten.
 2. **Arbeiten:** Umbenennen, Kopieren, Verschieben, Einfügen, Drag & Drop, Papierkorb, Konflikte, Warteschlange, Rückgängig.
 3. **Finden und Packen:** Suche mit Unterordnern, ZIP.
-4. **Einbinden:** „Immer öffnen mit“, Standard-Dateimanager, Einstellungen.
+4. **Einbinden:** „Immer öffnen mit“, „Im Finder zeigen“ mit finderchen, Einstellungen.
 
-**Zwei Annahmen** wurden am Anfang von Stufe 4 mit Wegwerf-Apps unter macOS 27.2 geprüft, nach Rückfrage beim Nutzer; der alte Zustand ist wiederhergestellt. „Im Finder zeigen“ mit einer Datei kommt bei einer eigenen App, die als `NSFileViewer` eingetragen ist, als gewöhnliches „Dokument öffnen“ mit den Dateien an, ohne Hinweis, dass „zeigen“ gemeint war; nennt das Programm nur einen Ordner, wird die App bloß erneut geöffnet, ohne den Ordner. Das Setzen eines Standardprogramms klappt: macOS fragte jedes Mal, bei „Verwenden“ gilt das neue Programm sofort, bei „Behalten“ bleibt das alte. Nicht geprüft ist, ob macOS für Ordner (`public.folder`) eine eigene App annimmt und ob schon laufende Programme einem neuen `NSFileViewer` folgen. Lehnt macOS Ordner ab, meldet der Schalter, dass das Einschalten nicht geklappt hat; was dann aus ihm wird, ist mit dem Nutzer abzusprechen.
+**Zwei Annahmen** wurden am Anfang von Stufe 4 mit Wegwerf-Apps unter macOS 27.2 geprüft, nach Rückfrage beim Nutzer; der alte Zustand ist wiederhergestellt. „Im Finder zeigen“ mit einer Datei kommt bei einer eigenen App, die als `NSFileViewer` eingetragen ist, als gewöhnliches „Dokument öffnen“ mit den Dateien an, ohne Hinweis, dass „zeigen“ gemeint war; nennt das Programm nur einen Ordner, wird die App bloß erneut geöffnet, ohne den Ordner. Das Setzen eines Standardprogramms klappt: macOS fragte jedes Mal, bei „Verwenden“ gilt das neue Programm sofort, bei „Behalten“ bleibt das alte. Mit der installierten, signierten App zeigte sich später, dass macOS für Ordner (`public.folder`) keine andere App annimmt: `setDefaultApplication` wird sofort und ohne Frage abgelehnt, weil der Typ geschützt ist, und das ältere `LSSetDefaultRoleHandlerForContentType` ändert ebenfalls nichts (Fehler -50). Nach Absprache mit dem Nutzer stellt der Schalter deshalb nur „Im Finder zeigen“ um. Nicht geprüft ist, ob schon laufende Programme einem neuen `NSFileViewer` folgen.
 
 ## Dem Umsetzer überlassen
 

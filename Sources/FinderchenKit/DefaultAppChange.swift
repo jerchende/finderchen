@@ -75,15 +75,6 @@ public actor DefaultAppChange {
 
     // MARK: - One at a time
 
-    /// Runs `work`, which may let the system ask about a default application, when no other change is under way; the
-    /// next one waits for its end. `work` must not start a change here: that would wait for itself.
-    func alone<T: Sendable>(_ work: @Sendable () async -> T) async -> T {
-        await takeTurn()
-        let result = await work()
-        endTurn()
-        return result
-    }
-
     /// An actor takes the next call while one waits for the system, so the order needs a queue of its own.
     private func takeTurn() async {
         guard isRunning else {

@@ -32,7 +32,7 @@ struct Services {
     /// Changes the default applications, for all windows one after the other: a second change waits until the user has
     /// answered the system's question about the first.
     var defaultAppChange: DefaultAppChange
-    /// Makes finderchen the standard file manager and back; takes its turn with `defaultAppChange`.
+    /// Lets "Im Finder zeigen" of other apps lead to finderchen, and back.
     var fileManagerSwitch: FileManagerSwitch
     /// finderchen's own identifier: files are never opened with it, it would only be asked to show them.
     var ownBundleID: String?
@@ -126,10 +126,8 @@ struct Services {
             environment: OperationEnvironment(
                 trasher: trasher, partials: partials, finder: finder, mayAskFinder: { !quitGate.isClosed }))
         operations.receivedFolderName = Strings.receivedFolder
-        let defaultAppChange = DefaultAppChange(registry: apps)
         // Only a program without a bundle has no identifier (the measuring tool), and that one is not installed.
-        let fileManagerSwitch = FileManagerSwitch(
-            app: app, bundleID: bundleID ?? "", apps: apps, viewer: viewer, change: defaultAppChange)
+        let fileManagerSwitch = FileManagerSwitch(app: app, bundleID: bundleID ?? "", viewer: viewer)
         var services = Services(
             sorts: JSONStore(file: file("sorts.json"), default: FolderSorts()),
             favorites: JSONStore(file: file("favorites.json"), default: .initial),
@@ -138,7 +136,7 @@ struct Services {
             icons: IconProvider(),
             operations: operations,
             dialogs: DialogQueue.shared, clipboard: FileClipboard(pasteboard: pasteboard), apps: apps,
-            defaultAppChange: defaultAppChange, fileManagerSwitch: fileManagerSwitch)
+            defaultAppChange: DefaultAppChange(registry: apps), fileManagerSwitch: fileManagerSwitch)
         services.quitGate = quitGate
         services.ownBundleID = bundleID
         return services

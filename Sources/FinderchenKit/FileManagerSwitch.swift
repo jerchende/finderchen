@@ -1,5 +1,4 @@
 import Foundation
-import UniformTypeIdentifiers
 
 /// What the setting for the standard file manager says.
 public enum FileViewerEntry: Equatable, Sendable {
@@ -87,64 +86,43 @@ public struct SystemFileViewer: FileManagerRegistry {
     }
 }
 
-/// Puts finderchen in the Finder's place and back: as the application for folders, about which the system may ask the
-/// user, and as the file viewer. What counts is what both places say afterwards, not an
-/// error about folders; only an entry that was not stored counts as unchanged, whatever it reads as.
+/// Puts finderchen in the Finder's place for "Im Finder zeigen" of other apps, and back. Folders that are opened
+/// directly stay with the Finder: macOS protects their type and refuses every other application for it (seen with
+/// 27.2). What counts is what the entry says afterwards, but one that was not stored is never as wanted, whatever it
+/// reads as.
+///
+/// Everything here asks the system: only called off the main thread, and one change at a time, which the settings
+/// window sees to.
 public struct FileManagerSwitch: Sendable {
-    /// Where finderchen is entered now.
-    public struct State: Equatable, Sendable {
-        /// Folders open with it.
-        public var folders: Bool
-        /// "Im Finder zeigen" of other apps leads to it.
-        public var reveals: Bool
-        /// False: the entry for "Im Finder zeigen" could not be read, and `reveals` is false only for that reason.
-        public var isRevealsKnown: Bool
-        public var isOn: Bool { folders && reveals }
-
-        public init(folders: Bool, reveals: Bool, isRevealsKnown: Bool = true) {
-            self.folders = folders
-            self.reveals = reveals
-            self.isRevealsKnown = isRevealsKnown
-        }
+    /// Whether "Im Finder zeigen" of other apps leads to finderchen.
+    public enum State: Equatable, Sendable {
+        case on, off
+        /// The entry could not be read.
+        case unknown
     }
 
     public enum Outcome: Equatable, Sendable {
-        /// Both places are as wanted, perhaps already before.
+        /// The entry is as wanted, perhaps already before.
         case done
-        /// The user kept the application for folders, nothing was changed, and both places read as before. When turning
-        /// on, that includes an entry for "Im Finder zeigen" that could not be read either time.
-        case declined
-        /// One place is as wanted, the other is not or could not be read.
-        case partly(State)
-        /// Neither place is known to be as wanted, and not only because the user said no: a change failed, the entry
-        /// for "Im Finder zeigen" could not be changed or read, or another program changed a place meanwhile.
+        /// The entry could not be changed or read, or another program changed it meanwhile. With what is true now.
         case failed(State)
-        /// The app does not lie in "Programme" or has no identifier. Nothing was asked or changed.
+        /// The app does not lie in "Programme" or has no identifier. Nothing was changed.
         case notInstalled
     }
 
-    static let finder = URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app", isDirectory: true)
-
     private let app: URL
     private let bundleID: String
-    private let apps: any AppRegistry
     private let viewer: any FileManagerRegistry
-    private let change: DefaultAppChange
 
-    /// `app` and `bundleID` are finderchen's own. `change` makes the other changes of default applications: the switch
-    /// takes its turn with them, so that the system never has two questions open.
-    public init(
-        app: URL, bundleID: String, apps: any AppRegistry, viewer: any FileManagerRegistry, change: DefaultAppChange
-    ) {
+    /// `app` and `bundleID` are finderchen's own.
+    public init(app: URL, bundleID: String, viewer: any FileManagerRegistry) {
         self.app = app
         self.bundleID = bundleID
-        self.apps = apps
         self.viewer = viewer
-        self.change = change
     }
 
-    /// Whether the app lies in "Programme" of the Mac or of the user, at any depth: the system does not offer apps from
-    /// temporary folders, and a trial copy must not change anything. Compares paths only.
+    /// Whether the app lies in "Programme" of the Mac or of the user, at any depth: a trial copy must not change
+    /// anything. Compares paths only, so it may be asked on the main thread.
     public var isInstalled: Bool {
         let path = app.standardized.pathComponents
         let home = FileManager.default.homeDirectoryForCurrentUser
@@ -152,68 +130,38 @@ public struct FileManagerSwitch: Sendable {
             .contains { path.count > $0.pathComponents.count && path.starts(with: $0.pathComponents) }
     }
 
-    /// Asks the system: only called off the main thread. By identifier alone: an update is still the same app.
-    public func state() -> State { state(viewer.fileViewer()) }
-
-    private func state(_ entry: FileViewerEntry) -> State {
-        State(
-            folders: apps.defaultApp(for: .folder)?.bundleID == bundleID, reveals: entry == .app(bundleID),
-            isRevealsKnown: entry != .unknown)
+    /// By identifier alone: an update is still the same app.
+    public func state() -> State {
+        switch viewer.fileViewer() {
+        case .app(bundleID): .on
+        case .app, .absent: .off
+        case .unknown: .unknown
+        }
     }
 
-    /// Folders first: when the user keeps the old application for them, the file viewer is not touched. Returns after
-    /// the user's answer.
-    public func turnOn() async -> Outcome {
+    /// Writes unless the entry is finderchen's already: also over another file manager, and over an entry that cannot
+    /// be read.
+    public func turnOn() -> Outcome {
         guard isInstalled, !bundleID.isEmpty else { return .notInstalled }
-        return await change.alone {
-            let before = state()
-            let wasKept = before.folders ? false : await setFolders(to: app)
-            // Read again: the question may have been open for long.
-            let entry = viewer.fileViewer()
-            var now = state(entry)
-            if now.folders && !now.reveals {
-                let isStored = viewer.setFileViewer(bundleID)
-                now = isStored ? state() : state(entry)
-            }
-            if now.isOn { return .done }
-            if wasKept && now == before { return .declined }
-            return now.folders || now.reveals ? .partly(now) : .failed(now)
-        }
+        let before = state()
+        return before == .on ? .done : change(to: bundleID, from: before, wanted: .on)
     }
 
     /// Like turning on only for an installed app: a trial copy must not take away what the installed one entered.
-    /// Changes only what names finderchen; another file manager stays, and so does an entry that cannot be read. The
-    /// file viewer first: it needs no answer of the user, and goes also when the user keeps finderchen for folders.
-    public func turnOff() async -> Outcome {
+    /// Removes only an entry that names finderchen; another file manager stays, and so does an entry that cannot be
+    /// read.
+    public func turnOff() -> Outcome {
         guard isInstalled, !bundleID.isEmpty else { return .notInstalled }
-        return await change.alone {
-            let entry = viewer.fileViewer()
-            let before = state(entry)
-            let isStored = before.reveals ? viewer.setFileViewer(nil) : true
-            let wasKept = before.folders ? await setFolders(to: Self.finder) : false
-            let after = isStored ? state() : state(entry)
-            let isGone = after.isRevealsKnown && !after.reveals
-            if !after.folders && isGone { return .done }
-            if wasKept && after == before && isGone { return .declined }
-            return !after.folders || isGone ? .partly(after) : .failed(after)
+        switch state() {
+        case .off: return .done
+        case .unknown: return .failed(.unknown)
+        case .on: return change(to: nil, from: .on, wanted: .off)
         }
     }
 
-    /// Returns whether the system reports that the user kept the old application. What is true is read afterwards.
-    private func setFolders(to app: URL) async -> Bool {
-        do {
-            try await apps.setDefault(app, for: .folder)
-            return false
-        } catch {
-            return Self.isRefusal(error as NSError)
-        }
-    }
-
-    /// The user's "Behalten" in the system's question.
-    private static func isRefusal(_ error: NSError) -> Bool {
-        guard error.domain == NSCocoaErrorDomain, error.code == CocoaError.Code.fileReadUnknown.rawValue,
-            let cause = error.userInfo[NSUnderlyingErrorKey] as? NSError
-        else { return false }
-        return cause.domain == NSOSStatusErrorDomain && cause.code == -128
+    private func change(to entry: String?, from before: State, wanted: State) -> Outcome {
+        guard viewer.setFileViewer(entry) else { return .failed(before) }
+        let now = state()
+        return now == wanted ? .done : .failed(now)
     }
 }
