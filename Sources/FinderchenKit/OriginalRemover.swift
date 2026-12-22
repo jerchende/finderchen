@@ -10,14 +10,22 @@ enum OriginalRemover {
 
     /// `copy` is the placed copy of the original at `source` with the identity it had right after it was
     /// placed; its volume is synced.
-    static func remove(_ result: CopyResult, source: URL, copy: ItemPath, identity: Identity?) -> Removal {
+    static func remove(
+        _ result: CopyResult, source: URL, copy: ItemPath, identity: Identity?, companions: Companions
+    ) -> Removal {
         // Something below was not copied: the whole original stays.
         guard result.skipped.isEmpty, let identity, Identity(path: copy.path) == identity else { return .none }
         let root = Array(source.path.utf8)
         var removed = false
         var kept = false
         // Children before their folders. Folder dates change as children go, so `rmdir` is their only check.
+        let volume = UndoCheck.folder(of: source.path)
         for entry in result.entries.reversed() {
+            // The system would delete a "._" file of the user's that lies beside it by now together with it.
+            if companions.foreign(of: entry.source.path, volume: volume) != nil {
+                kept = true
+                continue
+            }
             errno = 0
             let gone = entry.isFolder ? rmdir(entry.source.path) == 0 : unlinkIfCopied(entry, root: root, copy: copy)
             // Already gone counts as gone: on ExFAT a file takes its "._" companion with it.
@@ -156,7 +164,7 @@ extension Transfer {
             case .original(let result, let source, let copy, let identity, let stamp, let group, let volume):
                 let removal =
                     synced.contains(volume.device)
-                    ? OriginalRemover.remove(result, source: source.url, copy: copy, identity: identity) : .none
+                    ? OriginalRemover.remove(result, source: source.url, copy: copy, identity: identity, companions: companions) : .none
                 record(removal, source: source, copy: copy, stamp: stamp, group: group)
             case .emptiedFolder(let folder, let group):
                 removeEmptied(folder, group: group)

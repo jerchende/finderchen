@@ -5,6 +5,7 @@ import Foundation
 /// before it, a copy or a question take time.
 final class UndoRun {
     private let runner: UndoRunner
+    private let companions: Companions
     private var outcome = OperationOutcome()
     private var progress = TransferProgress(items: 0, totalItems: 0, bytes: 0, totalBytes: 0)
     /// Items copied back from another volume whose item there waits for the next sync.
@@ -22,6 +23,7 @@ final class UndoRun {
 
     init(_ runner: UndoRunner) {
         self.runner = runner
+        companions = runner.environment.companions()
     }
 
     /// The user said no to deleting for good: the step stays.
@@ -142,6 +144,7 @@ final class UndoRun {
     ) throws {
         guard let info = FileChecks.info(path) else { throw FileFailure(url: item, reason: .gone) }
         guard Identity(info) == expected else { throw FileFailure(url: item, reason: .changed) }
+        try companions.requireNone(of: target)  // a "._" file of the user's that lies there by now would be lost
         do {
             if isOwnPartial {
                 try FileMover.moveOwnPartial(path: path, to: target, retry: environment.ownStepRetry(runner.control))
@@ -163,7 +166,7 @@ final class UndoRun {
     private func copyBack(now: URL, expected: Identity, original: URL, originalPath: String, group: Int) throws {
         let folder = ItemPath(path: UndoCheck.folder(of: originalPath), url: original.deletingLastPathComponent())
         var bytes: Int64 = 0
-        let copier = TreeCopier(
+        var copier = TreeCopier(
             control: runner.control,
             onBytes: { amount in
                 bytes += amount
@@ -173,6 +176,7 @@ final class UndoRun {
                 self.copyFailure = failure
                 return .cancel
             })
+        copier.companions = companions
         let staging = try StagedCopy.make(
             now.path, shown: now, expected: expected, into: folder, partials: environment.partials, copier: copier,
             retry: environment.ownStepRetry(runner.control))
@@ -242,13 +246,14 @@ final class UndoRun {
         guard (try? TreeStamp.read(url)) == stamp else { throw FileFailure(url: url, reason: .changed) }
     }
 
-    /// `mkdir` never takes an existing name.
+    /// `mkdir` never takes an existing name, but it destroys a "._" file of the user's that belongs to it.
     private func recreate(_ url: URL, path: String) throws {
         var info = stat()
         let parent = UndoCheck.folder(of: path)
         guard stat(parent, &info) == 0, FileChecks.isFolder(info) else {
             throw FileFailure(url: url.deletingLastPathComponent(), reason: .gone)
         }
+        try companions.requireNone(of: path)
         guard mkdir(path, 0o777) == 0 else {
             let code = errno
             throw code == EEXIST ? FileFailure(url: url, reason: .taken) : FileFailure(url: url, errno: code)
@@ -309,7 +314,7 @@ final class UndoRun {
         for case .original(let result, let source, let copy, let identity, _, _, let volume) in batch {
             let removal =
                 synced.contains(volume.device)
-                ? OriginalRemover.remove(result, source: source.url, copy: copy, identity: identity) : .none
+                ? OriginalRemover.remove(result, source: source.url, copy: copy, identity: identity, companions: companions) : .none
             if removal == .all {
                 outcome.moved.append((from: source.url, to: copy.url))
             } else {

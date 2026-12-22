@@ -41,6 +41,8 @@ public struct TreeCopier {
     /// The item the user knows, named in place of the root target: the root is our partial, whose name means
     /// nothing to the user.
     var shownRoot: URL?
+    /// Finds a "._" file already copied that would be lost when its file or folder comes to lie beside it.
+    var companions = Companions()
     /// Tests only: runs right before `copyfile` with the target, to stage a race.
     var beforeCopyfile: ((URL) -> Void)?
 
@@ -274,6 +276,14 @@ private final class CopyRun {
             if isRoot { throw TakenRoot() }
             throw FileFailure(url: target.url, reason: .taken)
         }
+        try ensureNoCompanion(of: target, isRoot: isRoot)
+    }
+
+    /// Where attributes are kept in files, `x` and the user's own "._x" cannot lie in one folder: making `x` would
+    /// destroy the "._x" that was copied just before. The root is our partial, with a name of its own.
+    private func ensureNoCompanion(of target: Place, isRoot: Bool) throws {
+        guard !isRoot else { return }
+        try copier.companions.requireNone(of: target.path, volume: UndoCheck.folder(of: root.path))
     }
 
     /// `copyfile` copied the root's lock; it moves into `rootFlags` so the copy can still be renamed.
@@ -292,6 +302,7 @@ private final class CopyRun {
     /// Lists the folder and creates its copy (`0700` until its own rights come last).
     private func startFolder(_ source: Place, to target: Place, info: stat, isRoot: Bool) throws {
         guard let names = OwnTree.names(in: source.path) else { throw FileFailure(url: source.url, errno: errno) }
+        try ensureNoCompanion(of: target, isRoot: isRoot)
         let make = { mkdir(target.path, 0o700) == 0 ? 0 : errno }
         let code = isRoot ? try copier.retry?.run("mkdir of a partial", path: target.path, make) ?? make() : make()
         if code != 0 {

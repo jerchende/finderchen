@@ -147,11 +147,12 @@ public final class OperationCenter {
         return await withCheckedContinuation { continuation in
             let record = makeRecord(.quick, action: .rename, folder: folder, places: [item])
             let marks = ejectMarks
+            let environment = environment
             start(record, on: .names(item.volumeKey)) {
                 if let failure = marks.failure(for: [item]) {
                     return (JobReport(), { continuation.resume(returning: .failure(failure)) })
                 }
-                let (result, step, moved) = FileJobs.rename(item, to: name)
+                let (result, step, moved) = FileJobs.rename(item, to: name, companions: environment.companions())
                 var report = JobReport(folders: [folder])
                 if case .success(let renamed) = result, moved {
                     report.entry = step.map { UndoEntry(action: .rename, steps: [$0]) }
@@ -166,11 +167,13 @@ public final class OperationCenter {
         await withCheckedContinuation { continuation in
             let record = makeRecord(.quick, action: .newFolder, folder: folder, places: [folder])
             let marks = ejectMarks
+            let environment = environment
             start(record, on: .names(folder.volumeKey)) {
                 if let failure = marks.failure(for: [folder]) {
                     return (JobReport(), { continuation.resume(returning: .failure(failure)) })
                 }
-                let (result, step) = FileJobs.createFolder(named: name, in: folder)
+                let (result, step) = FileJobs.createFolder(
+                    named: name, in: folder, companions: environment.companions())
                 let entry = step.map { UndoEntry(action: .newFolder, steps: [$0]) }
                 return (JobReport(entry: entry, folders: [folder]), { continuation.resume(returning: result) })
             }

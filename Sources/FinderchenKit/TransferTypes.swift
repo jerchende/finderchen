@@ -104,6 +104,8 @@ public struct OperationEnvironment: Sendable {
     public var canClone: @Sendable (URL, URL) -> Bool
     /// The lasting identity of the folder at a path, which binds an undo step to it; tests replace it.
     public var folderIdentity: @Sendable (String) -> FolderIdentity?
+    /// Whether the volume of the folder at a path keeps attributes in "._" files; tests replace it.
+    public var keepsAttributesInFiles: @Sendable (String) -> Bool
     /// The wait before one of our own steps is tried again (R46); tests count and hold the tries here.
     public var retryWait: @Sendable (TimeInterval, OperationControl) throws -> Void
     /// Asked to put into the Trash what a trash job could not for missing rights. `nil`: such a refusal is a question
@@ -117,6 +119,7 @@ public struct OperationEnvironment: Sendable {
         isSameVolume: @escaping @Sendable (URL, URL) -> Bool = { sameDevice($0, $1) },
         canClone: @escaping @Sendable (URL, URL) -> Bool = { clonable($0, $1) },
         folderIdentity: @escaping @Sendable (String) -> FolderIdentity? = { FolderIdentity.read(folder: $0) },
+        keepsAttributesInFiles: @escaping @Sendable (String) -> Bool = { filesHoldAttributes(in: $0) },
         retryWait: @escaping @Sendable (TimeInterval, OperationControl) throws -> Void = { try $1.waitToRetry(after: $0) },
         finder: (any FinderTrasher)? = nil, mayAskFinder: @escaping @Sendable () -> Bool = { true }
     ) {
@@ -127,6 +130,7 @@ public struct OperationEnvironment: Sendable {
         self.isSameVolume = isSameVolume
         self.canClone = canClone
         self.folderIdentity = folderIdentity
+        self.keepsAttributesInFiles = keepsAttributesInFiles
         self.retryWait = retryWait
     }
 
@@ -135,10 +139,16 @@ public struct OperationEnvironment: Sendable {
         OwnStepRetry(control: control, wait: retryWait)
     }
 
+    /// For one job: it remembers what each volume answered.
+    func companions() -> Companions { Companions(keepsAttributesInFiles: keepsAttributesInFiles) }
+
     /// The folder that holds `path`, by `folderIdentity`.
     func identity(ofFolderOf path: String) -> FolderIdentity? {
         folderIdentity(UndoCheck.folder(of: path))
     }
+
+    /// Whether the volume of `folder` puts attributes into "._" files instead of keeping them itself.
+    public static func filesHoldAttributes(in folder: String) -> Bool { FileChecks.keepsAttributesInFiles(folder: folder) }
 
     /// Same device, and the folder's volume clones files.
     public static func clonable(_ item: URL, _ folder: URL) -> Bool {

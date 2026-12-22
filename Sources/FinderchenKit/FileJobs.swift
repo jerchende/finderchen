@@ -5,9 +5,9 @@ import Foundation
 enum FileJobs {
     /// `name` is checked by `FileNames.typed` and keeps its bytes on disk. The same bytes are no rename; a name
     /// that differs only in case or Unicode form is one. `moved` says the item has a new name, also when its stamp
-    /// for undo could not be read.
+    /// for undo could not be read. A "._" file of the user's that belongs to the new name makes it taken (`Companions`).
     static func rename(
-        _ item: URL, to name: String
+        _ item: URL, to name: String, companions: Companions = Companions()
     ) -> (result: Result<URL, FileFailure>, step: UndoStep?, moved: Bool) {
         let folder = item.deletingLastPathComponent()
         guard let info = FileChecks.info(item.path) else {
@@ -22,7 +22,9 @@ enum FileJobs {
         if Array(stored.utf8) == Array(name.utf8) { return (.success(item), nil, false) }
         let oldPath = folder.path + "/" + stored
         do {
-            try FileMover.move(path: item.path, to: folder.path + "/" + name)
+            let newPath = folder.path + "/" + name
+            try companions.requireNone(of: newPath)
+            try FileMover.move(path: item.path, to: newPath)
         } catch let failure as FileFailure {
             return (.failure(failure), nil, false)
         } catch {
@@ -35,10 +37,17 @@ enum FileJobs {
         return (.success(target), step, true)
     }
 
-    /// `mkdir` never takes an existing name.
-    static func createFolder(named name: String, in folder: URL) -> (result: Result<URL, FileFailure>, step: UndoStep?) {
+    /// `mkdir` never takes an existing name, but it destroys a "._" file of the user's that belongs to the new one.
+    static func createFolder(
+        named name: String, in folder: URL, companions: Companions = Companions()
+    ) -> (result: Result<URL, FileFailure>, step: UndoStep?) {
         let url = folder.appendingPathComponent(name, isDirectory: true)
         guard !name.utf8.contains(0) else { return (.failure(FileFailure(url: url, reason: .invalidName)), nil) }
+        do {
+            try companions.requireNone(of: folder.path + "/" + name)
+        } catch {
+            return (.failure(error as? FileFailure ?? FileFailure(url: url, reason: .taken)), nil)
+        }
         guard mkdir(folder.path + "/" + name, 0o777) == 0 else {
             let code = errno
             if code == EPERM || code == EACCES, FileMover.isLocked(folder) {

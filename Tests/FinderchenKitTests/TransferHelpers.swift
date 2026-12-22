@@ -95,6 +95,8 @@ final class TransferFixture {
     let partials = PartialNames(installation: "0badc0de")
     var isSameVolume: @Sendable (URL, URL) -> Bool = { OperationEnvironment.sameDevice($0, $1) }
     var folderIdentity: @Sendable (String) -> FolderIdentity? = { FolderIdentity.read(folder: $0) }
+    /// Whether the volume of a folder keeps attributes in "._" files.
+    var keepsAttributesInFiles: @Sendable (String) -> Bool = { OperationEnvironment.filesHoldAttributes(in: $0) }
     /// No test sleeps: a refused own step is tried again at once, unless a test counts or holds the tries.
     var retryWait: @Sendable (TimeInterval, OperationControl) throws -> Void = { _, control in try control.checkpoint() }
     var trasher: (any Trasher)?
@@ -127,7 +129,7 @@ final class TransferFixture {
     var environment: OperationEnvironment {
         OperationEnvironment(
             trasher: trasher ?? FakeTrasher(folder: trash), partials: partials, isSameVolume: isSameVolume,
-            folderIdentity: folderIdentity, retryWait: retryWait, finder: finder)
+            folderIdentity: folderIdentity, keepsAttributesInFiles: keepsAttributesInFiles, retryWait: retryWait, finder: finder)
     }
 
     func transfer(_ kind: TransferRequest.Kind, _ sources: [String], to folder: String, decider: ScriptedDecider) -> Transfer {

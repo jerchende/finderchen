@@ -30,6 +30,8 @@ extension Transfer {
         case taken(ItemPath, stat)
         /// The old item is gone: the plain name is free.
         case free
+        /// The name is free or was to be replaced, but a "._" file of the user's beside it would be lost with it.
+        case besideCompanion
         /// A generated name got taken in the meantime: make the next one.
         case retryName
         case skipped
@@ -99,6 +101,8 @@ extension Transfer {
                     continue
                 case .free:
                     choice = .plain
+                case .besideCompanion:
+                    choice = .keepBoth  // the next free name, also instead of replacing
                 case .skipped:
                     return discardAndSkip(item, ready: current)
                 case .taken(let target, let info):
@@ -143,7 +147,7 @@ extension Transfer {
         guard copying else { return .original(item.source) }
         try syncIfDue(before: item.source)
         var bytes: Int64 = 0
-        let copier = TreeCopier(
+        var copier = TreeCopier(
             control: control,
             onBytes: { amount in
                 bytes += amount
@@ -154,6 +158,7 @@ extension Transfer {
                 if case .cancel = choice { self.cancellingFailure = failure }
                 return choice
             })
+        copier.companions = companions
         let staging = try StagedCopy.make(
             item.source.path, shown: item.source.url, expected: item.identity, into: item.folder,
             partials: environment.partials, copier: copier, retry: environment.ownStepRetry(control))
@@ -177,7 +182,7 @@ extension Transfer {
 
     private func put(_ ready: Ready, _ item: PlannedItem, _ choice: Choice, group: Int, hold: inout Hold?) throws -> Placement {
         let isFolder = FileChecks.info(ready.item.path).map { FileChecks.kind(named: item.name, info: $0) == .folder } ?? false
-        let isTaken = { (name: String) in FileChecks.info(item.folder.child(name).path) != nil }
+        let isTaken = { (name: String) in self.isTaken(item.folder.child(name)) }
         switch choice {
         case .replace(let expected):
             return try replace(item, expected: expected, with: ready, group: group, hold: &hold)
@@ -193,13 +198,20 @@ extension Transfer {
         }
     }
 
+    /// For a name we choose: also taken when a "._" file of the user's belongs to it (`Companions`).
+    func isTaken(_ item: ItemPath) -> Bool {
+        FileChecks.info(item.path) != nil || companions.foreign(of: item.path) != nil
+    }
+
     /// The only rename that gives the new item its final name. A move within a volume renames the user's
     /// original, so what lies at its path is compared with the planned item directly before; another item
     /// throws `SourceChanged`, which `place` answers by looking at it afresh. A copy is our partial: its name
     /// comes from `PartialNames` and only this transfer writes there: its rename is tried again when refused for
     /// a moment (R46), and a failure of it names the item the user copies.
+    /// A "._" file of the user's that belongs to the name makes it taken, also one that came in the last moment.
     func takeName(_ ready: Ready, of item: PlannedItem, at target: String) throws {
         try requireSource(ready, of: item)
+        try companions.requireNone(of: target)
         guard case .copy(let staged, _) = ready else { return try FileMover.move(path: ready.item.path, to: target) }
         do {
             try FileMover.moveOwnPartial(path: staged.item.path, to: target, retry: environment.ownStepRetry(control))
@@ -220,8 +232,9 @@ extension Transfer {
             try takeName(ready, of: item, at: target.path)
             return .placed(target)
         } catch let failure as FileFailure where failure.reason == .taken {
-            guard !renumber, let info = FileChecks.info(target.path) else { return .retryName }
-            return .taken(target, info)
+            if renumber { return .retryName }
+            if let info = FileChecks.info(target.path) { return .taken(target, info) }
+            return companions.foreign(of: target.path) != nil ? .besideCompanion : .retryName
         }
     }
 
@@ -237,6 +250,8 @@ extension Transfer {
         // Only the very item the user agreed to replace, and never one this transfer placed.
         guard Identity(info) == expected, !isOwn(old, info: info) else { return .taken(old, info) }
         if containsSource(expected) { throw FileFailure(url: old.url, reason: .containsSource) }
+        // The old item would take a "._" file of the user's along, and the new one would destroy it.
+        if companions.foreign(of: old.path) != nil { return .besideCompanion }
         // No question between the look above and the Trash: what goes there is what was looked at.
         let trashed: URL
         do {
@@ -251,7 +266,7 @@ extension Transfer {
         } catch {
             // Still in the Trash when it cannot come back: then undo can bring it. Own: it just came out of
             // the Trash, and RENAME_EXCL keeps anything that took the name meanwhile.
-            if (try? FileMover.move(path: trashed.path, to: old.path)) == nil, let oldStamp {
+            if !moveBack(trashed.path, to: old.path), let oldStamp {
                 undoGroups[group].append(
                     .moveBack(
                         now: trashed, original: old.url, originalPath: old.path, stamp: oldStamp,
@@ -266,5 +281,11 @@ extension Transfer {
                     folder: environment.identity(ofFolderOf: old.path)))
         }
         return .placed(old)
+    }
+
+    /// An old item goes back to its name while nothing took it meanwhile.
+    func moveBack(_ path: String, to name: String) -> Bool {
+        guard companions.foreign(of: name) == nil else { return false }
+        return (try? FileMover.move(path: path, to: name)) != nil
     }
 }

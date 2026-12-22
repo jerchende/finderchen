@@ -7,6 +7,7 @@ import Foundation
 struct UndoCheck {
     let environment: OperationEnvironment
     let control: OperationControl
+    private let companions: Companions
 
     private enum Place {
         case free
@@ -22,6 +23,7 @@ struct UndoCheck {
     init(environment: OperationEnvironment, control: OperationControl) {
         self.environment = environment
         self.control = control
+        companions = environment.companions()
     }
 
     /// Throws the first step's failure, or `Cancelled`. Answers the bytes the copies back will take, for progress.
@@ -74,7 +76,7 @@ struct UndoCheck {
         }
         switch place(originalPath, follow: false) {
         case .free:
-            break
+            try requireNoCompanion(of: originalPath)
         case .planned(let identity, _):
             guard identity == expected else { throw FileFailure(url: original, reason: .taken) }
         case .disk(let info):
@@ -105,6 +107,7 @@ struct UndoCheck {
 
     private mutating func checkRecreate(_ url: URL, path: String) throws {
         guard case .free = place(path, follow: false) else { throw FileFailure(url: url, reason: .taken) }
+        try requireNoCompanion(of: path)
         try requireFolder(Self.folder(of: path), naming: url.deletingLastPathComponent())
         fill(path, identity: nil, isFolder: true)
     }
@@ -123,6 +126,12 @@ struct UndoCheck {
             try FileChecks.requireWritable(path, naming: url)
             return true
         }
+    }
+
+    /// A "._" file of the user's that belongs to a free name makes it taken, unless a step before moves it away.
+    private func requireNoCompanion(of path: String) throws {
+        guard let foreign = companions.foreign(of: path), case .disk = place(foreign, follow: false) else { return }
+        throw FileFailure(url: URL(fileURLWithPath: foreign, isDirectory: false), reason: .taken)
     }
 
     // MARK: - Places

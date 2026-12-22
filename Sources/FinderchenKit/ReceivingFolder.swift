@@ -127,6 +127,8 @@ public final class ReceivingFolder: @unchecked Sendable {
 
     /// Runs right before each try of a name; tests take the name in that moment.
     var beforeRename: ((String) -> Void)?
+    /// A name that a "._" file of the user's belongs to is taken; tests replace it.
+    var companions = Companions()
 
     /// Ends the reception: what lies in our folder and `giveUp` picks goes to the Trash through `trasher`, and stays
     /// when that fails; everything else stays. Our folder then goes when it is empty, or is renamed in the target to
@@ -171,6 +173,7 @@ public final class ReceivingFolder: @unchecked Sendable {
             beforeRename?(candidate)
             guard Identity(path: url.path) == identity else { return .moved }
             do {
+                try companions.requireNone(of: destination)
                 try FileMover.move(path: url.path, to: destination)
             } catch let failure as FileFailure where failure.reason == .taken {
                 continue
@@ -196,12 +199,14 @@ enum ReceivedLeftover {
     /// An empty one goes; one with something in it gets the first free one of `name`, "`name` 2", … in `folder`,
     /// with an exclusive rename, while it is still the item `identity` names. Off the main thread.
     static func reveal(_ path: String, identity: Identity, in folder: URL, as name: String) {
+        let companions = Companions()
         guard Identity(path: path) == identity, let inside = OwnTree.names(in: path) else { return }
         if inside.isEmpty, rmdir(path) == 0 { return }
         for number in 1...1000 {
             let candidate = number == 1 ? name : "\(name) \(number)"
             guard Identity(path: path) == identity else { return }
             do {
+                try companions.requireNone(of: folder.path + "/" + candidate)
                 try FileMover.move(path: path, to: folder.path + "/" + candidate)
                 return
             } catch let failure as FileFailure where failure.reason == .taken {

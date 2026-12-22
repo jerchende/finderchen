@@ -13,6 +13,7 @@ public final class Transfer: @unchecked Sendable {
     let decider: TransferDecider
     private let report: (TransferProgress) -> Void
     let answers: ConflictAnswers
+    let companions: Companions
 
     private var plan: TransferPlanner.Plan?
     private var hasRun = false
@@ -55,6 +56,7 @@ public final class Transfer: @unchecked Sendable {
         self.decider = decider
         self.report = progress
         answers = ConflictAnswers(decider: decider)
+        companions = environment.companions()
     }
 
     /// Throws a `FileFailure` when a source cannot be transferred at all, `Cancelled` when the user cancels.

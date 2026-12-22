@@ -44,10 +44,11 @@ extension Transfer {
         // old item is neither held nor deleted for it. Then the old one: only what was shown may go.
         try requireSource(ready, of: item)
         guard agreed.matches(old, sameIdentity: true) else { return lookAgain(old) }
+        if companions.foreign(of: old.path) != nil { return .besideCompanion }
 
         let isFolder = agreed.isFolder
         let holdName = FileNames.numberedName(of: item.name, isFolder: isFolder) {
-            FileChecks.info(item.folder.child($0).path) != nil
+            self.isTaken(item.folder.child($0))
         }
         let place = item.folder.child(holdName)
         // The agreed item, looked at just above with no question since; its contents are compared again below.
@@ -136,7 +137,7 @@ extension Transfer {
     /// keeps anything that took the name meanwhile.
     private func bringBack(_ held: Hold, to name: ItemPath) -> Bool {
         guard Identity(path: held.item.path) == held.identity else { return false }
-        return (try? FileMover.move(path: held.item.path, to: name.path)) != nil
+        return moveBack(held.item.path, to: name.path)
     }
 
     private func lookAgain(_ old: ItemPath) -> Placement {
