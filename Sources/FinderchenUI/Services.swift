@@ -30,6 +30,9 @@ struct Services {
     var renameBubble: () -> RenameBubble = { PopoverBubble() }
     /// Which applications open which type. No default, as for the Trash: no test reaches the user's defaults.
     var apps: any AppRegistry
+    /// Changes the default applications, for all windows one after the other: a second change waits until the user has
+    /// answered the system's question about the first.
+    var defaultAppChange: DefaultAppChange
     /// Opens a file or package with its application.
     var opener: (URL) -> Void = Opener.open
     /// Opens files with the application the user chose.
@@ -115,7 +118,8 @@ struct Services {
             view: JSONStore(file: file("view.json"), default: ViewSettings()),
             icons: IconProvider(),
             operations: operations,
-            dialogs: DialogQueue.shared, clipboard: FileClipboard(pasteboard: pasteboard), apps: apps)
+            dialogs: DialogQueue.shared, clipboard: FileClipboard(pasteboard: pasteboard), apps: apps,
+            defaultAppChange: DefaultAppChange(registry: apps))
         services.quitGate = quitGate
         return services
     }

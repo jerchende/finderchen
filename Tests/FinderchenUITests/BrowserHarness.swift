@@ -124,22 +124,39 @@ final class FakeFinder: FinderTrasher, @unchecked Sendable {
 }
 
 /// Stands in for Launch Services: knows the applications a test puts in (none by default) and records every change
-/// of a default. Never the user's.
+/// of a default. A change is accepted at once, or waits for `answer` when made with `asks`. Never the user's.
 final class FakeApps: AppRegistry, @unchecked Sendable {
     private let lock = NSLock()
     private var made: [(app: URL, type: UTType)] = []
     private let known: [UTType: [AppInfo]]
-    private let defaults: [UTType: AppInfo]
+    private var defaults: [UTType: AppInfo]
+    private let asks: Bool
+    private var question: CheckedContinuation<Bool, Never>?
 
-    init(_ known: [UTType: [AppInfo]] = [:], defaults: [UTType: AppInfo] = [:]) {
+    init(_ known: [UTType: [AppInfo]] = [:], defaults: [UTType: AppInfo] = [:], asks: Bool = false) {
         self.known = known
         self.defaults = defaults
+        self.asks = asks
     }
 
-    var changes: [(app: URL, type: UTType)] {
+    private func locked<T>(_ work: () -> T) -> T {
         lock.lock()
         defer { lock.unlock() }
-        return made
+        return work()
+    }
+
+    var changes: [(app: URL, type: UTType)] { locked { made } }
+    /// The system's question is open.
+    var isAsking: Bool { locked { question != nil } }
+
+    /// Answers the open question as the user would: "Verwenden" or "Behalten".
+    func answer(accept: Bool, file: StaticString = #filePath, line: UInt = #line) {
+        let open = locked {
+            defer { question = nil }
+            return question
+        }
+        guard let open else { return XCTFail("no question is open", file: file, line: line) }
+        open.resume(returning: accept)
     }
 
     /// Launch Services is never asked on the main thread.
@@ -154,7 +171,7 @@ final class FakeApps: AppRegistry, @unchecked Sendable {
 
     func defaultApp(for type: UTType) -> AppInfo? {
         offMainThread()
-        return defaults[type]
+        return locked { defaults[type] }
     }
 
     func info(of app: URL) -> AppInfo {
@@ -163,12 +180,14 @@ final class FakeApps: AppRegistry, @unchecked Sendable {
             ?? AppInfo(url: app, bundleID: nil, name: app.deletingPathExtension().lastPathComponent, version: nil)
     }
 
-    func setDefault(_ app: URL, for type: UTType) async throws { record(app, type) }
-
-    private func record(_ app: URL, _ type: UTType) {
-        lock.lock()
-        made.append((app, type))
-        lock.unlock()
+    func setDefault(_ app: URL, for type: UTType) async throws {
+        let new = info(of: app)
+        locked { made.append((app, type)) }
+        if asks {
+            let accepted = await withCheckedContinuation { continuation in locked { question = continuation } }
+            guard accepted else { throw CocoaError(.fileReadUnknown) }
+        }
+        locked { defaults[type] = new }
     }
 }
 

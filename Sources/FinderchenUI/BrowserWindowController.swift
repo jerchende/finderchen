@@ -58,6 +58,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// Called on the main thread after each check of a network folder (tests wait for it).
     var onNetworkCheck: (() -> Void)?
 
+    /// The changes of default applications started here that wait for the system, the oldest first.
+    var defaultAppHints: [(id: UUID, text: String)] = []
+
     let services: Services
     let sidebarSource: SidebarSource
     let sidebar: SidebarController

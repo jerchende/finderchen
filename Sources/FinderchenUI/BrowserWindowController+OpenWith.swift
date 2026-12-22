@@ -1,5 +1,6 @@
 import AppKit
 import FinderchenKit
+import UniformTypeIdentifiers
 
 extension BrowserWindowController {
     /// "Öffnen mit" in the context menu: what a choice does and where the menu's applications and icons come from.
@@ -40,10 +41,55 @@ extension BrowserWindowController {
         }
     }
 
-    /// `always` does not change the default application yet: both entries open the files this one time.
     private func use(_ app: URL, always: Bool, for items: [FileItem], in folder: URL) {
         confirmingMany(items.count) { [weak self] in
-            self?.services.openWith(items.map { $0.url(in: folder) }, app)
+            guard let self else { return }
+            // A rename finished just before may have taken the extension: then the files only open.
+            if always, AppChoices.canSetDefault(for: items), let types = AppChoices.types(of: items) {
+                self.openAlways(items, of: types, in: folder, with: app)
+            } else {
+                self.services.openWith(items.map { $0.url(in: folder) }, app)
+            }
         }
+    }
+
+    /// Changes the default application first and opens the files after the answer, whatever it was: opened first, the
+    /// application could cover the system's question. That question may stay open for as long as the user likes, so
+    /// nothing here keeps the window: once it is gone, another one shows the end.
+    private func openAlways(_ items: [FileItem], of types: [UTType], in folder: URL, with app: URL) {
+        let hint = UUID()
+        let files = items.map { $0.url(in: folder) }
+        if !list.statusBar.holdsStayingMessage { list.statusBar.clearMessage() }
+        Task { @MainActor [weak self, services, showElsewhere] in
+            let registry = services.apps
+            let info = await Task.detached { registry.info(of: app) }.value
+            self?.startWaiting(hint, text: Strings.waitingForDefaultApp(info, for: items))
+            let outcome = await services.defaultAppChange.run(info, types: types, files: files)
+            // Before the message: without any window that is an alert, which returns only when it is closed.
+            services.openWith(files, app)
+            let text = Strings.defaultAppEnd(outcome, app: info, for: items)
+            // Something is not as chosen: that waits to be seen, the application may cover the window now.
+            let stays = !outcome.keptOverrides.isEmpty || outcome.results.contains {
+                if case .unchanged = $0.result { true } else { false }
+            }
+            if let self, !self.isClosed {
+                self.list.statusBar.showMessage(text, staysUntilSeen: stays)
+                self.endWaiting(hint)
+            } else {
+                showElsewhere?(text, stays)
+            }
+        }
+    }
+
+    /// The status bar shows the oldest change of this window that still waits.
+    private func startWaiting(_ id: UUID, text: String) {
+        guard !isClosed else { return }
+        defaultAppHints.append((id, text))
+        list.statusBar.waitingText = defaultAppHints.first?.text
+    }
+
+    private func endWaiting(_ id: UUID) {
+        defaultAppHints.removeAll { $0.id == id }
+        list.statusBar.waitingText = defaultAppHints.first?.text
     }
 }

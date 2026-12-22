@@ -23,6 +23,17 @@ final class StatusBar: NSView {
     var announce: ((String) -> Void)?
     /// A short message that replaces the counts, or nil.
     private(set) var messageText: String?
+    /// Something this window waits for, shown for as long as that lasts instead of the counts; a message covers it for
+    /// its own time and neither ends the other.
+    var waitingText: String? {
+        didSet {
+            guard waitingText != oldValue else { return }
+            updateMessageLabel()
+            if let waitingText { speak(waitingText) }
+        }
+    }
+    /// What stands in the place of the counts now: the message, else what the window waits for.
+    var shownText: String? { messageText ?? waitingText }
     /// Called when a message has run out or was cleared; not when another message replaces it.
     var onMessageEnd: (() -> Void)?
     /// The jobs and receptions that go on.
@@ -108,16 +119,17 @@ final class StatusBar: NSView {
         seenLongEnough = false
         actedEarly = false
         messageText = text
-        messageLabel.stringValue = text
-        messageLabel.toolTip = text
-        messageLabel.setAccessibilityLabel(text)
-        applyMessageVisibility()
+        updateMessageLabel()
+        speak(text)
+        if !staysUntilSeen || isKey() { startTimer() }
+    }
+
+    private func speak(_ text: String) {
         if let announce {
             announce(text)
         } else {
             NSAccessibility.post(element: messageLabel, notification: .announcementRequested, userInfo: Self.announcement(text))
         }
-        if !staysUntilSeen || isKey() { startTimer() }
     }
 
     /// The window became key: a message that waits to be seen starts its time now.
@@ -153,14 +165,18 @@ final class StatusBar: NSView {
         staysUntilSeen = false
         guard messageText != nil else { return }
         messageText = nil
-        applyMessageVisibility()
+        updateMessageLabel()
         onMessageEnd?()
     }
 
-    private func applyMessageVisibility() {
-        let showing = messageText != nil
-        messageLabel.isHidden = !showing
-        countLabel.isHidden = showing
+    private func updateMessageLabel() {
+        if let shownText {
+            messageLabel.stringValue = shownText
+            messageLabel.toolTip = shownText
+            messageLabel.setAccessibilityLabel(shownText)
+        }
+        messageLabel.isHidden = shownText == nil
+        countLabel.isHidden = shownText != nil
         needsLayout = true
     }
 
@@ -195,14 +211,14 @@ final class StatusBar: NSView {
         let margin: CGFloat = 12
         let gap: CGFloat = 12
         let right = bounds.width - margin
-        let left = messageText == nil ? countLabel : messageLabel
+        let left = shownText == nil ? countLabel : messageLabel
         let leftWanted = Self.width(of: left)
         let chipShown = !chip.isHidden
         let chipWanted = chipShown ? chip.fittingSize.width : 0
         let chipFixed = chipShown ? ChipView.fixedWidth + gap : 0
         let jobFixed = jobView.isHidden ? 0 : jobView.fixedWidth + gap
         let jobText = jobView.isHidden ? 0 : jobView.textWidth
-        let freeWanted = freeBytes == nil || messageText != nil ? 0 : Self.width(of: freeLabel) + gap
+        let freeWanted = freeBytes == nil || shownText != nil ? 0 : Self.width(of: freeLabel) + gap
         // Never given away: the margins, the chip's clear button and the job's buttons.
         let room = max(right - margin - chipFixed - jobFixed, 0)
         let chipText = max(chipWanted - ChipView.fixedWidth, 0)
@@ -213,7 +229,7 @@ final class StatusBar: NSView {
         let soft: CGFloat = 40
         let available = room - (freeShown ? freeWanted : 0)
         let widths: [CGFloat]
-        if messageText == nil {
+        if shownText == nil {
             let counts = min(leftWanted, max(available - chipText - jobText, 0))
             let rest = Self.shrink([(chipText, soft), (jobText, soft)], into: available - counts)
             widths = [rest[0], counts, rest[1]]
@@ -254,7 +270,7 @@ final class StatusBar: NSView {
     }
 
     var frames: Frames {
-        let left = messageText == nil ? countLabel : messageLabel
+        let left = shownText == nil ? countLabel : messageLabel
         return Frames(
             chip: chip.isHidden ? nil : chip.frame,
             chipButton: chip.isHidden ? nil : chip.convert(chip.clearButtonFrame, to: self),

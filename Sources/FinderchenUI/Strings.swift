@@ -1124,3 +1124,56 @@ extension Strings {
         count == 1 ? " Am Archiv wurde nichts geändert." : " An den Archiven wurde nichts geändert."
     }
 }
+
+// MARK: - Always open with
+
+extension Strings {
+    /// While a change of default applications waits: for the system's question, for the end of another change before
+    /// it, or only for the system. So it promises no question.
+    static func waitingForDefaultApp(_ app: AppInfo, for items: [FileItem]) -> String {
+        "finderchen wartet auf macOS: \(kinds(of: items)) sollen immer mit \(given(app.name)) öffnen. Vielleicht musst du das erst bestätigen."
+    }
+
+    /// The end of a change: what opens with `app` now, what did before, what stays as it was, and the files with a
+    /// choice of their own that could not be removed.
+    static func defaultAppEnd(_ outcome: DefaultAppChange.Outcome, app: AppInfo, for items: [FileItem]) -> String {
+        func named(_ result: DefaultAppChange.Result) -> String? {
+            let types = outcome.results.filter { $0.result == result }.map(\.type)
+            let found = items.filter { item in AppChoices.type(of: item).map(types.contains) ?? false }
+            return found.isEmpty ? nil : kinds(of: found)
+        }
+        var sentences: [String] = []
+        if let changed = named(.changed) { sentences.append("\(changed) öffnen jetzt mit \(given(app.name)).") }
+        if let same = named(.alreadySet) { sentences.append("\(same) öffnen schon mit \(given(app.name)).") }
+        var told: [DefaultAppChange.Result] = []
+        for result in outcome.results.map(\.result) where !told.contains(result) {
+            guard case let .unchanged(current) = result, let kept = named(result) else { continue }
+            told.append(result)
+            sentences.append(
+                current.map { "Unverändert: \(kept) öffnen weiter mit \(given($0.name))." }
+                    ?? "Unverändert: Für \(kept) ist kein Standardprogramm festgelegt.")
+        }
+        if !outcome.keptOverrides.isEmpty {
+            let verb = outcome.keptOverrides.count == 1 ? "öffnet" : "öffnen"
+            sentences.append(
+                "\(someNames(outcome.keptOverrides)) \(verb) vielleicht weiter anders: Eine eigene Programmwahl ließ sich dort nicht entfernen.")
+        }
+        return sentences.joined(separator: " ")
+    }
+
+    /// ".pdf-Dateien", ".jpg- und .png-Dateien", ".pdf-Dateien und .rtfd-Pakete": the extensions of the items, each
+    /// once. A package is not called a file: its context menu says "Paketinhalt zeigen".
+    private static func kinds(of items: [FileItem]) -> String {
+        func compound(_ word: String, _ items: [FileItem]) -> String? {
+            var extensions: [String] = []
+            for item in items {
+                let ext = ".\(FileNames.shown(fileExtension(of: item.name)))-"
+                if !extensions.contains(ext) { extensions.append(ext) }
+            }
+            return extensions.isEmpty ? nil : joined(extensions) + word
+        }
+        let files = compound("Dateien", items.filter { $0.kind != .package })
+        let packages = compound("Pakete", items.filter { $0.kind == .package })
+        return joined([files, packages].compactMap { $0 })
+    }
+}

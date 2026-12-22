@@ -304,13 +304,6 @@ final class OpenWithTests: XCTestCase {
         XCTAssertTrue(s.apps.changes.isEmpty)
     }
 
-    func testAlwaysOpensOnceAndLeavesTheDefaultAlone() throws {
-        let s = try setup(files: ["a.txt"], apps: textApps())
-        pick("Editor", in: try filled("Immer öffnen mit", row: 0, in: s))
-        XCTAssertEqual(s.opened.with.map(\.app), [editor.url])
-        XCTAssertTrue(s.apps.changes.isEmpty)
-    }
-
     func testAHitOfASearchOpensUnderItsOwnAddress() throws {
         let s = try setup(files: ["x.txt", "b/x.txt"], apps: textApps())
         s.window.model.search(for: "x")
@@ -338,5 +331,279 @@ final class OpenWithTests: XCTestCase {
         waitUntil { !s.opened.with.isEmpty }
         XCTAssertEqual(s.opened.with.map { $0.urls.map(\.path) }, [[s.url("b.txt").path]])
         XCTAssertTrue(FileManager.default.fileExists(atPath: s.url("b.txt").path))
+    }
+
+    // MARK: - Always
+
+    private func askingApps() -> FakeApps {
+        FakeApps(
+            [.plainText: [viewer, editor], .pdf: [viewer, editor]], defaults: [.plainText: viewer, .pdf: viewer], asks: true)
+    }
+
+    private func bar(_ window: BrowserWindowController) -> StatusBar { window.list.statusBar }
+
+    private static let waitingForText =
+        "finderchen wartet auf macOS: .txt-Dateien sollen immer mit „Editor“ öffnen. Vielleicht musst du das erst bestätigen."
+    private static let waitingForPDF =
+        "finderchen wartet auf macOS: .pdf-Dateien sollen immer mit „Editor“ öffnen. Vielleicht musst du das erst bestätigen."
+
+    func testAlwaysChangesTheDefaultWaitsForTheAnswerAndThenOpens() throws {
+        let s = try setup(files: ["a.txt", "b.txt"], apps: askingApps())
+        s.window.list.table.selectAll(nil)
+        pick("Editor", in: try filled("Immer öffnen mit", row: 0, in: s))
+        waitUntil { s.apps.isAsking }
+        XCTAssertEqual(s.apps.changes.map(\.app), [editor.url])
+        XCTAssertEqual(s.apps.changes.map(\.type), [.plainText])
+        XCTAssertEqual(bar(s.window).shownText, Self.waitingForText)
+        drainMainQueue()
+        XCTAssertTrue(s.opened.with.isEmpty, "nothing opens over the question")
+
+        s.apps.answer(accept: true)
+        waitUntil { !s.opened.with.isEmpty }
+        XCTAssertEqual(s.opened.with.map(\.app), [editor.url])
+        XCTAssertEqual(s.opened.with.map { $0.urls.map(\.path) }, [["a.txt", "b.txt"].map { s.url($0).path }])
+        XCTAssertEqual(bar(s.window).shownText, ".txt-Dateien öffnen jetzt mit „Editor“.")
+        XCTAssertFalse(bar(s.window).holdsStayingMessage)
+        bar(s.window).clearMessage()
+        XCTAssertNil(bar(s.window).shownText, "the hint went with the answer")
+    }
+
+    func testKeepingTheOldApplicationStillOpensWithTheChosenOne() throws {
+        let s = try setup(files: ["a.txt"], apps: askingApps())
+        pick("Editor", in: try filled("Immer öffnen mit", row: 0, in: s))
+        waitUntil { s.apps.isAsking }
+        s.apps.answer(accept: false)
+        waitUntil { !s.opened.with.isEmpty }
+        XCTAssertEqual(s.opened.with.map(\.app), [editor.url])
+        XCTAssertEqual(bar(s.window).shownText, "Unverändert: .txt-Dateien öffnen weiter mit „Viewer“.")
+        XCTAssertTrue(bar(s.window).holdsStayingMessage, "the chosen application may cover the window now")
+        bar(s.window).clearMessage()
+        XCTAssertNil(bar(s.window).shownText)
+    }
+
+    func testTheDefaultOfTodayIsNotAskedForAndOpens() throws {
+        let s = try setup(files: ["a.txt"], apps: askingApps())
+        pick("Viewer (Standard)", in: try filled("Immer öffnen mit", row: 0, in: s))
+        waitUntil { !s.opened.with.isEmpty }
+        XCTAssertTrue(s.apps.changes.isEmpty)
+        XCTAssertEqual(bar(s.window).shownText, ".txt-Dateien öffnen schon mit „Viewer“.")
+    }
+
+    func testAlwaysWithAnotherApplicationThatHasToBeChosen() throws {
+        let s = try setup(files: ["a.txt"], apps: textApps(), choose: writer.url)
+        pick("Anderes Programm…", in: try filled("Immer öffnen mit", row: 0, in: s))
+        waitUntil { !s.opened.with.isEmpty }
+        XCTAssertEqual(s.apps.changes.map(\.app), [writer.url])
+        XCTAssertEqual(s.opened.with.map(\.app), [writer.url])
+        XCTAssertEqual(bar(s.window).shownText, ".txt-Dateien öffnen jetzt mit „Writer“.")
+    }
+
+    func testElevenFilesAskBeforeTheDefaultChanges() throws {
+        let s = try setup(files: (0..<11).map { "f\($0).txt" }, apps: textApps())
+        var proceed: (() -> Void)?
+        s.window.confirmOpening = { _, go in proceed = go }
+        s.window.list.table.selectAll(nil)
+        pick("Editor", in: try filled("Immer öffnen mit", row: 0, in: s))
+        XCTAssertNotNil(proceed)
+        XCTAssertNil(bar(s.window).waitingText, "nothing has begun")
+        proceed?()
+        waitUntil { !s.opened.with.isEmpty }
+        XCTAssertEqual(s.apps.changes.count, 1)
+        XCTAssertEqual(s.opened.with.map(\.urls.count), [11])
+    }
+
+    func testAFileRenamedToANameWithoutAnExtensionOnlyOpens() throws {
+        let s = try setup(files: ["a.txt"], apps: textApps())
+        s.window.list.showSelection(["a.txt"])
+        let sub = try filled("Immer öffnen mit", row: 0, in: s)
+        s.window.renameSelection(nil)
+        let session = try XCTUnwrap(s.window.renameSession)
+        let text = try XCTUnwrap(session.field.currentEditor() as? NSTextView)
+        text.selectAll(nil)
+        text.insertText("README", replacementRange: text.selectedRange)
+        pick("Editor", in: sub)
+        waitUntil { !s.opened.with.isEmpty }
+        XCTAssertEqual(s.opened.with.map { $0.urls.map(\.path) }, [[s.url("README").path]])
+        XCTAssertTrue(s.apps.changes.isEmpty, "never the default for files of unknown type")
+    }
+
+    func testALinkOpensUnderItsOwnAddress() throws {
+        let s = try setup(files: ["target.txt"], apps: textApps())
+        try FileManager.default.createSymbolicLink(atPath: s.url("link.txt").path, withDestinationPath: "target.txt")
+        s.window.reload()
+        waitUntil { s.window.list.items.count == 2 }
+        let row = try XCTUnwrap(s.window.list.items.firstIndex { $0.name == "link.txt" })
+        pick("Editor", in: try filled("Immer öffnen mit", row: row, in: s))
+        waitUntil { !s.opened.with.isEmpty }
+        XCTAssertEqual(s.opened.with.map { $0.urls.map(\.path) }, [[s.url("link.txt").path]])
+    }
+
+    func testTheHintLeavesALaterMessageAloneAndDoesNotComeBackAfterTheAnswer() throws {
+        let s = try setup(files: ["a.txt"], apps: askingApps())
+        pick("Editor", in: try filled("Immer öffnen mit", row: 0, in: s))
+        waitUntil { s.apps.isAsking }
+        let bar = bar(s.window)
+        bar.showMessage("Etwas anderes.")
+        XCTAssertEqual(bar.shownText, "Etwas anderes.", "a later message covers the hint")
+        bar.clearMessage()
+        XCTAssertEqual(bar.shownText, Self.waitingForText, "macOS still waits")
+        bar.showMessage("Noch etwas.")
+        bar.waitingText = nil
+        XCTAssertEqual(bar.shownText, "Noch etwas.", "the end of the hint leaves the message")
+        bar.clearMessage()
+        XCTAssertNil(bar.shownText)
+        s.apps.answer(accept: true)
+        waitUntil { !s.opened.with.isEmpty }
+        bar.clearMessage()
+        XCTAssertNil(bar.shownText)
+    }
+
+    func testTwoChangesInOneWindowWaitForEachOtherAndEachSaysItsEnd() throws {
+        let s = try setup(files: ["a.txt", "b.pdf"], apps: askingApps())
+        pick("Editor", in: try filled("Immer öffnen mit", row: 0, in: s))
+        waitUntil { s.apps.isAsking }
+        pick("Editor", in: try filled("Immer öffnen mit", row: 1, in: s))
+        waitUntil { s.window.defaultAppHints.count == 2 }
+        XCTAssertEqual(bar(s.window).shownText, Self.waitingForText, "the older one, whose question is open")
+        XCTAssertEqual(s.apps.changes.map(\.type), [.plainText])
+
+        s.apps.answer(accept: true)
+        waitUntil { s.opened.with.count == 1 && s.apps.isAsking }
+        XCTAssertEqual(bar(s.window).shownText, ".txt-Dateien öffnen jetzt mit „Editor“.")
+        bar(s.window).clearMessage()
+        XCTAssertEqual(bar(s.window).shownText, Self.waitingForPDF)
+        XCTAssertEqual(s.apps.changes.map(\.type), [.plainText, .pdf])
+
+        s.apps.answer(accept: false)
+        waitUntil { s.opened.with.count == 2 }
+        XCTAssertEqual(bar(s.window).shownText, "Unverändert: .pdf-Dateien öffnen weiter mit „Viewer“.")
+        bar(s.window).clearMessage()
+        XCTAssertNil(bar(s.window).shownText)
+    }
+
+    func testTwoWindowsWaitForEachOtherAndEachShowsItsOwn() throws {
+        let s = try setup(files: ["a.txt", "b.pdf"], apps: askingApps())
+        let other = s.manager.newWindow(at: s.folder)
+        other.waitForRows(of: s.folder)
+        pick("Editor", in: try filled("Immer öffnen mit", row: 0, in: s))
+        waitUntil { s.apps.isAsking }
+        let sub = try submenu("Immer öffnen mit", of: other.list.contextMenu(forRow: 1))
+        waitUntil { titles(sub) != ["Lädt…"] }
+        pick("Editor", in: sub)
+        waitUntil { other.defaultAppHints.count == 1 }
+        XCTAssertEqual(bar(s.window).shownText, Self.waitingForText)
+        XCTAssertEqual(bar(other).shownText, Self.waitingForPDF)
+        XCTAssertEqual(s.apps.changes.map(\.type), [.plainText], "one question at a time, also from two windows")
+        s.apps.answer(accept: true)
+        waitUntil { s.opened.with.count == 1 && s.apps.isAsking }
+        XCTAssertEqual(bar(s.window).shownText, ".txt-Dateien öffnen jetzt mit „Editor“.")
+        XCTAssertEqual(bar(other).shownText, Self.waitingForPDF)
+        s.apps.answer(accept: true)
+        waitUntil { s.opened.with.count == 2 }
+        XCTAssertEqual(bar(other).shownText, ".pdf-Dateien öffnen jetzt mit „Editor“.")
+        XCTAssertEqual(bar(s.window).shownText, ".txt-Dateien öffnen jetzt mit „Editor“.")
+    }
+
+    func testAWindowClosedBeforeTheAnswerIsReleasedAndTheResultShowsOnAnother() throws {
+        let s = try setup(files: ["a.txt"], apps: askingApps())
+        weak var closed: BrowserWindowController?
+        weak var closedWindow: NSWindow?
+        try autoreleasepool {
+            let window = s.manager.newWindow(at: s.folder)
+            window.waitForRows(of: s.folder)
+            let sub = try submenu("Immer öffnen mit", of: window.list.contextMenu(forRow: 0))
+            waitUntil { titles(sub) != ["Lädt…"] }
+            pick("Editor", in: sub)
+            waitUntil { s.apps.isAsking }
+            closed = window
+            closedWindow = window.window
+            window.close()
+        }
+        waitUntil { closed == nil && closedWindow == nil }
+        XCTAssertTrue(s.opened.with.isEmpty)
+        XCTAssertNil(bar(s.window).shownText, "the hint belonged to the window that is gone")
+        s.apps.answer(accept: false)
+        waitUntil { !s.opened.with.isEmpty }
+        XCTAssertEqual(s.opened.with.map(\.app), [editor.url])
+        XCTAssertEqual(s.opened.with.map { $0.urls.map(\.path) }, [[s.url("a.txt").path]])
+        XCTAssertEqual(bar(s.window).shownText, "Unverändert: .txt-Dateien öffnen weiter mit „Viewer“.")
+        XCTAssertTrue(bar(s.window).holdsStayingMessage)
+    }
+
+    func testAClosedWindowThatIsStillHeldHandsTheResultOnToo() throws {
+        let s = try setup(files: ["a.txt"], apps: askingApps())
+        var elsewhere: [(text: String, stays: Bool)] = []
+        s.window.showElsewhere = { [opened = s.opened] in
+            // Without any window this is an alert that holds everything after it until the user closes it.
+            XCTAssertEqual(opened.with.count, 1, "the file opens before the text shows")
+            elsewhere.append(($0, $1))
+        }
+        pick("Editor", in: try filled("Immer öffnen mit", row: 0, in: s))
+        waitUntil { s.apps.isAsking }
+        s.window.close()
+        s.apps.answer(accept: true)
+        waitUntil { !s.opened.with.isEmpty }
+        XCTAssertEqual(elsewhere.map(\.text), [".txt-Dateien öffnen jetzt mit „Editor“."])
+        XCTAssertEqual(elsewhere.map(\.stays), [false])
+        XCTAssertNil(bar(s.window).messageText)
+    }
+
+    func testAFileWhoseOwnChoiceCannotBeRemovedIsNamed() throws {
+        let s = try setup(files: ["a.txt"], apps: textApps())
+        let path = s.url("a.txt").path
+        XCTAssertEqual(setxattr(path, "com.apple.LaunchServices.OpenWith", "x", 1, 0, XATTR_NOFOLLOW), 0)
+        XCTAssertEqual(chmod(path, 0o444), 0)
+        pick("Editor", in: try filled("Immer öffnen mit", row: 0, in: s))
+        waitUntil { !s.opened.with.isEmpty }
+        XCTAssertEqual(
+            bar(s.window).shownText,
+            ".txt-Dateien öffnen jetzt mit „Editor“. „a.txt“ öffnet vielleicht weiter anders: Eine eigene Programmwahl ließ sich dort nicht entfernen.")
+        XCTAssertTrue(bar(s.window).holdsStayingMessage)
+    }
+
+    // MARK: - The texts
+
+    private func end(_ results: [(UTType, DefaultAppChange.Result)], kept: [String] = [], _ items: [FileItem]) -> String {
+        Strings.defaultAppEnd(
+            .init(
+                results: results.map { .init(type: $0.0, result: $0.1) },
+                keptOverrides: kept.map { URL(fileURLWithPath: "/invented/\($0)") }),
+            app: editor, for: items)
+    }
+
+    func testTheTextsOfOneType() {
+        let one = [file("a.pdf")]
+        XCTAssertEqual(end([(.pdf, .changed)], one), ".pdf-Dateien öffnen jetzt mit „Editor“.")
+        XCTAssertEqual(end([(.pdf, .alreadySet)], one), ".pdf-Dateien öffnen schon mit „Editor“.")
+        XCTAssertEqual(end([(.pdf, .unchanged(viewer))], one), "Unverändert: .pdf-Dateien öffnen weiter mit „Viewer“.")
+        XCTAssertEqual(
+            end([(.pdf, .unchanged(nil))], one), "Unverändert: Für .pdf-Dateien ist kein Standardprogramm festgelegt.")
+    }
+
+    func testTheTextNamesTheExtensionsOfTheFilesAndCallsAPackageAPackage() throws {
+        let package = package("d.rtfd")
+        let rtfd = try XCTUnwrap(AppChoices.type(of: package))
+        XCTAssertEqual(end([(rtfd, .changed)], [package]), ".rtfd-Pakete öffnen jetzt mit „Editor“.")
+        let pictures = [file("a.JPG"), file("b.jpeg"), file("c.jpg")]
+        XCTAssertEqual(end([(.jpeg, .changed)], pictures), ".jpg- und .jpeg-Dateien öffnen jetzt mit „Editor“.")
+        XCTAssertEqual(
+            Strings.waitingForDefaultApp(editor, for: [file("a.txt"), package, file("b.pdf")]),
+            "finderchen wartet auf macOS: .txt- und .pdf-Dateien und .rtfd-Pakete sollen immer mit „Editor“ öffnen. Vielleicht musst du das erst bestätigen.")
+    }
+
+    func testSeveralTypesMakeOneText() {
+        let items = [file("a.pdf"), file("b.txt"), file("c.png"), file("d.html"), file("e.jpg"), file("f.zip")]
+        XCTAssertEqual(
+            end([(.pdf, .changed), (.plainText, .changed)], items), ".pdf- und .txt-Dateien öffnen jetzt mit „Editor“.")
+        XCTAssertEqual(
+            end([
+                (.pdf, .unchanged(viewer)), (.plainText, .changed), (.png, .alreadySet), (.html, .unchanged(viewer)),
+                (.jpeg, .unchanged(writer)), (.zip, .unchanged(nil)),
+            ], kept: ["b.txt", "c.png"], items),
+            ".txt-Dateien öffnen jetzt mit „Editor“. .png-Dateien öffnen schon mit „Editor“. "
+                + "Unverändert: .pdf- und .html-Dateien öffnen weiter mit „Viewer“. "
+                + "Unverändert: .jpg-Dateien öffnen weiter mit „Writer“. "
+                + "Unverändert: Für .zip-Dateien ist kein Standardprogramm festgelegt. "
+                + "„b.txt“ und „c.png“ öffnen vielleicht weiter anders: Eine eigene Programmwahl ließ sich dort nicht entfernen.")
     }
 }
