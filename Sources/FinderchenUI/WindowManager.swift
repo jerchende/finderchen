@@ -126,7 +126,8 @@ final class WindowManager {
     // MARK: - Settings
 
     /// Made when it is first asked for and kept from then on, also closed: a change of the standard file manager goes
-    /// on without the window and shows when it opens again. Not one of `controllers`: it counts as no window anywhere.
+    /// on without the window and shows when it opens again. Not one of `controllers`: the window manager
+    /// neither counts it nor puts a dialog on it. What asks AppKit for the key window (`Opener`) does find it.
     private(set) var settingsWindow: SettingsWindow?
 
     /// "Einstellungen …": the one settings window, in front.

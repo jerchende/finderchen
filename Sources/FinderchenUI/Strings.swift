@@ -1236,12 +1236,13 @@ extension Strings {
     static let otherFolder = "Anderer Ordner…"
     static let chooseFolder = "Auswählen"
 
-    /// ⌘N in a window opens the folder of that window, whatever is set.
+    /// ⌘N with a browser window in front opens the folder of that window; the Dock icon opens a window only when there
+    /// is none, else it brings one back.
     static let newWindowsNote =
-        "Gilt beim Start und wenn kein Fenster offen ist. In einem Fenster öffnet ⌘N dessen Ordner noch einmal."
+        "Gilt beim Start, für das Dock-Symbol ohne offene Dateifenster und für ⌘N, wenn keines vorn ist."
     /// Says nothing about why: it may be deleted, on a drive that is not connected, or out of reach.
     static let newWindowFolderMissing =
-        "Dieser Ordner ist gerade nicht zu finden. Solange er fehlt, öffnen neue Fenster deinen Benutzerordner."
+        "Dieser Ordner ist gerade nicht zu finden. Solange er fehlt, öffnet sich stattdessen dein Benutzerordner."
     static let newWindowFolderSilent =
         "Ob es diesen Ordner noch gibt, ist gerade unklar: Das Laufwerk antwortet nicht rechtzeitig."
 
@@ -1249,12 +1250,16 @@ extension Strings {
     static func chosenFolder(_ folder: URL) -> String {
         let name = FileNames.shown(folder.lastPathComponent)
         guard [downloads, homeFolder].contains(name) else { return name }
-        return "\(name) (\((folder.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath))"
+        let place = (folder.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
+        return "\(name) (\(FileNames.shown(place)))"
     }
 
     // The standard file manager. "Führen zu finderchen" is what the two entries say: the desktop and programs that
     // address the Finder itself stay with it.
     static let readingFileManager = "Wird gelesen …"
+    /// The system has not said in time where finderchen is entered; the answer may still come.
+    static let fileManagerSilent =
+        "macOS antwortet gerade nicht. Ob finderchen eingetragen ist, ist deshalb unklar; sobald die Antwort da ist, steht sie hier."
 
     /// While a change runs: the system may ask about folders, not ask at all, or still have a question open about
     /// something else, for which this change waits.
@@ -1264,32 +1269,29 @@ extension Strings {
 
     /// Where finderchen is entered, and what the user can do about it.
     static func fileManager(_ state: FileManagerSwitch.State) -> String {
+        let folders = "Ordner aus anderen Programmen"
+        let reveals = "„Im Finder zeigen“"
+        let foldersBack = "„\(backToFinder)“ stellt für Ordner den Finder ein."
         if state.isOn {
-            return "Ordner aus anderen Programmen und „Im Finder zeigen“ führen zu finderchen. "
-                + "Neu gestartete Programme halten sich sofort daran, laufende vielleicht erst nach einem Neustart oder "
-                + "wenn du dich neu anmeldest. "
-                + "Schaltest du es aus, gilt wieder der Finder, auch wenn vorher ein anderer Dateimanager eingestellt war."
+            return "\(folders) und \(reveals) führen zu finderchen. Laufende Programme merken das vielleicht erst nach einem "
+                + "Neustart oder einer Neuanmeldung. Ausschalten stellt den Finder ein."
         }
-        let foldersBack = " „\(backToFinder)“ stellt für Ordner den Finder ein, nicht den Dateimanager von früher."
         switch (state.folders, state.reveals, state.isRevealsKnown) {
         case (true, _, true):
-            return "Nur halb eingeschaltet: Ordner aus anderen Programmen führen zu finderchen, „Im Finder zeigen“ nicht. "
-                + "Der Schalter schaltet auch das ein." + foldersBack
+            return "Nur halb eingeschaltet: \(folders) führen zu finderchen, \(reveals) nicht. "
+                + "Einschalten ergänzt das Fehlende, \(foldersBack)"
         case (true, _, false):
-            return "Ordner aus anderen Programmen führen zu finderchen. Ob „Im Finder zeigen“ das auch tut, kann "
-                + "finderchen gerade nicht feststellen. Der Schalter versucht, beides einzuschalten." + foldersBack
+            return "\(folders) führen zu finderchen. Ob \(reveals) das auch tut, kann finderchen gerade nicht feststellen. "
+                + "Einschalten versucht beides, \(foldersBack)"
         case (false, true, _):
-            return "Nur halb eingeschaltet: „Im Finder zeigen“ führt zu finderchen, Ordner aus anderen Programmen nicht. "
-                + "Der Schalter schaltet auch die ein. "
-                + "„\(backToFinder)“ stellt „Im Finder zeigen“ auf den Finder um, nicht auf den Dateimanager von früher."
+            return "Nur halb eingeschaltet: \(reveals) führt zu finderchen, \(folders) nicht. "
+                + "Einschalten ergänzt das Fehlende, „\(backToFinder)“ stellt „Im Finder zeigen“ auf den Finder um."
         case (false, false, true):
-            return "Ordner aus anderen Programmen und „Im Finder zeigen“ führen nicht zu finderchen. "
-                + "Beim Einschalten fragt macOS vielleicht nach. "
-                + "Schaltest du es später wieder aus, gilt der Finder, auch wenn jetzt ein anderer Dateimanager eingestellt ist."
+            return "\(folders) und \(reveals) führen nicht zu finderchen. Beim Einschalten fragt macOS vielleicht nach. "
+                + "Späteres Ausschalten stellt den Finder ein."
         case (false, false, false):
-            return "Ordner aus anderen Programmen führen nicht zu finderchen. Ob „Im Finder zeigen“ das tut, kann "
-                + "finderchen gerade nicht feststellen. Versuch es mit dem Schalter oder öffne dieses Fenster später noch "
-                + "einmal. Ausschalten stellt den Finder ein, nicht den Dateimanager von früher."
+            return "\(folders) führen nicht zu finderchen. Ob \(reveals) das tut, kann finderchen gerade nicht feststellen. "
+                + "Versuch es mit dem Schalter oder öffne dieses Fenster später noch einmal."
         }
     }
 
@@ -1300,7 +1302,7 @@ extension Strings {
         case .done:
             return on
                 ? nil
-                : "Ausgeschaltet. Laufende Programme merken das vielleicht erst nach einem Neustart oder wenn du dich neu anmeldest."
+                : "Ausgeschaltet. Laufende Programme merken das vielleicht erst nach einem Neustart oder einer Neuanmeldung."
         case .declined:
             return on
                 ? "Du hast für Ordner das bisherige Programm behalten, deshalb wurde nichts geändert."
@@ -1323,6 +1325,6 @@ extension Strings {
         case (false, true): entered = "für „Im Finder zeigen“"
         case (false, false): return reason
         }
-        return reason + " Eingetragen ist ein finderchen trotzdem schon: \(entered). Auch das änderst du nur von dort."
+        return reason + " Eingetragen ist ein finderchen trotzdem schon: \(entered)."
     }
 }

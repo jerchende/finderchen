@@ -15,7 +15,8 @@ private final class FakeEntries: AppRegistry, FileManagerRegistry, @unchecked Se
     private var stores: Bool
     private let asks: Bool
     private var question: CheckedContinuation<Bool, Never>?
-    private var gates: [DispatchSemaphore] = []
+    /// For the next reads, in order; `nil` lets one pass.
+    private var gates: [DispatchSemaphore?] = []
     private var readCount = 0
 
     /// `asks`: a change for folders waits for `answer`. `stores`: false refuses every change of the file viewer.
@@ -59,6 +60,12 @@ private final class FakeEntries: AppRegistry, FileManagerRegistry, @unchecked Se
         let gate = DispatchSemaphore(value: 0)
         locked { gates.append(gate) }
         return gate
+    }
+
+    /// Lets `count` reads pass and holds the one after them.
+    func holdRead(afterNext count: Int) -> DispatchSemaphore {
+        locked { gates += Array(repeating: nil, count: count) }
+        return holdNextRead()
     }
 
     func fileViewer() -> FileViewerEntry {
@@ -118,6 +125,7 @@ final class SettingsWindowTests: XCTestCase {
         let scratch: Scratch
         let entries: FakeEntries
         var services: Services
+        private(set) var said: [String] = []
         private(set) lazy var manager = WindowManager(services: services, showsWindows: false)
 
         init(_ entries: FakeEntries = FakeEntries(), app: URL = FakeEntries.own) throws {
@@ -129,6 +137,15 @@ final class SettingsWindowTests: XCTestCase {
             services.fileManagerSwitch = FileManagerSwitch(
                 app: app, bundleID: FakeEntries.id, apps: entries, viewer: entries, change: change)
             try FileManager.default.createDirectory(at: services.downloads, withIntermediateDirectories: true)
+            services.announce = { [weak self] text, _ in self?.said.append(text) }
+        }
+
+        /// Waits until `count` more reads of the state have ended and whatever they answered has arrived.
+        func finish(_ count: Int = 1, after signal: () -> Void) {
+            let finished = services.fileManagerReads.finishedForTests
+            signal()
+            waitUntil { services.fileManagerReads.finishedForTests >= finished + count }
+            drainMainQueue()
         }
 
         /// The window with the state it reads when it opens.
@@ -311,6 +328,9 @@ final class SettingsWindowTests: XCTestCase {
         let settings = s.open()
         XCTAssertEqual(settings.folderPopup.titleOfSelectedItem, "Downloads (/demo)")
         XCTAssertEqual(settings.folderPopup.numberOfItems, 5)
+        XCTAssertEqual(
+            Strings.chosenFolder(URL(fileURLWithPath: "/demo/a:b/Downloads", isDirectory: true)), "Downloads (/demo/a/b)",
+            "a colon on disk is a slash to the user")
     }
 
     func testAMissingFolderStaysWithAHint() throws {
@@ -328,6 +348,12 @@ final class SettingsWindowTests: XCTestCase {
         waitUntil { settings.folderText.stringValue == Strings.newWindowFolderMissing }
         XCTAssertEqual(s.services.view.value.newWindowFolder, folder)
         XCTAssertEqual(settings.folderPopup.titleOfSelectedItem, "Projekte")
+        try s.scratch.folder("Projekte")
+        becomeActive()
+        waitUntil { settings.folderText.stringValue == Strings.newWindowsNote }
+        try FileManager.default.removeItem(at: folder)
+        becomeActive()
+        waitUntil { settings.folderText.stringValue == Strings.newWindowFolderMissing }
         pick("Benutzerordner", in: settings)
         XCTAssertEqual(settings.folderText.stringValue, Strings.newWindowsNote, "the hint was about the other folder")
     }
@@ -386,20 +412,87 @@ final class SettingsWindowTests: XCTestCase {
         XCTAssertEqual(s.entries.reads, reads + 1, "a closed window reads nothing")
     }
 
-    func testALateAnswerDoesNotReplaceANewerOne() throws {
+    /// The second read waits for the first, whose answer is from before the change outside: it is read once more.
+    func testALateAnswerDoesNotStandForANewerRead() throws {
         let s = try Setup()
         let late = s.entries.holdNextRead()
         let settings = s.manager.showSettings()
         waitUntil { s.entries.reads == 1 }
         s.entries.set(folders: true, .app(FakeEntries.id))
-        becomeActive()
-        waitUntil { settings.fileManagerToggle.state == .on }
-        // The late one says "off" for the file viewer.
-        let answers = settings.answersForTests
-        late.signal()
-        waitUntil { settings.answersForTests == answers + 1 }
+        for _ in 0..<5 { becomeActive() }
+        s.finish(2) { late.signal() }
+        XCTAssertEqual(s.entries.reads, 2, "reads that hang do not pile up")
         XCTAssertEqual(settings.fileManagerToggle.state, .on)
         XCTAssertEqual(settings.fileManagerText.stringValue, text(on: true))
+    }
+
+    func testWithoutAnAnswerInTimeItSaysSoAndShowsALateOne() throws {
+        let s = try Setup()
+        s.services.checkTimeout = 0.05
+        let late = s.entries.holdNextRead()
+        let settings = s.manager.showSettings()
+        XCTAssertEqual(settings.fileManagerText.stringValue, Strings.readingFileManager)
+        waitUntil { settings.fileManagerText.stringValue == Strings.fileManagerSilent }
+        XCTAssertTrue(settings.fileManagerToggle.isHidden)
+        late.signal()
+        waitUntil { !settings.fileManagerToggle.isHidden }
+        XCTAssertEqual(settings.fileManagerText.stringValue, text(on: false))
+        // A state shown earlier is no longer certain either.
+        let second = s.entries.holdNextRead()
+        becomeActive()
+        waitUntil { settings.fileManagerText.stringValue == Strings.fileManagerSilent }
+        XCTAssertTrue(settings.fileManagerToggle.isHidden)
+        second.signal()
+        waitUntil { !settings.fileManagerToggle.isHidden }
+        XCTAssertEqual(s.said, [], "only the end of a change is said")
+    }
+
+    func testNotInstalledWithoutAnAnswerItSaysBoth() throws {
+        let s = try Setup(app: URL(fileURLWithPath: "/demo/Own.app", isDirectory: true))
+        s.services.checkTimeout = 0.05
+        let late = s.entries.holdNextRead()
+        defer { late.signal() }
+        let settings = s.manager.showSettings()
+        waitUntil {
+            settings.fileManagerText.stringValue == Strings.fileManagerNotInstalled(nil) + " " + Strings.fileManagerSilent
+        }
+        XCTAssertTrue(settings.fileManagerToggle.isHidden)
+    }
+
+    /// Also not when the read after the change would join it.
+    func testAReadThatHangsSinceBeforeAChangeIsNotUsedAfterIt() throws {
+        let s = try Setup(FakeEntries(asks: true))
+        let settings = s.open()
+        let reads = s.entries.reads
+        s.entries.set(folders: false, .app(FakeEntries.id))
+        let late = s.entries.holdNextRead()
+        becomeActive()
+        waitUntil { s.entries.reads == reads + 1 }
+        s.entries.set(folders: false, .absent)
+        settings.fileManagerToggle.performClick(nil)
+        waitUntil { s.entries.isAsking }
+        s.entries.answer(accept: false)
+        waitUntil { settings.fileManagerToggle.isEnabled }
+        XCTAssertTrue(settings.fileManagerText.stringValue.hasSuffix(text(on: false)))
+        s.finish { late.signal() }
+        XCTAssertTrue(settings.fileManagerText.stringValue.hasSuffix(text(on: false)))
+        XCTAssertTrue(settings.backToFinder.isHidden)
+    }
+
+    func testAfterDecliningTheReadHasATimeLimitToo() throws {
+        let s = try Setup(FakeEntries(asks: true))
+        s.services.checkTimeout = 0.05
+        let settings = s.manager.showSettings()
+        waitUntil { settings.fileManagerToggle.isEnabled && !settings.fileManagerToggle.isHidden }
+        settings.fileManagerToggle.performClick(nil)
+        waitUntil { s.entries.isAsking }
+        let entry = s.entries.holdRead(afterNext: 1)
+        defer { entry.signal() }
+        s.entries.answer(accept: false)
+        waitUntil { settings.fileManagerText.stringValue.hasSuffix(Strings.fileManagerSilent) }
+        XCTAssertTrue(settings.fileManagerText.stringValue.hasPrefix("Du hast für Ordner das bisherige Programm behalten"))
+        XCTAssertTrue(settings.fileManagerToggle.isHidden)
+        XCTAssertEqual(s.said, [settings.fileManagerText.stringValue])
     }
 
     func testTurningOnWaitsForTheAnswer() throws {
@@ -431,9 +524,7 @@ final class SettingsWindowTests: XCTestCase {
         s.entries.set(folders: false, .absent)
         settings.fileManagerToggle.performClick(nil)
         waitUntil { s.entries.isAsking }
-        let answers = settings.answersForTests
-        late.signal()
-        waitUntil { settings.answersForTests == answers + 1 }
+        s.finish { late.signal() }
         XCTAssertFalse(settings.fileManagerToggle.isEnabled)
         XCTAssertEqual(settings.fileManagerText.stringValue, Strings.changingFileManager(on: true))
         s.entries.answer(accept: true)
@@ -470,6 +561,26 @@ final class SettingsWindowTests: XCTestCase {
         XCTAssertEqual(
             settings.fileManagerText.stringValue,
             "Du hast für Ordner das bisherige Programm behalten, deshalb wurde nichts geändert. " + text(on: false))
+    }
+
+    func testTheEndOfAChangeIsAnnouncedAndTheSwitchExplainsItself() throws {
+        let s = try Setup(FakeEntries(asks: true))
+        let settings = s.open()
+        XCTAssertEqual(settings.fileManagerToggle.accessibilityHelp(), text(on: false))
+        XCTAssertEqual(s.said, [])
+        settings.fileManagerToggle.performClick(nil)
+        waitUntil { s.entries.isAsking }
+        XCTAssertEqual(s.said, [])
+        s.entries.answer(accept: false)
+        waitUntil { settings.fileManagerToggle.isEnabled }
+        XCTAssertEqual(s.said, [settings.fileManagerText.stringValue])
+        settings.fileManagerToggle.performClick(nil)
+        waitUntil { s.entries.isAsking }
+        s.entries.answer(accept: true)
+        waitUntil { settings.fileManagerToggle.isEnabled }
+        XCTAssertEqual(s.said.count, 2)
+        XCTAssertEqual(s.said.last, text(on: true))
+        XCTAssertEqual(settings.fileManagerToggle.accessibilityHelp(), text(on: true))
     }
 
     func testTurningOffSaysItStays() throws {
@@ -562,9 +673,9 @@ final class SettingsWindowTests: XCTestCase {
         XCTAssertEqual(settings.fileManagerText.stringValue, Strings.changingFileManager(on: true))
         XCTAssertEqual(s.entries.reads, reads)
         close(settings)
-        let answers = settings.answersForTests
         s.entries.answer(accept: false)
-        waitUntil { settings.answersForTests == answers + 1 }
+        waitUntil { settings.endedChangesForTests == 1 }
+        XCTAssertEqual(s.said, [], "a closed window says nothing")
         // The end is still said when the window opens again, with a state read anew.
         s.entries.set(folders: false, .app(FakeEntries.id))
         s.manager.showSettings()
@@ -615,6 +726,10 @@ final class SettingsWindowTests: XCTestCase {
     /// Everything the switch can say: every state, after every end of a change that can lead to it.
     private var displays: [(name: String, display: SwitchDisplay)] {
         var all: [(String, SwitchDisplay)] = [("reading", SwitchDisplay(state: nil, change: nil, isInstalled: true))]
+        for change in [nil, .ended(on: true, .declined), .ended(on: false, .declined)] as [SwitchDisplay.Change?] {
+            all.append(("silent", SwitchDisplay(state: nil, isSilent: true, change: change, isInstalled: true)))
+        }
+        all.append(("silent, not installed", SwitchDisplay(state: nil, isSilent: true, change: nil, isInstalled: false)))
         for state in Self.states {
             var changes: [SwitchDisplay.Change?] = [nil]
             for on in [true, false] {
@@ -637,8 +752,10 @@ final class SettingsWindowTests: XCTestCase {
             XCTAssertEqual(display.isOn, state.isOn)
             XCTAssertTrue(display.isEnabled && display.isShown)
             XCTAssertEqual(display.offersFinder, !state.isOn && (state.folders || state.reveals), "\(state)")
-            XCTAssertTrue(display.text.contains("Finder"), "what turning off sets: \(display.text)")
-            XCTAssertTrue(display.text.contains("Dateimanager"), "that no earlier one comes back: \(display.text)")
+            XCTAssertEqual(
+                display.text.contains("den Finder"), state.folders || state.reveals || state.isRevealsKnown,
+                "what going back sets, unless there is nothing to turn off: \(display.text)")
+            if !state.folders, !state.isRevealsKnown { XCTAssertFalse(display.text.contains("usschalten"), display.text) }
             XCTAssertEqual(display.text.contains("nicht feststellen"), !state.isRevealsKnown, display.text)
             XCTAssertEqual(display.text.contains("„Zurück zum Finder“"), display.offersFinder, display.text)
             let trial = SwitchDisplay(state: state, change: nil, isInstalled: false)

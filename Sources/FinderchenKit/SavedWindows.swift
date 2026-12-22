@@ -18,8 +18,8 @@ public struct ViewSettings: Codable, Equatable {
     public var showHidden: Bool
     /// The hint about Full Disk Access was answered (either button); it does not come again by itself.
     public var accessHintDismissed: Bool
-    /// "Ordner für neue Fenster": where the window at start opens, and ⌘N without a window. `nil` means the
-    /// default, the Downloads folder of the user. Set by hand until stage 4 brings its control.
+    /// "Neue Fenster öffnen in" of the settings: where the window at start opens, and ⌘N without a browser window in
+    /// front. `nil` means the default, the Downloads folder of the user.
     public var newWindowFolder: URL?
 
     public init(showHidden: Bool = false, accessHintDismissed: Bool = false, newWindowFolder: URL? = nil) {

@@ -70,6 +70,12 @@ struct Services {
     var networkChecks = Lookups<Bool>()
     /// Resolves and checks dropped items: the folder to use, or nil.
     var dropChecks = Lookups<URL?>()
+    /// Reads of the standard file manager for the settings; they ask the system, which may hang as well.
+    var fileManagerReads = Lookups<FileManagerSwitch.State>()
+    /// Says a text through VoiceOver, for an element on screen.
+    var announce: (_ text: String, _ element: Any) -> Void = { text, element in
+        NSAccessibility.post(element: element, notification: .announcementRequested, userInfo: StatusBar.announcement(text))
+    }
     /// What a reveal of files by another app means in folders and names: only called off the main thread.
     var revealTargets: @Sendable ([URL]) -> [RevealTarget] = { RevealTarget.targets(for: $0) }
     var revealLookups = Lookups<[RevealTarget]>()

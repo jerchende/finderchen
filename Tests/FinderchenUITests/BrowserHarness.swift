@@ -234,6 +234,7 @@ func testServices(
     services.openWith = { opened.with.append(($0, $1)) }
     services.chooseApp = { _, answer in answer(nil) }
     services.chooseFolder = { _, answer in answer(nil) }
+    services.announce = { _, _ in }
     services.appIcon = { _ in
         if Thread.isMainThread { XCTFail("appIcon was called on the main thread") }
         return NSImage(size: NSSize(width: 16, height: 16))

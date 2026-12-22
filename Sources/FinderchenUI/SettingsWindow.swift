@@ -18,10 +18,12 @@ struct SwitchDisplay: Equatable {
     var offersFinder = false
     var text: String
 
-    /// `state` is `nil` until it is read; `change` is the one under way or the last one.
-    init(state: FileManagerSwitch.State?, change: Change?, isInstalled: Bool) {
+    /// `state` is `nil` until it is read; `isSilent`: the system has not answered in time. `change` is the one under
+    /// way or the last one.
+    init(state: FileManagerSwitch.State?, isSilent: Bool = false, change: Change?, isInstalled: Bool) {
         guard isInstalled else {
-            text = Strings.fileManagerNotInstalled(state)
+            isShown = !isSilent
+            text = Strings.fileManagerNotInstalled(state) + (isSilent ? " " + Strings.fileManagerSilent : "")
             return
         }
         if let state { offersFinder = !state.isOn && (state.folders || state.reveals) }
@@ -35,7 +37,8 @@ struct SwitchDisplay: Equatable {
         isShown = state != nil
         isOn = state?.isOn ?? false
         isEnabled = state != nil
-        text = [end, state.map(Strings.fileManager) ?? Strings.readingFileManager].compactMap { $0 }.joined(separator: " ")
+        let now = state.map(Strings.fileManager) ?? (isSilent ? Strings.fileManagerSilent : Strings.readingFileManager)
+        text = [end, now].compactMap { $0 }.joined(separator: " ")
     }
 }
 
@@ -65,10 +68,19 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSMenuItemVali
     /// The state read last, and what the user changed; both stay as they are while a change is under way.
     private var state: FileManagerSwitch.State?
     private var change: SwitchDisplay.Change?
+    /// The system has not answered in time; the state is not known then.
+    private var isSilent = false
     /// Counts the reads and changes: only the answer to the last one is used.
     private var reading = 0
-    /// For tests: how many states and ends of changes have come back to the main thread, used or not.
-    private(set) var answersForTests = 0
+    /// Counts the changes alone: reads from before and after one are never joined.
+    private var changes = 0
+    /// A read since the last change has not answered yet.
+    private var awaitsState = false
+    private var cancelRead: (() -> Void)?
+    /// A change ended in the open window and is not announced yet.
+    private var isEndUnsaid = false
+    /// For tests: how many changes have ended.
+    private(set) var endedChangesForTests = 0
 
     /// The folder last chosen besides the fixed ones; offered until the app quits.
     private var chosenFolder: URL?
@@ -128,8 +140,11 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSMenuItemVali
     func windowWillClose(_ notification: Notification) {
         isOpen = false
         cancelFolderCheck?()
+        cancelRead?()
+        isEndUnsaid = false
         guard !isChanging else { return }
         state = nil
+        isSilent = false
         change = nil
         showSwitch()
     }
@@ -146,25 +161,50 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSMenuItemVali
         return false
     }
 
-    /// Off the main thread: the system is asked. Not while a change runs, which reports its own end.
+    /// Off the main thread: the system is asked. Not while a change runs, which reports its own end. A read that hangs
+    /// is joined (`Lookups` starts one more at most), so that the threads behind it do not pile up.
     private func readState() {
         guard !isChanging else { return }
+        cancelRead?()
+        // The answer of a joined read may be from before whatever led to this one: it only shows that the system
+        // answers again.
+        let isJoined = awaitsState
+        awaitsState = true
         reading += 1
         let token = reading
         let switcher = switcher
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let state = switcher.state()
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.wasRead(state, token: token) } }
+        cancelRead = services.fileManagerReads.request("state:\(changes)", work: { switcher.state() }) { [weak self] outcome in
+            guard case let .value(state) = outcome else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.wasRead(state, token: token, isJoined: isJoined) }
+            }
+        }
+        // Not the time limit of the lookup: that gives up the answer, and a late one is still wanted.
+        DispatchQueue.main.asyncAfter(deadline: .now() + services.checkTimeout) { [weak self] in
+            MainActor.assumeIsolated { self?.readTakesLong(token: token) }
         }
     }
 
-    private func wasRead(_ new: FileManagerSwitch.State, token: Int) {
-        answersForTests += 1
+    private func wasRead(_ new: FileManagerSwitch.State, token: Int, isJoined: Bool) {
         guard token == reading, isOpen else { return }
+        awaitsState = false
+        guard !isJoined else { return readState() }
         // Something else changed it since: how the last change here ended no longer matters.
         if let state, state != new { change = nil }
         state = new
+        isSilent = false
         showSwitch()
+        announceEnd()
+    }
+
+    private func readTakesLong(token: Int) {
+        guard token == reading, awaitsState, isOpen else { return }
+        // The end of a change was shown next to the state that is given up here.
+        if state != nil { change = nil }
+        state = nil
+        isSilent = true
+        showSwitch()
+        announceEnd()
     }
 
     @objc private func fileManagerToggled(_ sender: Any?) { changeFileManager(on: fileManagerToggle.state == .on) }
@@ -174,44 +214,53 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSMenuItemVali
     /// window.
     private func changeFileManager(on: Bool) {
         guard !isChanging else { return }
-        // An answer on its way is from before the change.
+        // A read still under way is from before the change: its answer is dropped, and no later read joins it.
         reading += 1
+        changes += 1
+        cancelRead?()
+        awaitsState = false
         change = .running(on: on)
         showSwitch()
         Task { [weak self, switcher] in
-            let end = await Self.run(switcher, on: on)
-            self?.changeEnded(end.outcome, end.state, on: on)
+            // Off the main thread: both are not bound to it.
+            let outcome = on ? await switcher.turnOn() : await switcher.turnOff()
+            self?.changeEnded(outcome, on: on)
         }
     }
 
-    /// The end of the change and the state that is true then; off the main thread.
-    private nonisolated static func run(
-        _ switcher: FileManagerSwitch, on: Bool
-    ) async -> (outcome: FileManagerSwitch.Outcome, state: FileManagerSwitch.State) {
-        let outcome = on ? await switcher.turnOn() : await switcher.turnOff()
-        switch outcome {
-        case .done: return (outcome, FileManagerSwitch.State(folders: on, reveals: on))
-        case let .partly(state), let .failed(state): return (outcome, state)
-        case .declined, .notInstalled: return (outcome, switcher.state())
-        }
-    }
-
-    private func changeEnded(_ outcome: FileManagerSwitch.Outcome, _ new: FileManagerSwitch.State, on: Bool) {
-        answersForTests += 1
+    private func changeEnded(_ outcome: FileManagerSwitch.Outcome, on: Bool) {
+        endedChangesForTests += 1
         change = .ended(on: on, outcome)
+        isEndUnsaid = isOpen
         // A closed window says how it ended when it opens again, next to the state of then.
-        state = isOpen ? new : nil
+        state = nil
+        guard isOpen else { return showSwitch() }
+        switch outcome {
+        case .done: state = FileManagerSwitch.State(folders: on, reveals: on)
+        case let .partly(now), let .failed(now): state = now
+        // They carry no state. Until it is read, or for as long as the time limit, the window stays as it is.
+        case .declined, .notInstalled: return readState()
+        }
         showSwitch()
+        announceEnd()
+    }
+
+    /// Says the end of a change once, together with the state shown then.
+    private func announceEnd() {
+        guard isEndUnsaid, let window else { return }
+        isEndUnsaid = false
+        services.announce(fileManagerText.stringValue, window)
     }
 
     private func showSwitch() {
-        show(SwitchDisplay(state: state, change: change, isInstalled: switcher.isInstalled))
+        show(SwitchDisplay(state: state, isSilent: isSilent, change: change, isInstalled: switcher.isInstalled))
     }
 
     func show(_ display: SwitchDisplay) {
         fileManagerToggle.isHidden = !display.isShown
         fileManagerToggle.state = display.isOn ? .on : .off
         fileManagerToggle.isEnabled = display.isEnabled
+        fileManagerToggle.setAccessibilityHelp(display.text)
         fileManagerText.stringValue = display.text
         backToFinder.isHidden = !display.offersFinder
         backToFinder.isEnabled = display.isEnabled
