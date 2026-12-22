@@ -456,7 +456,9 @@ final class SettingsWindowTests: XCTestCase {
         waitUntil {
             settings.fileManagerText.stringValue == Strings.fileManagerNotInstalled(nil) + " " + Strings.fileManagerSilent
         }
-        XCTAssertTrue(settings.fileManagerToggle.isHidden)
+        XCTAssertFalse(settings.fileManagerToggle.isHidden, "off limits, whatever the answer will be")
+        XCTAssertFalse(settings.fileManagerToggle.isEnabled)
+        XCTAssertEqual(settings.fileManagerToggle.state, .off)
     }
 
     /// Also not when the read after the change would join it.
@@ -692,6 +694,66 @@ final class SettingsWindowTests: XCTestCase {
             settings.fileManagerText.stringValue, Strings.fileManager(State(folders: false, reveals: true)), "said once")
     }
 
+    /// Turns on or off and closes the settings before the answer.
+    private func endClosed(_ s: Setup, accept: Bool) -> SettingsWindow {
+        let settings = s.open()
+        settings.fileManagerToggle.performClick(nil)
+        waitUntil { s.entries.isAsking }
+        close(settings)
+        s.entries.answer(accept: accept)
+        waitUntil { settings.endedChangesForTests == 1 }
+        return settings
+    }
+
+    private static let halfOn = "Das Einschalten hat nicht ganz geklappt. "
+        + "Ordner aus anderen Programmen führen zu finderchen, „Im Finder zeigen“ nicht."
+
+    func testAnEndThatWentWrongWithClosedSettingsIsSaidOnABrowserWindow() throws {
+        let s = try Setup(FakeEntries(asks: true, stores: false))
+        let window = s.manager.newWindow(at: try s.scratch.folder("a"))
+        let settings = endClosed(s, accept: true)
+        XCTAssertEqual(window.list.statusBar.messageText, Self.halfOn)
+        XCTAssertTrue(window.list.statusBar.holdsStayingMessage)
+        s.manager.showSettings()
+        waitUntil { !settings.fileManagerToggle.isHidden }
+        XCTAssertEqual(
+            settings.fileManagerText.stringValue,
+            "Das Einschalten hat nicht ganz geklappt. " + Strings.fileManager(State(folders: true, reveals: false)))
+
+        let failed = try Setup(FakeEntries(folders: true, .app(FakeEntries.id), asks: true, stores: false))
+        let other = failed.manager.newWindow(at: try failed.scratch.folder("a"))
+        _ = endClosed(failed, accept: false)
+        XCTAssertEqual(
+            other.list.statusBar.messageText,
+            "Das Ausschalten hat nicht geklappt. Ordner aus anderen Programmen und „Im Finder zeigen“ führen zu finderchen.")
+    }
+
+    func testWithoutABrowserWindowSuchAnEndWaitsForTheNextUnlessTheSettingsShowItFirst() throws {
+        let s = try Setup(FakeEntries(asks: true, stores: false))
+        _ = endClosed(s, accept: true)
+        XCTAssertEqual(s.manager.pendingNotices, 1)
+        let window = s.manager.newWindow(at: try s.scratch.folder("a"))
+        XCTAssertEqual(window.list.statusBar.messageText, Self.halfOn)
+
+        let seen = try Setup(FakeEntries(asks: true, stores: false))
+        _ = endClosed(seen, accept: true)
+        XCTAssertEqual(seen.manager.pendingNotices, 1)
+        let settings = seen.manager.showSettings()
+        XCTAssertTrue(settings.fileManagerText.stringValue.hasPrefix("Das Einschalten hat nicht ganz geklappt."))
+        let later = seen.manager.newWindow(at: try seen.scratch.folder("a"))
+        XCTAssertNil(later.list.statusBar.messageText, "not twice")
+    }
+
+    func testWithClosedSettingsAnEndAsTheUserChoseIsNotSaid() throws {
+        for accept in [true, false] {
+            let s = try Setup(FakeEntries(asks: true))
+            let window = s.manager.newWindow(at: try s.scratch.folder("a"))
+            _ = endClosed(s, accept: accept)
+            XCTAssertNil(window.list.statusBar.messageText)
+            XCTAssertEqual(s.manager.pendingNotices, 0)
+        }
+    }
+
     func testARunningChangeKeepsNothing() throws {
         let s = try Setup(FakeEntries(asks: true))
         weak var weakSettings: SettingsWindow?
@@ -767,6 +829,26 @@ final class SettingsWindowTests: XCTestCase {
         for (name, display) in displays {
             XCTAssertFalse(display.text.isEmpty, name)
             XCTAssertFalse(display.text.contains("NSFileViewer"), name)
+        }
+    }
+
+    func testTheEndForTheStatusBarSaysWhatIsTrueInTheWordsOfTheSettings() throws {
+        for state in Self.states {
+            for on in [true, false] {
+                for (outcome, end) in [
+                    (.partly(state), "hat nicht ganz geklappt."), (.failed(state), "hat nicht geklappt."),
+                ] as [(FileManagerSwitch.Outcome, String)] {
+                    let text = try XCTUnwrap(Strings.fileManagerUnseenEnd(outcome, on: on))
+                    let start = "Das \(on ? "Ein" : "Aus")schalten \(end) "
+                    XCTAssertTrue(text.hasPrefix(start), text)
+                    let places = String(text.dropFirst(start.count))
+                    XCTAssertTrue(Strings.fileManager(state).contains(places), "\(state): \(places)")
+                    XCTAssertEqual(places.contains("nicht feststellen"), !state.isRevealsKnown, places)
+                }
+            }
+        }
+        for outcome in [.done, .declined, .notInstalled] as [FileManagerSwitch.Outcome] {
+            XCTAssertNil(Strings.fileManagerUnseenEnd(outcome, on: true))
         }
     }
 

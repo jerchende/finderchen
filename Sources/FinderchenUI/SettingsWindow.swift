@@ -9,7 +9,8 @@ struct SwitchDisplay: Equatable {
         case ended(on: Bool, FileManagerSwitch.Outcome)
     }
 
-    /// False while nothing is known: a switch in either position would claim something.
+    /// False while nothing is known: a switch in either position would claim something. One that is off limits (not
+    /// installed) always shows, "off", with the reason beside it.
     var isShown = true
     var isOn = false
     var isEnabled = false
@@ -22,7 +23,6 @@ struct SwitchDisplay: Equatable {
     /// way or the last one.
     init(state: FileManagerSwitch.State?, isSilent: Bool = false, change: Change?, isInstalled: Bool) {
         guard isInstalled else {
-            isShown = !isSilent
             text = Strings.fileManagerNotInstalled(state) + (isSilent ? " " + Strings.fileManagerSilent : "")
             return
         }
@@ -74,11 +74,14 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSMenuItemVali
     private var reading = 0
     /// Counts the changes alone: reads from before and after one are never joined.
     private var changes = 0
-    /// A read since the last change has not answered yet.
+    /// A read was asked for since the last change, and none has answered the open window since. Also true when the
+    /// answer came while the window was closed: the next read is then taken for a joined one and asked once more.
     private var awaitsState = false
     private var cancelRead: (() -> Void)?
     /// A change ended in the open window and is not announced yet.
     private var isEndUnsaid = false
+    /// A change did not work, or only half, while this window was closed: the text for another place.
+    var onUnseenEnd: ((String) -> Void)?
     /// For tests: how many changes have ended.
     private(set) var endedChangesForTests = 0
 
@@ -234,7 +237,11 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSMenuItemVali
         isEndUnsaid = isOpen
         // A closed window says how it ended when it opens again, next to the state of then.
         state = nil
-        guard isOpen else { return showSwitch() }
+        guard isOpen else {
+            showSwitch()
+            if let text = Strings.fileManagerUnseenEnd(outcome, on: on) { onUnseenEnd?(text) }
+            return
+        }
         switch outcome {
         case .done: state = FileManagerSwitch.State(folders: on, reveals: on)
         case let .partly(now), let .failed(now): state = now

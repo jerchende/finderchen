@@ -130,14 +130,23 @@ final class WindowManager {
     /// neither counts it nor puts a dialog on it. What asks AppKit for the key window (`Opener`) does find it.
     private(set) var settingsWindow: SettingsWindow?
 
+    /// What was last said for the closed settings about a switch that went wrong.
+    private var unseenSwitchEnd: String?
+
     /// "Einstellungen …": the one settings window, in front.
     @discardableResult
     func showSettings() -> SettingsWindow {
         let settings = settingsWindow ?? SettingsWindow(
             services: services, switcher: services.fileManagerSwitch,
             onViewSettingsChange: { [weak self] in self?.viewSettingsChanged() })
+        settings.onUnseenEnd = { [weak self] text in
+            self?.unseenSwitchEnd = text
+            self?.handOn(text, stays: true)
+        }
         settingsWindow = settings
         settings.refresh()
+        // The settings say it now, next to the state of now.
+        notices.removeAll { $0.text == unseenSwitchEnd }
         if showsWindows { settings.showWindow(nil) }
         return settings
     }

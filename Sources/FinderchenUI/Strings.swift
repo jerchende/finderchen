@@ -1267,31 +1267,51 @@ extension Strings {
         "Wird \(on ? "ein" : "aus")geschaltet: finderchen wartet auf macOS. Ist noch eine Frage von macOS offen, beantworte sie bitte."
     }
 
-    /// Where finderchen is entered, and what the user can do about it.
-    static func fileManager(_ state: FileManagerSwitch.State) -> String {
-        let folders = "Ordner aus anderen Programmen"
-        let reveals = "„Im Finder zeigen“"
-        let foldersBack = "„\(backToFinder)“ stellt für Ordner den Finder ein."
-        if state.isOn {
-            return "\(folders) und \(reveals) führen zu finderchen. Laufende Programme merken das vielleicht erst nach einem "
-                + "Neustart oder einer Neuanmeldung. Ausschalten stellt den Finder ein."
-        }
+    private static let foldersOfOthers = "Ordner aus anderen Programmen"
+    private static let revealsOfOthers = "„Im Finder zeigen“"
+
+    /// Where finderchen is entered.
+    private static func fileManagerPlaces(_ state: FileManagerSwitch.State) -> String {
+        let (folders, reveals) = (foldersOfOthers, revealsOfOthers)
         switch (state.folders, state.reveals, state.isRevealsKnown) {
-        case (true, _, true):
-            return "Nur halb eingeschaltet: \(folders) führen zu finderchen, \(reveals) nicht. "
-                + "Einschalten ergänzt das Fehlende, \(foldersBack)"
-        case (true, _, false):
-            return "\(folders) führen zu finderchen. Ob \(reveals) das auch tut, kann finderchen gerade nicht feststellen. "
-                + "Einschalten versucht beides, \(foldersBack)"
-        case (false, true, _):
-            return "Nur halb eingeschaltet: \(reveals) führt zu finderchen, \(folders) nicht. "
-                + "Einschalten ergänzt das Fehlende, „\(backToFinder)“ stellt „Im Finder zeigen“ auf den Finder um."
-        case (false, false, true):
-            return "\(folders) und \(reveals) führen nicht zu finderchen. Beim Einschalten fragt macOS vielleicht nach. "
-                + "Späteres Ausschalten stellt den Finder ein."
+        case (true, true, _): return "\(folders) und \(reveals) führen zu finderchen."
+        case (true, false, true): return "\(folders) führen zu finderchen, \(reveals) nicht."
+        case (true, false, false):
+            return "\(folders) führen zu finderchen. Ob \(reveals) das auch tut, kann finderchen gerade nicht feststellen."
+        case (false, true, _): return "\(reveals) führt zu finderchen, \(folders) nicht."
+        case (false, false, true): return "\(folders) und \(reveals) führen nicht zu finderchen."
         case (false, false, false):
-            return "\(folders) führen nicht zu finderchen. Ob \(reveals) das tut, kann finderchen gerade nicht feststellen. "
-                + "Versuch es mit dem Schalter oder öffne dieses Fenster später noch einmal."
+            return "\(folders) führen nicht zu finderchen. Ob \(reveals) das tut, kann finderchen gerade nicht feststellen."
+        }
+    }
+
+    /// The same, and what the user can do about it.
+    static func fileManager(_ state: FileManagerSwitch.State) -> String {
+        let places = fileManagerPlaces(state)
+        let foldersBack = "„\(backToFinder)“ stellt für Ordner den Finder ein."
+        switch (state.folders, state.reveals, state.isRevealsKnown) {
+        case (true, true, _):
+            return "\(places) Laufende Programme merken das vielleicht erst nach einem Neustart oder einer Neuanmeldung. "
+                + "Ausschalten stellt den Finder ein."
+        case (true, false, true): return "Nur halb eingeschaltet: \(places) Einschalten ergänzt das Fehlende, \(foldersBack)"
+        case (true, false, false): return "\(places) Einschalten versucht beides, \(foldersBack)"
+        case (false, true, _):
+            return "Nur halb eingeschaltet: \(places) "
+                + "Einschalten ergänzt das Fehlende, „\(backToFinder)“ stellt \(revealsOfOthers) auf den Finder um."
+        case (false, false, true):
+            return "\(places) Beim Einschalten fragt macOS vielleicht nach. Späteres Ausschalten stellt den Finder ein."
+        case (false, false, false):
+            return "\(places) Versuch es mit dem Schalter oder öffne dieses Fenster später noch einmal."
+        }
+    }
+
+    /// For the status bar when the settings are closed: a change that did not work, or only half, and what is true
+    /// after it, in the words of the settings; `nil` for the other ends.
+    static func fileManagerUnseenEnd(_ outcome: FileManagerSwitch.Outcome, on: Bool) -> String? {
+        switch outcome {
+        case let .partly(state), let .failed(state):
+            return [fileManagerEnd(outcome, on: on), fileManagerPlaces(state)].compactMap { $0 }.joined(separator: " ")
+        case .done, .declined, .notInstalled: return nil
         }
     }
 
