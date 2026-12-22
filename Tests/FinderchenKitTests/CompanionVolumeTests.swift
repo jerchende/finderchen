@@ -20,6 +20,8 @@ final class CompanionVolumeTests: XCTestCase {
                 ("number", checkNumber), ("merge", checkMerge), ("replace", checkReplace), ("forGood", checkReplaceForGood),
                 ("rename", checkRename), ("folder", checkNewFolder), ("received", checkReceived), ("undo", checkUndo),
                 ("delete", checkDeleteForGood), ("away", checkMoveAway), ("both", checkBoth),
+                ("trash A", checkTrashedEarlier), ("trash B", checkTrashedTogether), ("trash C", checkUndoIntoTheTrash),
+                ("tags", checkMergeKeepsAttributes),
             ]
             for (name, check) in checks {
                 let place = try Place(name, on: image, fileSystem)
@@ -49,6 +51,12 @@ final class CompanionVolumeTests: XCTestCase {
             guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
             _ = text.withCString { Darwin.write(fd, $0, strlen($0)) }
             close(fd)
+        }
+
+        /// A file without attributes, whatever the system noted about it.
+        func writeBare(_ text: String, _ name: String) throws {
+            try write(text, name)
+            unlink(url((name as NSString).deletingLastPathComponent).appendingPathComponent("._" + url(name).lastPathComponent).path)
         }
 
         func note(_ name: String) throws { try write(CompanionVolumeTests.note, name) }
@@ -269,7 +277,9 @@ final class CompanionVolumeTests: XCTestCase {
         try p.write("bild", "Ordner/bild")
         try p.write("y", "Ordner/y")
         try p.note("Ordner/._y")
-        let outcome = try p.run(.move, [p.url("x"), p.url("Ordner")], to: p.f.url("ziel"))
+        let decider = ScriptedDecider()
+        let outcome = try p.run(.move, [p.url("x"), p.url("Ordner")], to: p.f.url("ziel"), decider)
+        print("PROBE \(p.label) copy of x: \(decider.failures)")
         assertNote(p, "._x")
         assertNote(p, "Ordner/._y")
         // Such a file is not copied off the volume: it is asked about, skipped here, and its folder stays whole.
@@ -294,6 +304,7 @@ final class CompanionVolumeTests: XCTestCase {
     private func checkBoth(_ p: Place) throws {
         try p.f.write(Self.note, "Baum/._x")
         try p.f.write("x", "Baum/x")
+        XCTAssertEqual(setxattr(p.f.url("Baum/x").path, "org.example.note", "x", 1, 0, 0), 0)
         for (folder, names, placed) in [("a", ["._x", "x"], ["._x", "x 2"]), ("b", ["x", "._x"], ["x", "._x 2"])] {
             try FileManager.default.createDirectory(at: p.url(folder), withIntermediateDirectories: true)
             let decider = ScriptedDecider(folder == "a" ? [] : [(.keepBoth, false)])
@@ -306,5 +317,128 @@ final class CompanionVolumeTests: XCTestCase {
         XCTAssertEqual(decider.failures.map(\.reason), [.taken], p.label)
         XCTAssertEqual(outcome.skipped, [p.f.url("Baum/x")], p.label)
         assertNote(p, "Baum/._x")
+    }
+
+    // MARK: - The volume's Trash
+
+    /// The system's real Trash, for items on the image: only on GitHub, where there is no Trash of a user to reach.
+    private func realTrasher() throws -> SystemTrasher? {
+        guard ProcessInfo.processInfo.environment["CI"] != nil else { return nil }
+        return SystemTrasher(trashItem: {
+            var place: NSURL?
+            try FileManager.default.trashItem(at: $0, resultingItemURL: &place)
+            return place as URL?
+        })
+    }
+
+    /// Everything in the Trash of the image, by name.
+    private func trashed(beside place: URL) -> String {
+        let folder = place.deletingLastPathComponent()
+        return (OwnTree.names(in: folder.path) ?? ["unreadable \(errno)"]).sorted().map {
+            "\($0)=\((try? String(contentsOf: folder.appendingPathComponent($0), encoding: .utf8)) ?? "?")"
+        }.joined(separator: ", ")
+    }
+
+    private func checkTrashedEarlier(_ p: Place) throws {
+        guard let trasher = try realTrasher() else { return }
+        for withAttributes in [false, true] {
+            let name = withAttributes ? "mit A" : "ohne A"
+            try p.note("._" + name)
+            let place = try trasher.trash(p.url("._" + name))
+            try p.writeBare("x", name)
+            if withAttributes { setxattr(p.url(name).path, "org.example.note", "x", 1, 0, 0) }
+            let second = try trasher.trash(p.url(name))
+            print("PROBE \(p.label) \(name): \(place.path) \(second.path) [\(trashed(beside: place))]")
+            XCTAssertEqual(try? String(contentsOf: place, encoding: .utf8), Self.note, "\(p.label) \(name)")
+        }
+    }
+
+    private func checkTrashedTogether(_ p: Place) throws {
+        guard let trasher = try realTrasher() else { return }
+        p.f.trasher = trasher
+        try p.writeBare("x", "B")
+        try p.note("._B")
+        let decider = ScriptedDecider()
+        let run = TrashRun(
+            [p.url("._B"), p.url("B")], environment: p.f.environment, control: OperationControl(), decider: decider)
+        try run.prepare()
+        let outcome = run.run()
+        print("PROBE \(p.label): trashed \(outcome.trashed.count) gone \(outcome.vanished.count) \(decider.failures) \(outcome.undo)")
+        let undone = p.f.undo(UndoEntry(action: .trash(2), steps: outcome.undo)).outcome
+        XCTAssertNil(undone.failure, p.label)
+        XCTAssertEqual(p.text("B"), "x", p.label)
+        assertNote(p, "._B")
+    }
+
+    private func checkUndoIntoTheTrash(_ p: Place) throws {
+        guard let trasher = try realTrasher() else { return }
+        p.f.trasher = trasher
+        try p.f.write("x", "C")
+        try p.f.write(Self.note, "._C")
+        let outcome = try p.run(.copy, [p.f.url("C"), p.f.url("._C")])
+        assertNote(p, "._C")
+        let (remaining, undone) = p.f.undo(UndoEntry(action: .copy(2), steps: outcome.undo))
+        XCTAssertNil(undone.failure, p.label)
+        XCTAssertNil(remaining, p.label)
+        // Where it lies in the Trash is not said: a further item tells the folder.
+        try p.write("y", "C y")
+        let list = trashed(beside: try trasher.trash(p.url("C y")))
+        print("PROBE \(p.label): [\(list)]")
+        XCTAssertTrue(list.contains("._C=" + Self.note), "\(p.label): \(list)")
+    }
+
+    // MARK: - Real attributes
+
+    private static let tag = "com.apple.metadata:_kMDItemUserTags"
+
+    private func attribute(_ url: URL, _ name: String) -> String? {
+        var bytes = [UInt8](repeating: 0, count: 64)
+        let count = getxattr(url.path, name, &bytes, bytes.count, 0, 0)
+        return count < 0 ? nil : String(decoding: bytes.prefix(count), as: UTF8.self)
+    }
+
+    /// Tags and resource forks of the children of a merged folder, with a name that sorts before "._", and attributes
+    /// left alone by their file.
+    private func checkMergeKeepsAttributes(_ p: Place) throws {
+        let names = ["a", "(1).txt", "Unter"]
+        let alone = Data([0x00, 0x05, 0x16, 0x07, 0x00, 0x02, 0x00, 0x00])
+        let outside = p.f.root
+        for (kind, isFromImage, isToImage) in [
+            (TransferRequest.Kind.move, true, true), (.copy, true, true), (.move, true, false), (.move, false, true),
+        ] {
+            let label = "\(p.label) \(kind) \(isFromImage) \(isToImage)"
+            let from = (isFromImage ? p.folder : outside).appendingPathComponent("von \(kind) \(isToImage)/Ordner")
+            let to = (isToImage ? p.folder : outside).appendingPathComponent("nach \(kind) \(isFromImage)")
+            try FileManager.default.createDirectory(at: from.appendingPathComponent("Unter"), withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: to.appendingPathComponent("Ordner"), withIntermediateDirectories: true)
+            for name in names {
+                let item = from.appendingPathComponent(name)
+                if name != "Unter" { try Data("x".utf8).write(to: item) }
+                XCTAssertEqual(setxattr(item.path, Self.tag, "rot", 3, 0, 0), 0, label)
+                if name != "Unter" { XCTAssertEqual(setxattr(item.path, "com.apple.ResourceFork", "gabel", 5, 0, 0), 0, label) }
+            }
+            if isFromImage { try alone.write(to: from.appendingPathComponent("._weg")) }
+            let decider = ScriptedDecider([(.merge, false)])
+            let outcome = try p.run(kind, [from], to: to, decider)
+            let list = OwnTree.names(in: to.path + "/Ordner")?.sorted() ?? []
+            print("PROBE \(label): \(decider.failures.map { ($0.url.lastPathComponent, $0.reason) }) \(list) kept \(outcome.keptOriginals.count)")
+            XCTAssertEqual(decider.failures, [], label)
+            for name in names {
+                let item = to.appendingPathComponent("Ordner/" + name)
+                XCTAssertEqual(attribute(item, Self.tag), "rot", "\(label) \(name)")
+                if name != "Unter" { XCTAssertEqual(attribute(item, "com.apple.ResourceFork"), "gabel", "\(label) \(name)") }
+            }
+            if isFromImage { XCTAssertEqual(try? Data(contentsOf: to.appendingPathComponent("Ordner/._weg")), alone, label) }
+            XCTAssertEqual(FileChecks.info(from.path) == nil, kind == .move, label)
+        }
+        // Both chosen by hand.
+        let hand = p.url("Hand")
+        try FileManager.default.createDirectory(at: hand, withIntermediateDirectories: true)
+        try p.write("h", "h")
+        XCTAssertEqual(setxattr(p.url("h").path, Self.tag, "rot", 3, 0, 0), 0)
+        let decider = ScriptedDecider()
+        _ = try p.run(.move, [p.url("._h"), p.url("h")], to: hand, decider)
+        XCTAssertEqual(attribute(hand.appendingPathComponent("h"), Self.tag), "rot", "\(p.label) chosen together")
+        XCTAssertEqual(decider.failures, [])
     }
 }
