@@ -23,3 +23,16 @@ jobs:
           persist-credentials: false
       - run: swift --version
       - run: swift test
+
+  # Real ExFAT and FAT32 volumes, on small disk images.
+  volumes:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: swift test --filter '\.(ArchiveVolumeTests|CompanionVolumeTests)/'
+        env:
+          FINDERCHEN_DISK_TESTS: "1"
