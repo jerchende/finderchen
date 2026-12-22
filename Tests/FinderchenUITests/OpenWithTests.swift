@@ -197,13 +197,14 @@ final class OpenWithTests: XCTestCase {
 
     /// `choose`: what the panel of "Anderes Programm…" answers.
     private func setup(
-        files: [String], apps: FakeApps = FakeApps(), choose: URL? = nil, appIcon: (@Sendable (URL) -> NSImage)? = nil
+        files: [String], apps: FakeApps = FakeApps(), choose: URL? = nil, ownBundleID: String? = nil,
+        appIcon: (@Sendable (URL) -> NSImage)? = nil
     ) throws -> Setup {
         let scratch = try Scratch()
         let start = try scratch.folder("s")
         for path in files { try scratch.file("s/" + path, size: 3) }
         let opened = OpenerLog()
-        var services = try testServices(scratch, opened: opened, apps: apps)
+        var services = try testServices(scratch, opened: opened, apps: apps, bundleID: ownBundleID)
         services.chooseApp = { _, answer in answer(choose) }
         if let appIcon { services.appIcon = appIcon }
         let manager = WindowManager(services: services, showsWindows: false)
@@ -299,6 +300,7 @@ final class OpenWithTests: XCTestCase {
 
         let s = try setup(files: ["a.txt"], apps: textApps(), choose: writer.url)
         pick("Anderes Programm…", in: try filled("Öffnen mit", row: 0, in: s))
+        waitUntil { !s.opened.with.isEmpty }
         XCTAssertEqual(s.opened.with.map(\.app), [writer.url])
         XCTAssertEqual(s.opened.with.map { $0.urls.map(\.path) }, [[s.url("a.txt").path]])
         XCTAssertTrue(s.apps.changes.isEmpty)
@@ -599,6 +601,41 @@ final class OpenWithTests: XCTestCase {
         XCTAssertEqual(s.manager.lostMessages, [])
     }
 
+    func testTheHintShowsBeforeTheApplicationIsLookedAt() throws {
+        let gate = DispatchSemaphore(value: 0)
+        let apps = textApps()
+        let s = try setup(files: ["a.txt"], apps: apps, choose: writer.url)
+        let sub = try filled("Immer öffnen mit", row: 0, in: s)
+        apps.infoGate = gate
+        defer { gate.signal() }
+        pick("Anderes Programm…", in: sub)
+        XCTAssertEqual(bar(s.window).shownText, "Warte auf macOS: .txt-Dateien immer mit „Writer“ öffnen.")
+        XCTAssertTrue(s.apps.changes.isEmpty)
+        gate.signal()
+        waitUntil { !s.opened.with.isEmpty }
+        XCTAssertNil(bar(s.window).waitingText)
+    }
+
+    func testFinderchenItselfIsRefusedOnceAndAlways() throws {
+        let own = AppInfo(url: URL(fileURLWithPath: "/invented/Copy.app"), bundleID: "test.own", name: "finderchen", version: nil)
+        for title in ["Öffnen mit", "Immer öffnen mit"] {
+            // Chosen in the panel, and in the menu, where the system may list it.
+            for entry in ["Anderes Programm…", "finderchen"] {
+                let s = try setup(
+                    files: ["a.txt"], apps: FakeApps([.plainText: [viewer, own]], defaults: [.plainText: viewer]), choose: own.url,
+                    ownBundleID: "test.own")
+                pick(entry, in: try filled(title, row: 0, in: s))
+                waitUntil(5) { bar(s.window).messageText != nil || !s.opened.with.isEmpty }
+                XCTAssertEqual(
+                    bar(s.window).messageText, "Mit finderchen selbst lässt sich das nicht öffnen. Wähl ein anderes Programm.",
+                    "\(title), \(entry)")
+                XCTAssertNil(bar(s.window).waitingText)
+                XCTAssertTrue(s.opened.with.isEmpty, "\(title), \(entry)")
+                XCTAssertTrue(s.apps.changes.isEmpty, "\(title), \(entry)")
+            }
+        }
+    }
+
     /// Without a key or main window: the app is not in front.
     func testAFailureToOpenShowsOnTheBrowserWindowUsedLast() throws {
         _ = NSApplication.shared
@@ -651,7 +688,7 @@ final class OpenWithTests: XCTestCase {
         let pictures = [file("a.JPG"), file("b.jpeg"), file("c.jpg")]
         XCTAssertEqual(end([(.jpeg, .changed)], pictures), ".jpg- und .jpeg-Dateien öffnen jetzt mit „Editor“.")
         XCTAssertEqual(
-            Strings.waitingForDefaultApp(editor, for: [file("a.txt"), package, file("b.pdf")]),
+            Strings.waitingForDefaultApp(editor.name, for: [file("a.txt"), package, file("b.pdf")]),
             "Warte auf macOS: .txt- und .pdf-Dateien und .rtfd-Pakete immer mit „Editor“ öffnen.")
     }
 

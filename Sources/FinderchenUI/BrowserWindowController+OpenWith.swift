@@ -32,53 +32,83 @@ extension BrowserWindowController {
             guard let self else { return }
             switch choice {
             case let .app(app, always):
-                self.use(app.url, always: always, for: items, in: folder)
+                self.use(app.url, known: app, always: always, for: items, in: folder)
             case let .other(always):
                 self.services.chooseApp(self.window) { [weak self] app in
-                    if let app { self?.use(app, always: always, for: items, in: folder) }
+                    if let app { self?.use(app, known: nil, always: always, for: items, in: folder) }
                 }
             }
         }
     }
 
-    private func use(_ app: URL, always: Bool, for items: [FileItem], in folder: URL) {
+    /// `known`: what the menu knows of the application; `nil` for one chosen in the panel.
+    private func use(_ app: URL, known: AppInfo?, always: Bool, for items: [FileItem], in folder: URL) {
         confirmingMany(items.count) { [weak self] in
             guard let self else { return }
             // A rename finished just before may have taken the extension: then the files only open.
             if always, AppChoices.canSetDefault(for: items), let types = AppChoices.types(of: items) {
-                self.openAlways(items, of: types, in: folder, with: app)
+                let name = known?.name ?? FileNames.shown(app.deletingPathExtension().lastPathComponent)
+                self.openAlways(items, of: types, in: folder, with: app, named: name)
             } else {
-                self.services.openWith(items.map { $0.url(in: folder) }, app)
+                self.openOnce(items.map { $0.url(in: folder) }, with: app, known: known)
             }
+        }
+    }
+
+    /// Opens the files, unless the application is finderchen itself: that would only be asked to show them.
+    private func openOnce(_ files: [URL], with app: URL, known: AppInfo?) {
+        let open = { [weak self, services, handOnMessage] (info: AppInfo) in
+            if services.isOwn(info) {
+                Self.say(Strings.notWithFinderchen, stays: true, on: self, else: handOnMessage)
+            } else {
+                services.openWith(files, app)
+            }
+        }
+        if let known { return open(known) }
+        let registry = services.apps
+        DispatchQueue.global(qos: .userInitiated).async {
+            let info = registry.info(of: app)
+            DispatchQueue.main.async { MainActor.assumeIsolated { open(info) } }
         }
     }
 
     /// Changes the default application first and opens the files after the answer, whatever it was: opened first, the
     /// application could cover the system's question. That question may stay open for as long as the user likes, so
     /// nothing here keeps the window: once it is gone, another one shows the end, also one that opens later.
-    private func openAlways(_ items: [FileItem], of types: [UTType], in folder: URL, with app: URL) {
+    private func openAlways(_ items: [FileItem], of types: [UTType], in folder: URL, with app: URL, named name: String) {
         let hint = UUID()
         let files = items.map { $0.url(in: folder) }
         let typed = zip(files, items).compactMap { file, item in AppChoices.type(of: item).map { (url: file, type: $0) } }
         if !list.statusBar.holdsStayingMessage { list.statusBar.clearMessage() }
+        // Before the look at the application, which takes long on a drive that hangs.
+        startWaiting(hint, text: Strings.waitingForDefaultApp(name, for: items))
         Task { @MainActor [weak self, services, handOnMessage] in
             let registry = services.apps
             let info = await Task.detached { registry.info(of: app) }.value
-            self?.startWaiting(hint, text: Strings.waitingForDefaultApp(info, for: items))
+            guard !services.isOwn(info) else {
+                self?.endWaiting(hint)
+                return Self.say(Strings.notWithFinderchen, stays: true, on: self, else: handOnMessage)
+            }
             let outcome = await services.defaultAppChange.run(
                 info, types: types, files: typed, timeLimit: services.checkTimeout
             ) { @MainActor [weak self] in self?.endWaiting(hint) }
             services.openWith(files, app)
-            let text = Strings.defaultAppEnd(outcome, app: info, for: items)
             // Something is not as chosen: that waits to be seen, the application may cover the window now.
             let stays = !outcome.keptOverrides.isEmpty || outcome.results.contains {
                 $0.result != .changed && $0.result != .alreadySet
             }
-            if let self, !self.isClosed {
-                self.list.statusBar.addMessage(text, staysUntilSeen: stays)
-            } else {
-                handOnMessage?(text, stays)
-            }
+            Self.say(Strings.defaultAppEnd(outcome, app: info, for: items), stays: stays, on: self, else: handOnMessage)
+        }
+    }
+
+    /// On the status bar of the window, or handed on when that is closed.
+    private static func say(
+        _ text: String, stays: Bool, on window: BrowserWindowController?, else handOn: ((String, Bool) -> Void)?
+    ) {
+        if let window, !window.isClosed {
+            window.list.statusBar.addMessage(text, staysUntilSeen: stays)
+        } else {
+            handOn?(text, stays)
         }
     }
 

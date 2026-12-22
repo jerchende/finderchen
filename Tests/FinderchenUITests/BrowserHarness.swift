@@ -132,6 +132,8 @@ final class FakeApps: AppRegistry, @unchecked Sendable {
     private var defaults: [UTType: AppInfo]
     private let asks: Bool
     private var question: CheckedContinuation<Bool, Never>?
+    /// Holds every look at an application until it is signalled, like an application on a drive that hangs.
+    var infoGate: DispatchSemaphore?
 
     init(_ known: [UTType: [AppInfo]] = [:], defaults: [UTType: AppInfo] = [:], asks: Bool = false) {
         self.known = known
@@ -176,6 +178,10 @@ final class FakeApps: AppRegistry, @unchecked Sendable {
 
     func info(of app: URL) -> AppInfo {
         offMainThread()
+        if let infoGate {
+            infoGate.wait()
+            infoGate.signal()
+        }
         return known.values.joined().first { $0.url == app }
             ?? AppInfo(url: app, bundleID: nil, name: app.deletingPathExtension().lastPathComponent, version: nil)
     }

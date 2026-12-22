@@ -34,6 +34,8 @@ struct Services {
     var defaultAppChange: DefaultAppChange
     /// Makes finderchen the standard file manager and back; takes its turn with `defaultAppChange`.
     var fileManagerSwitch: FileManagerSwitch
+    /// finderchen's own identifier: files are never opened with it, it would only be asked to show them.
+    var ownBundleID: String?
     /// Opens a file or package with its application.
     var opener: (URL) -> Void = Opener.open
     /// Opens files with the application the user chose.
@@ -138,8 +140,12 @@ struct Services {
             dialogs: DialogQueue.shared, clipboard: FileClipboard(pasteboard: pasteboard), apps: apps,
             defaultAppChange: defaultAppChange, fileManagerSwitch: fileManagerSwitch)
         services.quitGate = quitGate
+        services.ownBundleID = bundleID
         return services
     }
+
+    /// Whether an application is finderchen, this copy or another one.
+    func isOwn(_ app: AppInfo) -> Bool { app.bundleID != nil && app.bundleID == ownBundleID }
 
     /// Waits until every settings file is written.
     func flushStores() {

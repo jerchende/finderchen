@@ -1156,9 +1156,12 @@ extension Strings {
 extension Strings {
     /// While a change of default applications waits: for the system's question, for the end of another change before
     /// it, or only for the system. So it promises no question.
-    static func waitingForDefaultApp(_ app: AppInfo, for items: [FileItem]) -> String {
-        "Warte auf macOS: \(kinds(of: items)) immer mit \(given(app.name)) öffnen."
+    static func waitingForDefaultApp(_ app: String, for items: [FileItem]) -> String {
+        "Warte auf macOS: \(kinds(of: items)) immer mit \(given(app)) öffnen."
     }
+
+    /// finderchen itself chosen in "Öffnen mit" or "Immer öffnen mit": nothing was opened or changed.
+    static let notWithFinderchen = "Mit finderchen selbst lässt sich das nicht öffnen. Wähl ein anderes Programm."
 
     /// The end of a change: what opens with `app` now, what did before, what stays as it was, what something else
     /// changed meanwhile, and the files that may still have a choice of their own. An application with the name and
