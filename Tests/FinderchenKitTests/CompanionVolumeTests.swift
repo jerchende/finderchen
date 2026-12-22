@@ -279,10 +279,11 @@ final class CompanionVolumeTests: XCTestCase {
         try p.note("Ordner/._y")
         let decider = ScriptedDecider()
         let outcome = try p.run(.move, [p.url("x"), p.url("Ordner")], to: p.f.url("ziel"), decider)
-        print("PROBE \(p.label) copy of x: \(decider.failures)")
         assertNote(p, "._x")
         assertNote(p, "Ordner/._y")
-        // Such a file is not copied off the volume: it is asked about, skipped here, and its folder stays whole.
+        // The system says ENOATTR to every look at the attributes of such a file, so it is not copied off the volume: it
+        // is asked about, skipped here, and its folder stays whole.
+        XCTAssertEqual(decider.failures.map(\.reason), [.other(ENOATTR), .other(ENOATTR)], p.label)
         XCTAssertFalse(p.f.exists("ziel/x"), p.label)
         XCTAssertEqual(p.text("x"), "x", p.label)
         XCTAssertEqual(outcome.keptOriginals, [p.url("Ordner")], p.label)
@@ -324,7 +325,7 @@ final class CompanionVolumeTests: XCTestCase {
     /// The system's real Trash, for items on the image: only on GitHub, where there is no Trash of a user to reach.
     private func realTrasher() throws -> SystemTrasher? {
         guard ProcessInfo.processInfo.environment["CI"] != nil else { return nil }
-        return SystemTrasher(trashItem: {
+        return SystemTrasher(trashFolder: SystemTrasher.systemTrashFolder, trashItem: {
             var place: NSURL?
             try FileManager.default.trashItem(at: $0, resultingItemURL: &place)
             return place as URL?
@@ -348,8 +349,14 @@ final class CompanionVolumeTests: XCTestCase {
             try p.writeBare("x", name)
             if withAttributes { setxattr(p.url(name).path, "org.example.note", "x", 1, 0, 0) }
             let second = try trasher.trash(p.url(name))
-            print("PROBE \(p.label) \(name): \(place.path) \(second.path) [\(trashed(beside: place))]")
+            XCTAssertEqual(second.lastPathComponent, name + " 2", "\(p.label): \(trashed(beside: place))")
             XCTAssertEqual(try? String(contentsOf: place, encoding: .utf8), Self.note, "\(p.label) \(name)")
+            // The system's own way does not look.
+            if !withAttributes {
+                try p.writeBare("x", name)
+                try FileManager.default.trashItem(at: p.url(name), resultingItemURL: nil)
+                XCTAssertNil(try? String(contentsOf: place, encoding: .utf8), p.label)
+            }
         }
     }
 
@@ -363,7 +370,8 @@ final class CompanionVolumeTests: XCTestCase {
             [p.url("._B"), p.url("B")], environment: p.f.environment, control: OperationControl(), decider: decider)
         try run.prepare()
         let outcome = run.run()
-        print("PROBE \(p.label): trashed \(outcome.trashed.count) gone \(outcome.vanished.count) \(decider.failures) \(outcome.undo)")
+        XCTAssertEqual(outcome.trashed.count, 2, p.label)
+        XCTAssertEqual(decider.failures, [], p.label)
         let undone = p.f.undo(UndoEntry(action: .trash(2), steps: outcome.undo)).outcome
         XCTAssertNil(undone.failure, p.label)
         XCTAssertEqual(p.text("B"), "x", p.label)
@@ -383,7 +391,6 @@ final class CompanionVolumeTests: XCTestCase {
         // Where it lies in the Trash is not said: a further item tells the folder.
         try p.write("y", "C y")
         let list = trashed(beside: try trasher.trash(p.url("C y")))
-        print("PROBE \(p.label): [\(list)]")
         XCTAssertTrue(list.contains("._C=" + Self.note), "\(p.label): \(list)")
     }
 
@@ -391,10 +398,20 @@ final class CompanionVolumeTests: XCTestCase {
 
     private static let tag = "com.apple.metadata:_kMDItemUserTags"
 
-    private func attribute(_ url: URL, _ name: String) -> String? {
-        var bytes = [UInt8](repeating: 0, count: 64)
+    /// An empty resource fork: the header, room up to 256 bytes, and a map without types. Others are refused.
+    private static let fork: Data = {
+        let header: [UInt8] = [0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 30]
+        return Data(header + [UInt8](repeating: 0, count: 240) + header + [0, 0, 0, 0, 0, 0, 0, 0, 0, 28, 0, 30, 255, 255])
+    }()
+
+    private func set(_ url: URL, _ name: String, _ value: Data) -> Int32 {
+        value.withUnsafeBytes { setxattr(url.path, name, $0.baseAddress, $0.count, 0, 0) } == 0 ? 0 : errno
+    }
+
+    private func attribute(_ url: URL, _ name: String) -> Data? {
+        var bytes = [UInt8](repeating: 0, count: 1024)
         let count = getxattr(url.path, name, &bytes, bytes.count, 0, 0)
-        return count < 0 ? nil : String(decoding: bytes.prefix(count), as: UTF8.self)
+        return count < 0 ? nil : Data(bytes.prefix(count))
     }
 
     /// Tags and resource forks of the children of a merged folder, with a name that sorts before "._", and attributes
@@ -414,19 +431,22 @@ final class CompanionVolumeTests: XCTestCase {
             for name in names {
                 let item = from.appendingPathComponent(name)
                 if name != "Unter" { try Data("x".utf8).write(to: item) }
-                XCTAssertEqual(setxattr(item.path, Self.tag, "rot", 3, 0, 0), 0, label)
-                if name != "Unter" { XCTAssertEqual(setxattr(item.path, "com.apple.ResourceFork", "gabel", 5, 0, 0), 0, label) }
+                XCTAssertEqual(set(item, Self.tag, Data("rot".utf8)), 0, label)
+                if name != "Unter" { XCTAssertEqual(set(item, "com.apple.ResourceFork", Self.fork), 0, label) }
             }
             if isFromImage { try alone.write(to: from.appendingPathComponent("._weg")) }
             let decider = ScriptedDecider([(.merge, false)])
             let outcome = try p.run(kind, [from], to: to, decider)
-            let list = OwnTree.names(in: to.path + "/Ordner")?.sorted() ?? []
-            print("PROBE \(label): \(decider.failures.map { ($0.url.lastPathComponent, $0.reason) }) \(list) kept \(outcome.keptOriginals.count)")
+            XCTAssertNil(outcome.failure, label)
+            XCTAssertEqual(outcome.keptOriginals, [], label)
             XCTAssertEqual(decider.failures, [], label)
+            if !isToImage {
+                XCTAssertEqual(OwnTree.names(in: to.path + "/Ordner")?.sorted(), ["(1).txt", "._weg", "Unter", "a"], label)
+            }
             for name in names {
                 let item = to.appendingPathComponent("Ordner/" + name)
-                XCTAssertEqual(attribute(item, Self.tag), "rot", "\(label) \(name)")
-                if name != "Unter" { XCTAssertEqual(attribute(item, "com.apple.ResourceFork"), "gabel", "\(label) \(name)") }
+                XCTAssertEqual(attribute(item, Self.tag), Data("rot".utf8), "\(label) \(name)")
+                if name != "Unter" { XCTAssertEqual(attribute(item, "com.apple.ResourceFork"), Self.fork, "\(label) \(name)") }
             }
             if isFromImage { XCTAssertEqual(try? Data(contentsOf: to.appendingPathComponent("Ordner/._weg")), alone, label) }
             XCTAssertEqual(FileChecks.info(from.path) == nil, kind == .move, label)
@@ -435,10 +455,10 @@ final class CompanionVolumeTests: XCTestCase {
         let hand = p.url("Hand")
         try FileManager.default.createDirectory(at: hand, withIntermediateDirectories: true)
         try p.write("h", "h")
-        XCTAssertEqual(setxattr(p.url("h").path, Self.tag, "rot", 3, 0, 0), 0)
+        XCTAssertEqual(set(p.url("h"), Self.tag, Data("rot".utf8)), 0)
         let decider = ScriptedDecider()
         _ = try p.run(.move, [p.url("._h"), p.url("h")], to: hand, decider)
-        XCTAssertEqual(attribute(hand.appendingPathComponent("h"), Self.tag), "rot", "\(p.label) chosen together")
+        XCTAssertEqual(attribute(hand.appendingPathComponent("h"), Self.tag), Data("rot".utf8), "\(p.label) chosen together")
         XCTAssertEqual(decider.failures, [])
     }
 }

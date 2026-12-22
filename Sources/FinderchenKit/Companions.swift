@@ -29,6 +29,13 @@ final class Companions {
         areFiles(in: volume ?? UndoCheck.folder(of: path)) ? Self.foreignFile(of: path) : nil
     }
 
+    /// `items` without the "._" files that only hold the attributes of another of them: the system takes those along
+    /// with their file. Transferred on their own they would be gone, or removed again, when their file follows.
+    func withoutAttributes<T>(_ items: [T], in folder: String, name: (T) -> String) -> [T] {
+        let attributes = FileChecks.attributeFiles(in: folder, among: items.map(name)) { areFiles(in: folder) }
+        return attributes.isEmpty ? items : items.filter { !attributes.contains(name($0)) }
+    }
+
     /// Directly before `path` is created or takes its name. Throws `.taken`, naming the "._x" that is in the way.
     /// Something that lies at `path` itself is left to the step, which refuses it, or knows it as the same item under
     /// a name that differs only in case.

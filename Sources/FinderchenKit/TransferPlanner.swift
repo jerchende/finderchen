@@ -87,6 +87,7 @@ struct TransferPlanner {
     let control: OperationControl
     let decider: TransferDecider
     let answers: ConflictAnswers
+    let companions: Companions
 
     private var isMove: Bool { request.kind != .copy }
 
@@ -96,7 +97,11 @@ struct TransferPlanner {
         let target = TargetFolder(folder)
         let folderChain = FileChecks.chain(ofFolder: folder.path)
         var skipped: [URL] = []
-        let sources = try look(at: request.sources, skipped: &skipped)
+        let found = try look(at: request.sources, skipped: &skipped)
+        let kept = Dictionary(grouping: found, by: \.folderPath).mapValues { sources in
+            Set(companions.withoutAttributes(sources, in: sources[0].folderPath) { $0.name }.map(\.name))
+        }
+        let sources = found.filter { kept[$0.folderPath]?.contains($0.name) == true }
 
         for source in sources {
             if FileChecks.isFolder(source.info), folderChain.contains(Identity(source.info)) {
@@ -238,7 +243,8 @@ struct TransferPlanner {
         var expected = Identity(candidate.info)
         while true {
             do {
-                return try FileChecks.list(candidate.source, expected: expected)
+                return companions.withoutAttributes(
+                    try FileChecks.list(candidate.source, expected: expected), in: candidate.source.path) { $0.name }
             } catch let failure as FileFailure {
                 switch decider.handle(failure) {
                 case .retry:

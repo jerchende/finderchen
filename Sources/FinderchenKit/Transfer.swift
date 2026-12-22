@@ -64,7 +64,8 @@ public final class Transfer: @unchecked Sendable {
     public func prepare() throws {
         precondition(plan == nil && !hasRun, "prepare runs once, before run")
         let planner = TransferPlanner(
-            request: request, environment: environment, control: control, decider: decider, answers: answers)
+            request: request, environment: environment, control: control, decider: decider, answers: answers,
+            companions: companions)
         let plan = try planner.plan()
         self.plan = plan
         progress.totalItems = plan.totalItems

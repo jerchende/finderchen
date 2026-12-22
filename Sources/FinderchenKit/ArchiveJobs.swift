@@ -94,7 +94,8 @@ class ArchiveJob: @unchecked Sendable {
         let folder = items.first?.deletingLastPathComponent() ?? URL(fileURLWithPath: "/")
         let planner = TransferPlanner(
             request: TransferRequest(kind: .copy, sources: items, folder: folder), environment: environment,
-            control: control, decider: decider, answers: ConflictAnswers(decider: decider))
+            control: control, decider: decider, answers: ConflictAnswers(decider: decider),
+            companions: environment.companions())
         return try planner.look(at: items, skipped: &outcome.skipped)
     }
 

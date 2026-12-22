@@ -15,9 +15,17 @@ public struct SystemTrasher: Trasher {
 
     /// `FileManager.trashItem`: the URL it gets, the place it reports.
     private let trashItem: @Sendable (URL) throws -> URL?
+    /// The folder `trashItem` uses for an item, asked for only where the volume keeps attributes in files.
+    private let trashFolder: @Sendable (URL) -> URL?
+    private let keepsAttributesInFiles: @Sendable (String) -> Bool
+
+    /// The Trash of the item's volume; `nil` when there is none yet.
+    static let systemTrashFolder: @Sendable (URL) -> URL? = {
+        try? FileManager.default.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: $0, create: false)
+    }
 
     public init() {
-        self.init(trashItem: { url in
+        self.init(trashFolder: { SystemFinder.isUnderTests ? nil : Self.systemTrashFolder($0) }, trashItem: { url in
             guard !SystemFinder.isUnderTests else {
                 Self.reached.increment()
                 throw FileFailure(url: url, reason: .other(0))
@@ -28,11 +36,18 @@ public struct SystemTrasher: Trasher {
         })
     }
 
-    init(trashItem: @escaping @Sendable (URL) throws -> URL?) {
+    init(
+        trashFolder: @escaping @Sendable (URL) -> URL? = { _ in nil },
+        keepsAttributesInFiles: @escaping @Sendable (String) -> Bool = { OperationEnvironment.filesHoldAttributes(in: $0) },
+        trashItem: @escaping @Sendable (URL) throws -> URL?
+    ) {
+        self.trashFolder = trashFolder
+        self.keepsAttributesInFiles = keepsAttributesInFiles
         self.trashItem = trashItem
     }
 
     public func trash(_ url: URL) throws -> URL {
+        if let place = try trashBesideCompanion(url) { return place }
         let place: URL?
         do {
             place = try trashItem(Self.argument(for: url))
@@ -45,6 +60,30 @@ public struct SystemTrasher: Trasher {
         // The system did not say where the item went. Returning `url` would make undo trash or restore the
         // wrong thing, so this is an error either way: `.other(0)` means "outcome unknown". A caller that needs
         // to know whether the item moved can look at `url`.
+        throw FileFailure(url: url, reason: .other(0))
+    }
+
+    /// Where attributes are kept in files, a "._x" may lie in the Trash without its `x`. `trashItem` would give an `x`
+    /// that comes after it that very name, and the system would destroy the "._x" (see `Companions`). Such an `x` goes
+    /// there under the next free name instead, by our own rename, because `trashItem` takes no name. `nil` when there is
+    /// no such file, or the Trash cannot be looked into.
+    private func trashBesideCompanion(_ url: URL) throws -> URL? {
+        guard keepsAttributesInFiles(UndoCheck.folder(of: url.path)), let folder = trashFolder(url),
+            let info = FileChecks.info(url)
+        else { return nil }
+        let path = { (name: String) in folder.path + "/" + name }
+        let exists = { (name: String) in FileChecks.info(path(name)) != nil }
+        let name = url.lastPathComponent
+        guard exists("._" + name), !exists(name) else { return nil }
+        for _ in 0..<100 {
+            let free = FileNames.numberedName(of: name, isFolder: FileChecks.isFolder(info)) { exists($0) || exists("._" + $0) }
+            do {
+                try FileMover.move(path: url.path, to: path(free))
+                return folder.appendingPathComponent(free, isDirectory: false)
+            } catch let failure as FileFailure where failure.reason == .taken {
+                continue
+            }
+        }
         throw FileFailure(url: url, reason: .other(0))
     }
 

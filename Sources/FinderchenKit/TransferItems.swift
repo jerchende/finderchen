@@ -111,7 +111,8 @@ extension Transfer {
         while true {
             do {
                 _ = try FileChecks.list(target, expected: targetIdentity)
-                listed = try FileChecks.list(item.source, expected: item.identity)
+                listed = companions.withoutAttributes(
+                    try FileChecks.list(item.source, expected: item.identity), in: item.source.path) { $0.name }
                 break
             } catch let failure as FileFailure {
                 if case .skip = try ask(failure) { return skip(item.source.url) }

@@ -238,6 +238,54 @@ final class CompanionTests: XCTestCase {
         XCTAssertTrue(f.exists("von/Baum"))
     }
 
+    /// Attributes go along with their file: on their own they would be asked about or lost.
+    func testAttributesAreNoItemsOfTheirOwn() throws {
+        for kind in [TransferRequest.Kind.move, .copy] {
+            for isInFiles in [true, false] {
+                let f = try fixture(isInFiles: isInFiles)
+                try f.temp.folder("ziel/Baum")
+                for name in ["x", "Baum/y"] { try f.write("neu", "von/" + name) }
+                for name in ["._x", "Baum/._y", "Baum/._weg"] { try Self.attributes.write(to: f.url("von/" + name)) }
+                try f.write(note, "von/Baum/._eigenes")
+                let decider = ScriptedDecider([(.merge, false)])
+                let outcome = try f.run(kind, ["von/._x", "von/x", "von/Baum"], to: "ziel", decider: decider)
+                XCTAssertNil(outcome.failure)
+                XCTAssertEqual(decider.failures, [])
+                XCTAssertEqual(names(outcome), isInFiles ? ["x", "Baum"] : ["._x", "x", "Baum"])
+                XCTAssertEqual(f.exists("ziel/Baum/._y"), !isInFiles)
+                XCTAssertTrue(f.exists("ziel/Baum/._weg"), "without its file it is an item like others")
+                XCTAssertEqual(f.text("ziel/Baum/._eigenes"), note)
+            }
+        }
+    }
+
+    // MARK: - The Trash
+
+    func testTheTrashIsANameToo() throws {
+        let f = try fixture()
+        let bin = f.trash
+        let calls = HookCount()
+        let trasher = { (isInFiles: Bool) in
+            SystemTrasher(trashFolder: { _ in bin }, keepsAttributesInFiles: { _ in isInFiles }) { url in
+                _ = calls.next()
+                let place = bin.appendingPathComponent(url.lastPathComponent)
+                try FileMover.move(url, to: place)
+                return place
+            }
+        }
+        for name in ["a.txt", "b"] { try f.write(name, "von/" + name) }
+        for name in ["._a.txt", "._a 2.txt"] { try f.write(note, "Trash/" + name) }
+        XCTAssertEqual(try trasher(true).trash(f.url("von/a.txt")).path, f.url("Trash/a 3.txt").path)
+        XCTAssertEqual(f.text("Trash/a 3.txt"), "a.txt")
+        XCTAssertFalse(f.exists("von/a.txt"))
+        XCTAssertEqual(calls.next(), 1, "not through the system")
+        // Nothing in the way, or a volume that keeps attributes itself: the system's own way.
+        XCTAssertEqual(try trasher(true).trash(f.url("von/b")).path, f.url("Trash/b").path)
+        try f.write("a", "von/a.txt")
+        XCTAssertEqual(try trasher(false).trash(f.url("von/a.txt")).path, f.url("Trash/a.txt").path)
+        XCTAssertEqual(calls.next(), 4)
+    }
+
     // MARK: - Rename, new folder, received files
 
     func testRenameAndNewFolderAreRefused() throws {

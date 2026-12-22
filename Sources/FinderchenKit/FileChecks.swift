@@ -116,12 +116,20 @@ enum FileChecks {
 
     /// The `._x` among the names of a folder that only hold the attributes of their `x`, on a volume that keeps them so.
     static func attributeFiles(in folder: String, among names: [String]) -> Set<String> {
+        attributeFiles(in: folder, among: names) {
+            let fd = open(folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { return false }
+            defer { close(fd) }
+            return keepsAttributesInFiles(fd)
+        }
+    }
+
+    /// The volume is only asked about when a name starts with "._".
+    static func attributeFiles(
+        in folder: String, among names: [String], areFiles: () -> Bool
+    ) -> Set<String> {
         let candidates = names.filter { $0.utf8.starts(with: "._".utf8) }
-        guard !candidates.isEmpty else { return [] }
-        let fd = open(folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { return [] }
-        defer { close(fd) }
-        guard keepsAttributesInFiles(fd) else { return [] }
+        guard !candidates.isEmpty, areFiles() else { return [] }
         let present = Set(names)
         return Set(
             candidates.filter {
