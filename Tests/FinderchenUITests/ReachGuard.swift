@@ -6,7 +6,7 @@ import XCTest
 /// let the system show its eject dialog: after every test, a request that reached `SystemFinder`, `SystemTrasher` or
 /// `SystemApps`, or a real unmount asked for with the system's dialogs, during it fails that test. None happens under
 /// XCTest (nothing is sent, moved or asked, the unmount gets `.withoutUI`); this makes the place that asked for it
-/// visible. Installed with the first throwaway folder of the bundle.
+/// visible. Installed with the first throwaway folder of the bundle, or by a test class that needs it without one.
 final class ReachGuard: NSObject, XCTestObservation, @unchecked Sendable {
     private static let shared: ReachGuard = {
         let guardian = ReachGuard()

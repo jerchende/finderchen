@@ -115,4 +115,33 @@ final class AppChoicesTests: XCTestCase {
         let folders = AppChoices.load([.pdf], from: FakeApps([.pdf: [second, unversioned, new, first]]))
         XCTAssertEqual(folders.others.map(\.title), ["Editor (2.0)", "Editor (first)", "Editor (second)", "Editor (third)"])
     }
+
+    /// Equal folder names, as with "/Applications" and the one in the home folder: the parent's path, "~" for home.
+    func testEqualFolderNamesShowThePath() {
+        let system = URL(fileURLWithPath: "/Applications/Editor.app", isDirectory: true)
+        let own = URL(fileURLWithPath: NSHomeDirectory() + "/Applications/Editor.app", isDirectory: true)
+        let newer = app("Editor", version: "2.0", in: "Applications")
+        let both = [system, own].map { AppInfo(url: $0, bundleID: "test.editor", name: "Editor", version: "1.0") }
+
+        let two = AppChoices.load([.pdf], from: FakeApps([.pdf: both], defaults: [.pdf: both[1]]))
+        XCTAssertEqual(two.standard?.title, "Editor (~/Applications)")
+        XCTAssertEqual(two.others.map(\.title), ["Editor (/Applications)"])
+
+        let three = AppChoices.load([.pdf], from: FakeApps([.pdf: both + [newer]]))
+        let titles = Dictionary(uniqueKeysWithValues: three.others.map { ($0.app.url, $0.title) })
+        XCTAssertEqual(
+            titles, [system: "Editor (/Applications)", own: "Editor (~/Applications)", newer.url: "Editor (2.0)"])
+    }
+
+    /// Two bundles of one folder under one name: only their own paths are left to tell them apart.
+    func testEqualNamesInOneFolderShowTheAppPath() {
+        let apps = ["Editor", "Editor Copy"].map {
+            AppInfo(
+                url: URL(fileURLWithPath: "/nowhere/apps/\($0).app", isDirectory: true), bundleID: "test.editor",
+                name: "Editor", version: "1.0")
+        }
+        let choices = AppChoices.load([.pdf], from: FakeApps([.pdf: apps]))
+        XCTAssertEqual(
+            choices.others.map(\.title), ["Editor (/nowhere/apps/Editor Copy.app)", "Editor (/nowhere/apps/Editor.app)"])
+    }
 }
