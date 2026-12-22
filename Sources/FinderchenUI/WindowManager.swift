@@ -7,7 +7,7 @@ final class WindowManager {
     private static let cascadeOffset: CGFloat = 24
 
     private(set) var controllers: [BrowserWindowController] = []
-    private let services: Services
+    let services: Services
     /// The favorites and volumes all windows show.
     let sidebar: SidebarSource
     /// Tests turn this off so that no window ever appears.
@@ -15,7 +15,13 @@ final class WindowManager {
     /// Windows in the order they were in front, the newest last.
     private var recent: [BrowserWindowController] = []
     private var isRestoring = false
-    private var isQuitting = false
+    private(set) var isQuitting = false
+    /// What other apps asked to show and is not looked up yet, one entry for each event.
+    var waitingReveals: [[URL]] = []
+    /// The files of one event are being looked up.
+    var isLookingUp = false
+    /// The app was started by such an event, and no window has opened yet.
+    var startsWithReveal = false
     /// What the status bars of all windows show of jobs and receptions, worked out once.
     let jobs: JobBoard
     /// Whether a window is seen at all; one that is not does no work for jobs. Tests replace it.
@@ -46,6 +52,7 @@ final class WindowManager {
         self.services = services
         self.showsWindows = showsWindows
         sidebar = SidebarSource(services: services)
+        if !showsWindows { bringBack = { _ in } }
         let center = services.operations
         let dialogs = services.dialogs
         let receptions = services.receptions
@@ -108,8 +115,11 @@ final class WindowManager {
     var presentAlert: ((String) -> Void)?
 
     /// The window in front, else the one used last, else any open one.
-    private var frontController: BrowserWindowController? {
-        let open = controllers.filter { !$0.isClosed }
+    var frontController: BrowserWindowController? { frontController { _ in true } }
+
+    /// The same among the open windows that match.
+    func frontController(where matches: (BrowserWindowController) -> Bool) -> BrowserWindowController? {
+        let open = controllers.filter { !$0.isClosed && matches($0) }
         return open.first { $0.window?.isKeyWindow == true } ?? recent.last { open.contains($0) } ?? open.last
     }
 
@@ -176,7 +186,7 @@ final class WindowManager {
 
     /// A text for a window that is gone: the status bar of the window in front, else of the one used last. A message
     /// that waits to be seen there is joined, not replaced.
-    private func showOnAnyWindow(_ text: String, stays: Bool) {
+    func showOnAnyWindow(_ text: String, stays: Bool) {
         if let target = frontController {
             target.list.statusBar.addMessage(text, staysUntilSeen: stays)
             return
@@ -332,20 +342,27 @@ final class WindowManager {
 
     // MARK: - Restoring and saving
 
-    /// The window at start: one, in the start folder (home when that is gone), with the size, position and
-    /// sidebar width of the window used last, fitted onto the screens of now.
+    /// The window at start: one, in the start folder (home when that is gone).
     func restore() {
+        openFirst { newStartWindow(sidebarWidth: $0) }
+    }
+
+    /// The first window after the start: `open` makes it with the sidebar width it gets. It has the size, position
+    /// and sidebar width of the window used last, fitted onto the screens of now.
+    @discardableResult
+    func openFirst(_ open: (_ sidebarWidth: Double?) -> BrowserWindowController) -> BrowserWindowController {
         let last = services.windows.value.last
         isRestoring = true
         defer {
             isRestoring = false
             saveState()
         }
-        let controller = newStartWindow(sidebarWidth: last?.sidebarWidth)
+        let controller = open(last?.sidebarWidth)
         if let last, !last.frame.isEmpty, let window = controller.window {
             window.setFrame(from: last.frame)
             window.setFrame(Self.fit(window.frame, onto: Self.screenFrames()), display: false)
         }
+        return controller
     }
 
     /// A window in the start folder: at start, and for ⌘N or the Dock icon without a window.
@@ -426,6 +443,14 @@ final class WindowManager {
         controllers.contains { $0.window.map { $0.isVisible && !$0.isMiniaturized } ?? false }
     }
 
+    /// Brings the app to the front. Only the app itself sets it, so that no test does.
+    var activate: () -> Void = {}
+
+    /// Asks on a window before many folders open for another app; tests replace it.
+    var confirmReveal: (BrowserWindowController, _ count: Int, _ proceed: @escaping () -> Void) -> Void = { window, count, proceed in
+        window.confirmingMany(count, proceed: proceed)
+    }
+
     /// Brings a minimized window back and in front; tests replace it.
     var bringBack: (BrowserWindowController) -> Void = { controller in
         controller.window?.deminiaturize(nil)
@@ -434,11 +459,12 @@ final class WindowManager {
 
     /// A click on the Dock icon. Without any browser window a new one opens in the start folder. With windows
     /// but none on screen (all minimized) the one used last comes back, and no new window opens.
-    /// With a window on screen the system does its usual. Returns true when this was dealt with
-    /// here, so the system must not do more.
+    /// With a window on screen the system does its usual. While the window of a reveal is about to open, that one is
+    /// enough. Returns true when this was dealt with here, so the system must not do more.
     @discardableResult
     func handleReopen() -> Bool {
         guard !hasWindowOnScreen else { return false }
+        if isRevealing, controllers.isEmpty { return true }
         if let last = recent.last(where: { controllers.contains($0) }) ?? controllers.last {
             bringBack(last)
         } else {

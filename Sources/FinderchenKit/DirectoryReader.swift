@@ -34,6 +34,10 @@ public enum DirectoryReader {
         }
     }
 
+    /// The name of the item as the file system stores it, in its own Unicode form, as `read` lists it: `URL` may hold
+    /// another one. A link's own name. `nil` when it cannot be read.
+    public static func storedName(of item: URL) -> String? { FileChecks.storedName(item.path) }
+
     // MARK: - Bulk
 
     private static func readBulk(fd: Int32, context: Context) throws -> [FileItem] {

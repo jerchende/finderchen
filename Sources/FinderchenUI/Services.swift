@@ -67,6 +67,9 @@ struct Services {
     var networkChecks = Lookups<Bool>()
     /// Resolves and checks dropped items: the folder to use, or nil.
     var dropChecks = Lookups<URL?>()
+    /// What a reveal of files by another app means in folders and names: only called off the main thread.
+    var revealTargets: @Sendable ([URL]) -> [RevealTarget] = { RevealTarget.targets(for: $0) }
+    var revealLookups = Lookups<[RevealTarget]>()
     /// Promised files on their way, by target folder; one for all windows.
     var receptions = OpenReceptions()
     /// Closed from the decision to quit on: no new job starts then.

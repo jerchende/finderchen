@@ -241,6 +241,31 @@ extension Strings {
     static func hiddenByFilter(_ name: String) -> String { "\(quoted(name)) ist vom Filter verdeckt." }
     static func hiddenAsDotName(_ name: String) -> String { "\(quoted(name)) ist jetzt versteckt. ⇧⌘. zeigt es." }
 
+    // Shown for another app
+    /// Files another app asked to show: `missing` were not found where it said, `hidden` are there while hidden files
+    /// are off. `nil` when all are shown.
+    static func notRevealed(missing: [String], hidden: [String]) -> String? {
+        var parts: [String] = []
+        if missing.count == 1 {
+            parts.append("\(quoted(missing[0])) wurde nicht gefunden.")
+        } else if !missing.isEmpty {
+            parts.append("\(objects(missing.count)) wurden nicht gefunden.")
+        }
+        if hidden.count == 1 {
+            parts.append("\(quoted(hidden[0])) ist versteckt. ⇧⌘. zeigt es.")
+        } else if !hidden.isEmpty {
+            parts.append("\(objects(hidden.count)) sind versteckt. ⇧⌘. zeigt sie.")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    /// The look at the disk for them did not end within the time limit.
+    static func revealTimedOut(_ urls: [URL]) -> String {
+        urls.count == 1
+            ? "\(quoted(urls[0].lastPathComponent)) kann nicht gezeigt werden: Das Laufwerk antwortet nicht rechtzeitig."
+            : "\(objects(urls.count)) können nicht gezeigt werden: Ein Laufwerk antwortet nicht rechtzeitig."
+    }
+
     // Search
     static let searchField = "Suchen"
     static let searchHelp = "Suchen (⌘F)"

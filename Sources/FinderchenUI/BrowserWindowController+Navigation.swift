@@ -50,6 +50,7 @@ extension BrowserWindowController {
             isStepping = false
         }
         closePathField()
+        pendingReveal = nil
         // Every change of folder ends a search, and what the history keeps of the folder is the folder's own.
         endSearchForNavigation()
         // The old message goes before the commit, which may report: that stays. What a rename reported while the
@@ -286,6 +287,87 @@ extension BrowserWindowController {
         }
         done.wait()
         return box.value
+    }
+
+    // MARK: - Showing what another app names
+
+    /// Files of `folder` to mark, some of which the rows may not hold yet.
+    struct PendingReveal {
+        var folder: URL
+        var names: Set<String>
+        var missing: [String]
+        /// The read that was the newest when they were asked for (`FolderModel.newestRead`).
+        var after: Int
+        /// A read of its own was asked for.
+        var isReading = false
+    }
+
+    /// Marks `names` in the folder this window shows or is opening, as soon as the rows hold them, and scrolls to
+    /// them. What cannot be shown is said: `missing` were not found on disk, others may turn out to be hidden or
+    /// gone. A field that is open commits first, and a file being renamed is marked under its new name. Without names
+    /// the window stays as it is.
+    func show(_ names: [String], missing: [String]) {
+        guard !names.isEmpty else { return sayNotShown(missing: missing, hidden: []) }
+        closePathField()
+        closeSearchField()
+        pendingNewFolder = nil
+        // Here and not only in `afterRenames`, which lets a field that waits for the list go on to the next row: that
+        // would take the selection again.
+        renameSession?.commitAndDetach()
+        let folder = model.requestedFolder
+        let wanted = Set(names)
+        let rows = list.items.filter { wanted.contains($0.key) }
+        afterRenames(of: rows, in: folder) { [weak self] renamed in
+            guard let self, !self.isClosed, self.model.requestedFolder.isSamePlace(as: folder) else { return }
+            let current = wanted.subtracting(rows.map(\.name)).union(renamed.map(\.name))
+            // An earlier one that still waits gives way, but what it did not find is still said.
+            self.pendingReveal = PendingReveal(
+                folder: folder, names: current, missing: (self.pendingReveal?.missing ?? []) + missing, after: self.model.newestRead)
+            self.finishReveal()
+        }
+    }
+
+    /// Once the folder is shown, and after every read of it. A name the rows lack may be newer than they are: that is
+    /// decided by a read started after it was asked for.
+    func finishReveal() {
+        guard var reveal = pendingReveal, pending == nil, model.state != .loading,
+            model.folder.isSamePlace(as: model.requestedFolder)
+        else { return }
+        // The user searches here by now: the hits stay.
+        guard model.searchState == nil else { return giveUpReveal() }
+        // Another folder: the one asked for vanished, and the model moved up by itself.
+        let found = model.folder.isSamePlace(as: reveal.folder) ? model.found(reveal.names) : (listed: [], hidden: [])
+        let absent = reveal.names.subtracting(found.listed).subtracting(found.hidden)
+        if !absent.isEmpty, !model.hasRead(after: reveal.after) {
+            guard !reveal.isReading else { return }
+            reveal.isReading = true
+            pendingReveal = reveal
+            model.reload()
+            return
+        }
+        pendingReveal = nil
+        if !found.listed.isEmpty {
+            if !model.filter.isEmpty, !found.listed.isSubset(of: list.items.map(\.name)) { list.clearFilter() }
+            list.showSelection(found.listed)
+            // The list scrolls only when the selection changes.
+            if let row = list.table.selectedRowIndexes.first { list.table.scrollRowToVisible(row) }
+        }
+        // A folder that cannot be read says so itself; whether the files are there is not known then.
+        var missing = reveal.missing
+        if model.state == .loaded { missing += absent }
+        sayNotShown(missing: missing, hidden: Array(found.hidden))
+    }
+
+    /// The user chose something else meanwhile.
+    func giveUpReveal() {
+        guard let reveal = pendingReveal else { return }
+        pendingReveal = nil
+        sayNotShown(missing: reveal.missing, hidden: [])
+    }
+
+    private func sayNotShown(missing: [String], hidden: [String]) {
+        guard let text = Strings.notRevealed(missing: missing, hidden: hidden) else { return }
+        list.statusBar.addMessage(text, staysUntilSeen: false)
     }
 
     // MARK: - Path text field

@@ -86,6 +86,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// A new folder whose field opens as soon as the list shows its row.
     /// A new folder waiting for its row: the field opens on it while `opensField`, else it is only selected.
     var pendingNewFolder: (folder: URL, name: String, opensField: Bool)?
+    /// Files another app wants to see here, until the rows hold them; see `show(_:missing:)`.
+    var pendingReveal: PendingReveal?
     /// Paths of rows whose trash has not ended: ⌘⌫ again never selects them, so it never trashes them twice.
     var trashing: [String: Int] = [:]
     /// The drops on the list, the path bar and the sidebar of this window.
@@ -204,6 +206,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         // A new folder that is only to be selected later gives way to what the user selects meanwhile.
         list.onUserSelection = { [weak self] in
             if self?.pendingNewFolder?.opensField == false { self?.pendingNewFolder = nil }
+            self?.giveUpReveal()
         }
         list.contextActions = contextActions()
         preview.selection = { [weak self] in (self?.model.folder ?? URL(fileURLWithPath: "/"), self?.list.selectedItems ?? []) }
@@ -212,6 +215,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         preview.iconImage = { [weak self] item in self?.list.iconImage(of: item) }
         list.onSort = { [weak self] key in self?.headerClicked(key) }
         list.onModelChange = { [weak self] change in self?.modelChanged(change) }
+        model.onRead = { [weak self] in self?.finishReveal() }
         pathBar.onSelect = { [weak self] url in self?.go(to: url) }
         pathBar.onCopyPath = { [weak self] url in self?.copyPathText(of: url) }
         pathBar.onBack = { [weak self] in self?.goBack(nil) }

@@ -24,6 +24,12 @@ extension FolderModel {
         pendingSelection = (names, request(reading: Array(folders)))
     }
 
+    /// The number of the read started last; for `hasRead(after:)`.
+    public var newestRead: Int { loadToken }
+
+    /// Whether a read started after the one with this number has ended.
+    public func hasRead(after read: Int) -> Bool { endedLoad > read }
+
     /// Whether a wish of `select(whenShown:)` is still waiting for the load that holds its names.
     public var hasSelectionWish: Bool { pendingSelection != nil }
 

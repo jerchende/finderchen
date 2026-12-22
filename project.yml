@@ -36,6 +36,12 @@ targets:
         CFBundleDisplayName: finderchen
         CFBundleDevelopmentRegion: de
         LSApplicationCategoryType: public.app-category.utilities
+        # Folders only: finderchen never offers itself as an app for files.
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Ordner
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.folder]
         # Set by scripts/build.sh, shown in the about panel.
         FinderchenBuildDate: $(FINDERCHEN_BUILD_DATE)
         # Shown by macOS when finderchen first asks the Finder to trash something.

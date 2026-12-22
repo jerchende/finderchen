@@ -6,6 +6,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var services: Services?
     private var manager: WindowManager?
     private var accessHint: AccessHint?
+    /// What other apps asked to show before the start was finished: that event comes first.
+    private var revealed: [URL] = []
 
     /// The app target creates the delegate outside the main actor.
     public nonisolated override init() {
@@ -20,16 +22,30 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         services.dialogs.isAppActive = { NSApp.isActive }
         services.dialogs.requestAttention = { _ = NSApp.requestUserAttention(.informationalRequest) }
         let manager = WindowManager(services: services)
+        manager.activate = { NSApp.activate() }
         self.services = services
-        self.manager = manager
         (NSApp as? FinderchenApplication)?.intercept = { [weak manager] in manager?.quitter.interceptsTerminate() ?? false }
-        manager.restore()
+        begin(with: manager)
         StartMark.watchFirstWindow(of: manager)
         let hint = AccessHint(services: services) { [weak manager] in manager?.frontWindow }
         accessHint = hint
-        // After the first window is on screen; the check itself runs in the background.
+        // The check runs in the background. Its hint needs a window: when a reveal has not opened one by then, the
+        // hint waits for the next start.
         hint.checkAtStart()
         NSApp.activate()
+    }
+
+    /// The first window, or the ones for what other apps asked to show meanwhile.
+    func begin(with manager: WindowManager) {
+        self.manager = manager
+        manager.start(revealing: revealed)
+        revealed = []
+    }
+
+    /// "Im Finder zeigen" of other apps, once finderchen takes the Finder's place, and a folder opened with
+    /// finderchen: both come as this event, which does not tell them apart.
+    public func application(_ application: NSApplication, open urls: [URL]) {
+        if let manager { manager.reveal(urls) } else { revealed += urls }
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

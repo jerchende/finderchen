@@ -98,6 +98,8 @@ public final class FolderModel {
     /// search.
     var lastSearchRequest = 0
     public var onChange: ((Change) -> Void)?
+    /// A read of the folder has ended and its rows, or its error, are in place; called also when nothing changed.
+    public var onRead: (() -> Void)?
 
     private struct Prepared: Sendable {
         var items: [FileItem] = []
@@ -225,6 +227,8 @@ public final class FolderModel {
     /// Set by `open`, cleared when the first rows (or an error) take over.
     private var awaitingFirstRows = false
     private(set) var loadToken = 0
+    /// The newest load that has ended, with rows or with an error.
+    private(set) var endedLoad = 0
     /// For tests: how many answers of a read have come back to the main thread, used or dropped.
     private(set) var deliveriesForTests = 0
     private var isLoading = false
@@ -400,6 +404,7 @@ public final class FolderModel {
         let now = ProcessInfo.processInfo.systemUptime
         lastLoadDuration = now - loadStarted
         lastLoadEnded = now
+        endedLoad = loadToken
         commit()
         if reloadQueued {
             reloadQueued = false
@@ -409,6 +414,7 @@ public final class FolderModel {
             externalReloadQueued = false
             reloadAfterCalm()
         }
+        onRead?()
     }
 
     /// A reload caused by file changes: at once after a quiet phase, otherwise after the calm time.
@@ -519,6 +525,17 @@ public final class FolderModel {
 
     /// Whether the loaded folder has an item of this name that the rows would show without the filter.
     public func holds(_ name: String) -> Bool { prepared.items.contains { $0.name == name } }
+
+    /// Which of `names` the last read of the folder found: those the rows show without the filter, and those they
+    /// leave out because hidden files are off.
+    public func found(_ names: Set<String>) -> (listed: Set<String>, hidden: Set<String>) {
+        var listed: Set<String> = []
+        var hidden: Set<String> = []
+        for item in raw where names.contains(item.name) {
+            if item.isHidden, !showHidden { hidden.insert(item.name) } else { listed.insert(item.name) }
+        }
+        return (listed, hidden)
+    }
 
     /// Rows from the prepared names; names that are gone or hidden by the filter leave the selection. While searching
     /// the rows are the hits and this does nothing.
