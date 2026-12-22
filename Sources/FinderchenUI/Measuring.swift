@@ -64,6 +64,12 @@ private struct NoApps: AppRegistry {
     func setDefault(_ app: URL, for type: UTType) async throws { throw CocoaError(.featureUnsupported) }
 }
 
+/// Knows no standard file manager and changes none.
+private struct NoViewer: FileManagerRegistry {
+    func fileViewer() -> String? { nil }
+    func setFileViewer(_ bundleID: String?) -> Bool { false }
+}
+
 /// One real browser window (real list, model and services) for the measuring tool.
 /// Everything the window reads and writes lives in `supportDirectory`.
 ///
@@ -92,7 +98,8 @@ public final class MeasuredBrowser {
     /// `folderReader`: how folders are read for the window and its searches; a test puts in one that holds.
     public init(supportDirectory: URL, folder: URL, folderReader: FolderModel.Reader? = nil) {
         var services = Services.make(
-            supportDirectory: supportDirectory, trasher: NoTrash(), finder: nil, apps: NoApps(), pasteboard: pasteboard)
+            supportDirectory: supportDirectory, trasher: NoTrash(), finder: nil, apps: NoApps(), viewer: NoViewer(),
+            pasteboard: pasteboard)
         services.home = supportDirectory
         services.favorites.value = Favorites(folders: [])
         services.view.value.accessHintDismissed = true

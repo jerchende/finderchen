@@ -2,11 +2,12 @@ import XCTest
 
 @testable import FinderchenKit
 
-/// No test may talk to the real Finder, reach the real Trash or let the system show its eject dialog: after every
-/// test, a request that reached `SystemFinder` or `SystemTrasher`, or a real unmount asked for with the system's
-/// dialogs, during it fails that test. None happens under XCTest (nothing is sent or moved, the unmount gets
-/// `.withoutUI`); this makes the place that asked for it visible. Installed with the first throwaway folder of the
-/// bundle.
+/// No test may talk to the real Finder, reach the real Trash, read or change the user's standard file manager or let
+/// the system show its eject dialog: after every test, a request that reached `SystemFinder`, `SystemTrasher` or
+/// `SystemFileViewer`, or a real unmount asked for with the system's dialogs, during it fails that test. None happens
+/// under XCTest (nothing is sent, moved, read or written, the unmount gets `.withoutUI`); this makes the place that
+/// asked for it visible. Installed with the first throwaway folder of the bundle, or by a test class that needs it
+/// without one.
 final class ReachGuard: NSObject, XCTestObservation, @unchecked Sendable {
     private static let shared: ReachGuard = {
         let guardian = ReachGuard()
@@ -21,6 +22,7 @@ final class ReachGuard: NSObject, XCTestObservation, @unchecked Sendable {
         let finder = SystemFinder.reachedUnderTests
         let dialogs = Ejector.systemDialogsUnderTests
         let trash = SystemTrasher.reachedUnderTests
+        let viewer = SystemFileViewer.reachedUnderTests
         testCase.addTeardownBlock { [weak testCase] in
             let asked = SystemFinder.reachedUnderTests - finder
             if asked > 0 {
@@ -29,6 +31,11 @@ final class ReachGuard: NSObject, XCTestObservation, @unchecked Sendable {
             let trashed = SystemTrasher.reachedUnderTests - trash
             if trashed > 0 {
                 testCase?.record(XCTIssue(type: .assertionFailure, compactDescription: "the real Trash was asked \(trashed) times"))
+            }
+            let viewed = SystemFileViewer.reachedUnderTests - viewer
+            if viewed > 0 {
+                testCase?.record(
+                    XCTIssue(type: .assertionFailure, compactDescription: "the real NSFileViewer was reached \(viewed) times"))
             }
             let shown = Ejector.systemDialogsUnderTests - dialogs
             if shown > 0 {

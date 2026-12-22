@@ -33,6 +33,8 @@ struct Services {
     /// Changes the default applications, for all windows one after the other: a second change waits until the user has
     /// answered the system's question about the first.
     var defaultAppChange: DefaultAppChange
+    /// Makes finderchen the standard file manager and back; takes its turn with `defaultAppChange`.
+    var fileManagerSwitch: FileManagerSwitch
     /// Opens a file or package with its application.
     var opener: (URL) -> Void = Opener.open
     /// Opens files with the application the user chose.
@@ -101,11 +103,11 @@ struct Services {
 
     /// The small settings files are read here, once at start. `trasher` is the Trash the operations use, `finder`
     /// what they ask to trash items the Trash refused for missing rights (`nil`: such a refusal is a question), `apps`
-    /// knows which applications open what, and `pasteboard` is the one the clipboard works on. No defaults: only the
-    /// app passes the real ones.
+    /// knows which applications open what, `viewer` which one is the standard file manager, and `pasteboard` is the one
+    /// the clipboard works on. No defaults: only the app passes the real ones.
     static func make(
         supportDirectory: URL = Services.defaultSupportDirectory, trasher: any Trasher, finder: (any FinderTrasher)?,
-        apps: any AppRegistry, pasteboard: NSPasteboard
+        apps: any AppRegistry, viewer: any FileManagerRegistry, pasteboard: NSPasteboard
     ) -> Services {
         func file(_ name: String) -> URL { supportDirectory.appendingPathComponent(name) }
         let partials = PartialNames(installation: PartialNames.installation(in: supportDirectory))
@@ -114,6 +116,11 @@ struct Services {
             environment: OperationEnvironment(
                 trasher: trasher, partials: partials, finder: finder, mayAskFinder: { !quitGate.isClosed }))
         operations.receivedFolderName = Strings.receivedFolder
+        let defaultAppChange = DefaultAppChange(registry: apps)
+        // Only a program without a bundle has no identifier (the measuring tool), and that one is not installed.
+        let fileManagerSwitch = FileManagerSwitch(
+            app: Bundle.main.bundleURL, bundleID: Bundle.main.bundleIdentifier ?? "", apps: apps, viewer: viewer,
+            change: defaultAppChange)
         var services = Services(
             sorts: JSONStore(file: file("sorts.json"), default: FolderSorts()),
             favorites: JSONStore(file: file("favorites.json"), default: .initial),
@@ -122,7 +129,7 @@ struct Services {
             icons: IconProvider(),
             operations: operations,
             dialogs: DialogQueue.shared, clipboard: FileClipboard(pasteboard: pasteboard), apps: apps,
-            defaultAppChange: DefaultAppChange(registry: apps))
+            defaultAppChange: defaultAppChange, fileManagerSwitch: fileManagerSwitch)
         services.quitGate = quitGate
         return services
     }

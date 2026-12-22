@@ -57,7 +57,7 @@ final class LinkAddressTests: XCTestCase {
         let trasher = RecordingTrasher(folder: try scratch.folder("trash"))
         services.operations = Services.make(
             supportDirectory: scratch.url.appendingPathComponent("support"), trasher: trasher, finder: nil,
-            apps: FakeApps(), pasteboard: scratch.pasteboard()
+            apps: FakeApps(), viewer: FakeViewer(), pasteboard: scratch.pasteboard()
         ).operations
         let manager = WindowManager(services: services, showsWindows: false)
         let window = manager.newWindow(at: folder)

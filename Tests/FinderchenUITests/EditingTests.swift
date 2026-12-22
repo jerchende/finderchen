@@ -40,7 +40,7 @@ final class EditingTests: XCTestCase {
         var services = try testServices(scratch)
         if noTrash {
             let replaced = Services.make(
-                supportDirectory: scratch.url.appendingPathComponent("support"), trasher: NoTrash(), finder: nil, apps: FakeApps(),
+                supportDirectory: scratch.url.appendingPathComponent("support"), trasher: NoTrash(), finder: nil, apps: FakeApps(), viewer: FakeViewer(),
                 pasteboard: scratch.pasteboard())
             services.operations = replaced.operations
         }

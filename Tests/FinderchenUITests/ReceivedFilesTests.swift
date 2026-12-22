@@ -54,7 +54,7 @@ final class ReceivedFilesTests: XCTestCase {
         if noTrash {
             services.operations = Services.make(
                 supportDirectory: scratch.url.appendingPathComponent("support"), trasher: NoTrash(), finder: nil,
-                apps: FakeApps(), pasteboard: scratch.pasteboard()).operations
+                apps: FakeApps(), viewer: FakeViewer(), pasteboard: scratch.pasteboard()).operations
         }
         let manager = WindowManager(services: services, showsWindows: false)
         manager.isShowingJobs = { _ in true }

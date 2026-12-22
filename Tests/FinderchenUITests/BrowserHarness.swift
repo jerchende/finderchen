@@ -185,22 +185,50 @@ final class FakeApps: AppRegistry, @unchecked Sendable {
         locked { made.append((app, type)) }
         if asks {
             let accepted = await withCheckedContinuation { continuation in locked { question = continuation } }
-            guard accepted else { throw CocoaError(.fileReadUnknown) }
+            guard accepted else {
+                // What the system reports for "Behalten".
+                let cause = NSError(domain: NSOSStatusErrorDomain, code: -128)
+                throw CocoaError(.fileReadUnknown, userInfo: [NSUnderlyingErrorKey: cause])
+            }
         }
         locked { defaults[type] = new }
     }
 }
 
+/// Stands in for the user's standard file manager: holds the entry a test puts in. Never the user's.
+final class FakeViewer: FileManagerRegistry, @unchecked Sendable {
+    private let lock = NSLock()
+    private var entry: String?
+
+    init(_ entry: String? = nil) { self.entry = entry }
+
+    func fileViewer() -> String? {
+        if Thread.isMainThread { XCTFail("fileViewer was called on the main thread") }
+        lock.lock()
+        defer { lock.unlock() }
+        return entry
+    }
+
+    func setFileViewer(_ bundleID: String?) -> Bool {
+        if Thread.isMainThread { XCTFail("setFileViewer was called on the main thread") }
+        lock.lock()
+        defer { lock.unlock() }
+        entry = bundleID
+        return true
+    }
+}
+
 /// Services that touch nothing outside the scratch folder: own settings folder, own pasteboard,
-/// an opener that only records, a Trash, a Finder and an app registry of their own.
+/// an opener that only records, a Trash, a Finder and registries of applications and the file manager of their own.
 @MainActor
 func testServices(
-    _ scratch: Scratch, opened: OpenerLog = OpenerLog(), finder: FakeFinder = FakeFinder(), apps: FakeApps = FakeApps()
+    _ scratch: Scratch, opened: OpenerLog = OpenerLog(), finder: FakeFinder = FakeFinder(), apps: FakeApps = FakeApps(),
+    viewer: FakeViewer = FakeViewer()
 ) throws -> Services {
     let support = try scratch.folder("support")
     var services = Services.make(
         supportDirectory: support, trasher: FakeTrasher(folder: try scratch.folder("trash")), finder: finder,
-        apps: apps, pasteboard: scratch.pasteboard())
+        apps: apps, viewer: viewer, pasteboard: scratch.pasteboard())
     services.home = try scratch.folder("home")
     services.opener = { opened.urls.append($0) }
     services.openWith = { opened.with.append(($0, $1)) }

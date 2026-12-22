@@ -3,6 +3,42 @@ import XCTest
 @testable import FinderchenKit
 @testable import FinderchenUI
 
+/// The switch of the services takes its turn with the other changes of default applications.
+@MainActor
+final class FileManagerSwitchWiringTests: XCTestCase {
+    func testTheSwitchOfTheServicesWaitsForTheOtherChanges() async throws {
+        let apps = FakeApps(asks: true)
+        let viewer = FakeViewer("test.foreign")
+        let services = try testServices(try Scratch(), apps: apps, viewer: viewer)
+        let other = AppInfo(url: URL(fileURLWithPath: "/nowhere/X.app", isDirectory: true), bundleID: nil, name: "X", version: nil)
+        let change = services.defaultAppChange
+        let toggle = services.fileManagerSwitch
+        let first = Task { await change.run(other, types: [.pdf], files: [], timeLimit: 30) }
+        try await until { apps.isAsking }
+        let second = Task { await toggle.turnOn() }
+        // Either it waits its turn, or it has wrongly asked: then the test ends, as the fake holds one question only.
+        try await until { await change.waitingCount == 1 || apps.changes.count > 1 }
+        guard apps.changes.count == 1 else { return XCTFail("asked while another question was open") }
+        apps.answer(accept: false)
+        _ = await first.value
+        try await until { apps.isAsking }
+        XCTAssertEqual(apps.changes.map(\.app), [other.url, Bundle.main.bundleURL])
+        apps.answer(accept: false)
+        let outcome = await second.value
+        XCTAssertEqual(outcome, .declined)
+        let entry = await Task.detached { viewer.fileViewer() }.value
+        XCTAssertEqual(entry, "test.foreign")
+    }
+
+    private func until(_ condition: () async -> Bool, line: UInt = #line) async throws {
+        let deadline = Date().addingTimeInterval(30)
+        while !(await condition()) {
+            guard Date() < deadline else { return XCTFail("timed out", line: line) }
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+    }
+}
+
 /// Under XCTest the real registry only counts: nothing is asked of Launch Services and no default changes.
 /// `ReachGuard` fails any test that reaches it.
 final class SystemAppsTests: XCTestCase {
