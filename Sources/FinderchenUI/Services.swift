@@ -36,8 +36,8 @@ struct Services {
     var openWith: ([URL], URL) -> Void = Opener.open(_:with:)
     /// Asks the user for an application, as a sheet of the window; `nil` when the user cancels.
     var chooseApp: (NSWindow?, @escaping (URL?) -> Void) -> Void = AppChooser.choose
-    /// The icon of an application for a menu: only called off the main thread.
-    var appIcon: @Sendable (URL) -> NSImage = { Services.menuIcon(of: $0) }
+    /// The icon of an application as the system has it, not yet drawn: only called off the main thread.
+    var appIcon: @Sendable (URL) -> NSImage = { NSWorkspace.shared.icon(forFile: $0.path) }
     /// Reads a folder for the windows and their searches: only called off the main thread. Tests put in one that
     /// holds.
     var folderReader: FolderModel.Reader = { try DirectoryReader.read($0) }
@@ -136,12 +136,6 @@ struct Services {
     nonisolated static func isPlainFolder(_ url: URL) -> Bool {
         guard isFolder(url) else { return false }
         return (try? url.resourceValues(forKeys: [.isPackageKey]))?.isPackage != true
-    }
-
-    private nonisolated static func menuIcon(of app: URL) -> NSImage {
-        let icon = NSWorkspace.shared.icon(forFile: app.path)
-        icon.size = NSSize(width: 16, height: 16)
-        return icon
     }
 
     private nonisolated static func isNetworkFolder(_ url: URL) -> Bool {

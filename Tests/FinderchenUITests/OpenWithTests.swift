@@ -174,6 +174,16 @@ final class OpenWithTests: XCTestCase {
 
     // MARK: - In a window
 
+    /// Where and under which appearance an icon was drawn.
+    private final class DrawLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var made: [(onMain: Bool, dark: Bool)] = []
+
+        var drawings: [(onMain: Bool, dark: Bool)] { lock.lock(); defer { lock.unlock() }; return made }
+
+        func add(onMain: Bool, dark: Bool) { lock.lock(); made.append((onMain, dark)); lock.unlock() }
+    }
+
     private struct Setup {
         let scratch: Scratch
         let manager: WindowManager
@@ -186,13 +196,16 @@ final class OpenWithTests: XCTestCase {
     }
 
     /// `choose`: what the panel of "Anderes Programm…" answers.
-    private func setup(files: [String], apps: FakeApps = FakeApps(), choose: URL? = nil) throws -> Setup {
+    private func setup(
+        files: [String], apps: FakeApps = FakeApps(), choose: URL? = nil, appIcon: (@Sendable (URL) -> NSImage)? = nil
+    ) throws -> Setup {
         let scratch = try Scratch()
         let start = try scratch.folder("s")
         for path in files { try scratch.file("s/" + path, size: 3) }
         let opened = OpenerLog()
         var services = try testServices(scratch, opened: opened, apps: apps)
         services.chooseApp = { _, answer in answer(choose) }
+        if let appIcon { services.appIcon = appIcon }
         let manager = WindowManager(services: services, showsWindows: false)
         let window = manager.newWindow(at: start)
         window.waitForRows(of: start)
@@ -230,6 +243,28 @@ final class OpenWithTests: XCTestCase {
         }
         XCTAssertEqual(titles(sub), ["Viewer (Standard)", "-", "Editor", "-", "Anderes Programm…"])
         XCTAssertNotNil(sub.items.first?.image, "the icons arrive the same way")
+    }
+
+    /// The system's icons render when first drawn, so the menu gets pixels drawn beforehand.
+    func testTheIconsAreDrawnOffTheMainThreadAt16PointsForTheAppearanceOfTheWindow() throws {
+        for (name, dark) in [(NSAppearance.Name.darkAqua, true), (.aqua, false)] {
+            let log = DrawLog()
+            let s = try setup(files: ["a.txt"], apps: textApps(), appIcon: { _ in
+                NSImage(size: NSSize(width: 512, height: 512), flipped: false) { _ in
+                    log.add(onMain: Thread.isMainThread, dark: IconProvider.isDark(.currentDrawing()))
+                    return true
+                }
+            })
+            s.window.window?.appearance = NSAppearance(named: name)
+            let sub = try filled("Öffnen mit", row: 0, in: s)
+            waitUntil { sub.items.first?.image != nil }
+            let image = try XCTUnwrap(sub.items.first?.image)
+            XCTAssertEqual(image.size, NSSize(width: 16, height: 16))
+            XCTAssertFalse(image.representations.isEmpty)
+            XCTAssertTrue(image.representations.allSatisfy { $0 is NSBitmapImageRep }, "\(image.representations)")
+            XCTAssertFalse(log.drawings.isEmpty)
+            XCTAssertTrue(log.drawings.allSatisfy { !$0.onMain && $0.dark == dark }, "\(log.drawings)")
+        }
     }
 
     func testThreeFilesOpenWithOneCallAndChangeNoDefault() throws {

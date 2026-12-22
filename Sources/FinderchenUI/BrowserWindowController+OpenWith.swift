@@ -14,10 +14,12 @@ extension BrowserWindowController {
                 DispatchQueue.main.async { MainActor.assumeIsolated { deliver(choices) } }
             }
         }
-        actions.loadIcons = { [services] apps, deliver in
+        actions.loadIcons = { [weak self, services] apps, deliver in
             let icon = services.appIcon
+            let dark = IconProvider.isDark(self?.window?.effectiveAppearance ?? NSApplication.shared.effectiveAppearance)
             DispatchQueue.global(qos: .userInitiated).async {
-                let icons = apps.map(icon)
+                // Drawn here: a system icon renders when first drawn, which would be while the menu is open.
+                let icons = apps.map { IconProvider.render(icon($0), dark: dark) }
                 DispatchQueue.main.async { MainActor.assumeIsolated { deliver(icons) } }
             }
         }

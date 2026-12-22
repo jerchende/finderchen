@@ -186,7 +186,10 @@ func testServices(
     services.opener = { opened.urls.append($0) }
     services.openWith = { opened.with.append(($0, $1)) }
     services.chooseApp = { _, answer in answer(nil) }
-    services.appIcon = { _ in NSImage(size: NSSize(width: 16, height: 16)) }
+    services.appIcon = { _ in
+        if Thread.isMainThread { XCTFail("appIcon was called on the main thread") }
+        return NSImage(size: NSSize(width: 16, height: 16))
+    }
     services.freeSpace = { _ in 4_321_000 }
     services.isNetwork = { _ in false }
     // The sidebar neither lists the real drives nor checks real favorites, and can never eject
