@@ -82,6 +82,12 @@ enum FileChecks {
 
     /// What the volume of an open item can do; `nil` when it does not say.
     static func capabilities(_ fd: Int32) -> vol_capabilities_attr_t? {
+        capabilities { fgetattrlist(fd, $0, $1, $2, 0) }
+    }
+
+    private static func capabilities(
+        _ ask: (UnsafeMutableRawPointer, UnsafeMutableRawPointer, Int) -> Int32
+    ) -> vol_capabilities_attr_t? {
         struct Answer {
             var length: UInt32 = 0
             var capabilities = vol_capabilities_attr_t()
@@ -90,13 +96,18 @@ enum FileChecks {
         list.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
         list.volattr = attrgroup_t(ATTR_VOL_INFO) | attrgroup_t(ATTR_VOL_CAPABILITIES)
         var answer = Answer()
-        guard fgetattrlist(fd, &list, &answer, MemoryLayout<Answer>.size, 0) == 0 else { return nil }
+        guard ask(&list, &answer, MemoryLayout<Answer>.size) == 0 else { return nil }
         return answer.capabilities
     }
 
     /// Whether the volume keeps no extended attributes itself (ExFAT, FAT): the kernel then puts those of `x` into a
     /// file `._x` beside it. It does so on every volume that does not say it keeps them, so silence counts as "in files".
     static func keepsAttributesInFiles(_ fd: Int32) -> Bool { keepsAttributesInFiles(capabilities(fd)) }
+
+    /// By path, which needs no right to read the folder.
+    static func keepsAttributesInFiles(folder: String) -> Bool {
+        keepsAttributesInFiles(capabilities { getattrlist(folder, $0, $1, $2, 0) })
+    }
 
     static func keepsAttributesInFiles(_ volume: vol_capabilities_attr_t?) -> Bool {
         guard let volume else { return true }

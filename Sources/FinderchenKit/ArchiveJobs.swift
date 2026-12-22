@@ -147,17 +147,13 @@ class ArchiveJob: @unchecked Sendable {
     /// Gives the item at `path` (`partial` or something in it) the name `wanted`, or the next free one, also when that
     /// is taken in the last moment. `shown` is what a failure names: a partial's name means nothing to the user.
     ///
-    /// On a volume that keeps attributes in files, a `._x` that is none makes `x` taken: when `x` gets its name, the
-    /// kernel puts the attributes of ours over that file or removes it, without looking, and no exclusive rename
-    /// prevents it. Attributes left behind by an `x` that is gone may go.
+    /// On a volume that keeps attributes in files, a `._x` that is none makes `x` taken; see `Companions`.
     func place(
         _ path: String, of partial: OwnPartial, in target: TargetFolder, as wanted: String, isFolder: Bool, shown: URL
     ) throws -> ItemPath {
         let hasCompanions = keepsAttributesInFiles(partial.fd)
         let hasForeignCompanion = { (name: String) -> Bool in
-            guard hasCompanions else { return false }
-            let companion = target.item.child("._" + name).path
-            return FileChecks.info(companion) != nil && !TreeStamp.isAppleDouble(companion)
+            hasCompanions && Companions.foreignFile(of: target.item.child(name).path) != nil
         }
         let isTaken = { (name: String) in
             FileChecks.info(target.item.child(name).path) != nil || hasForeignCompanion(name)
