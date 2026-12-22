@@ -69,11 +69,7 @@ public struct AppChoices: Equatable, Sendable {
     public static func type(of item: FileItem) -> UTType? {
         let ext = fileExtension(of: item.name)
         if item.kind == .folder || item.kind == .package && ext == "app" { return nil }
-        return type(forExtension: ext, isPackage: item.kind == .package)
-    }
-
-    static func type(forExtension ext: String, isPackage: Bool) -> UTType {
-        ext.isEmpty ? .data : UTType(filenameExtension: ext, conformingTo: isPackage ? .package : .data) ?? .data
+        return ext.isEmpty ? .data : UTType(filenameExtension: ext, conformingTo: item.kind == .package ? .package : .data) ?? .data
     }
 
     /// Whether the default application of the selection may be changed. Never for `public.data`: that would change

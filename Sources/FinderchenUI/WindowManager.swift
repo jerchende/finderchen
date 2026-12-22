@@ -171,15 +171,14 @@ final class WindowManager {
     private func handOn(_ text: String) {
         guard !isQuitting else { return }
         guard let target = frontController else { return addNotice(text, stays: true) }
-        let bar = target.list.statusBar
-        let joined = bar.holdsStayingMessage ? [bar.messageText, text].compactMap { $0 }.joined(separator: " ") : text
-        bar.showMessage(joined, staysUntilSeen: true)
+        target.list.statusBar.addMessage(text, staysUntilSeen: true)
     }
 
-    /// A text for a window that is gone: the status bar of the window in front, else of the one used last.
+    /// A text for a window that is gone: the status bar of the window in front, else of the one used last. A message
+    /// that waits to be seen there is joined, not replaced.
     private func showOnAnyWindow(_ text: String, stays: Bool) {
         if let target = frontController {
-            target.list.statusBar.showMessage(text, staysUntilSeen: stays)
+            target.list.statusBar.addMessage(text, staysUntilSeen: stays)
             return
         }
         lostMessages.append(text)

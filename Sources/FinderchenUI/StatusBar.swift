@@ -23,15 +23,17 @@ final class StatusBar: NSView {
     var announce: ((String) -> Void)?
     /// A short message that replaces the counts, or nil.
     private(set) var messageText: String?
-    /// Something this window waits for, shown for as long as that lasts instead of the counts; a message covers it for
-    /// its own time and neither ends the other.
+    /// Something this window waits for, shown for as long as that lasts instead of the counts and with as little room;
+    /// a message covers it for its own time and neither ends the other.
     var waitingText: String? {
         didSet {
             guard waitingText != oldValue else { return }
+            isWaitingSpoken = false
             updateMessageLabel()
-            if let waitingText { speak(waitingText) }
+            speakWaiting()
         }
     }
+    private var isWaitingSpoken = false
     /// What stands in the place of the counts now: the message, else what the window waits for.
     var shownText: String? { messageText ?? waitingText }
     /// Called when a message has run out or was cleared; not when another message replaces it.
@@ -124,6 +126,22 @@ final class StatusBar: NSView {
         if !staysUntilSeen || isKey() { startTimer() }
     }
 
+    /// The same, but a message that waits to be seen is not replaced: `text` joins it, and the whole stays.
+    func addMessage(_ text: String, staysUntilSeen: Bool) {
+        if holdsStayingMessage, let shown = messageText {
+            showMessage(shown + " " + text, staysUntilSeen: true)
+        } else {
+            showMessage(text, staysUntilSeen: staysUntilSeen)
+        }
+    }
+
+    /// Once for each text, as soon as no message covers it.
+    private func speakWaiting() {
+        guard messageText == nil, let waitingText, !isWaitingSpoken else { return }
+        isWaitingSpoken = true
+        speak(waitingText)
+    }
+
     private func speak(_ text: String) {
         if let announce {
             announce(text)
@@ -167,6 +185,8 @@ final class StatusBar: NSView {
         messageText = nil
         updateMessageLabel()
         onMessageEnd?()
+        // After the call: it may have shown the next message.
+        speakWaiting()
     }
 
     private func updateMessageLabel() {
@@ -218,18 +238,18 @@ final class StatusBar: NSView {
         let chipFixed = chipShown ? ChipView.fixedWidth + gap : 0
         let jobFixed = jobView.isHidden ? 0 : jobView.fixedWidth + gap
         let jobText = jobView.isHidden ? 0 : jobView.textWidth
-        let freeWanted = freeBytes == nil || shownText != nil ? 0 : Self.width(of: freeLabel) + gap
+        let freeWanted = freeBytes == nil || messageText != nil ? 0 : Self.width(of: freeLabel) + gap
         // Never given away: the margins, the chip's clear button and the job's buttons.
         let room = max(right - margin - chipFixed - jobFixed, 0)
         let chipText = max(chipWanted - ChipView.fixedWidth, 0)
-        // The free space goes first, then the counts; a message, the filter and the job's text share what is left,
+        // The free space goes first, then the counts or what the window waits for; a message, the filter and the job's text share what is left,
         // each down to a small width, then down to nothing.
         let freeShown = freeWanted > 0 && chipText + leftWanted + freeWanted + jobText <= room
         freeLabel.isHidden = !freeShown
         let soft: CGFloat = 40
         let available = room - (freeShown ? freeWanted : 0)
         let widths: [CGFloat]
-        if shownText == nil {
+        if messageText == nil {
             let counts = min(leftWanted, max(available - chipText - jobText, 0))
             let rest = Self.shrink([(chipText, soft), (jobText, soft)], into: available - counts)
             widths = [rest[0], counts, rest[1]]

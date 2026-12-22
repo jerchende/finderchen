@@ -8,8 +8,11 @@ public actor DefaultAppChange {
         case changed
         /// It was the default before; the system was not asked.
         case alreadySet
-        /// Not the default afterwards: the user kept the old one, or it failed. With the default there is now, if any.
+        /// The default is the one from before, if there was one: the user kept it, or the change failed.
         case unchanged(AppInfo?)
+        /// Neither the chosen one nor the one from before: something else changed it meanwhile. With the default there
+        /// is now, if any.
+        case other(AppInfo?)
     }
 
     public struct TypeResult: Equatable, Sendable {
@@ -25,7 +28,8 @@ public actor DefaultAppChange {
     public struct Outcome: Equatable, Sendable {
         /// One for each type, in the order asked for.
         public var results: [TypeResult]
-        /// Files that may still open with an application of their own, because that choice could not be removed.
+        /// Files that may still open with an application of their own: that choice could not be removed or not be
+        /// looked for, or there was no answer in time.
         public var keptOverrides: [URL]
 
         public init(results: [TypeResult], keptOverrides: [URL]) {
@@ -50,17 +54,23 @@ public actor DefaultAppChange {
         self.removeOverride = removeOverride
     }
 
-    /// Makes `app` the default for each of `types` and returns when the user has answered every question. A refused
+    /// Makes `app` the default for each of `types` and returns after the user has answered every question. A refused
     /// type does not stop the next one. `files` whose type opens with `app` then lose the application chosen for them
-    /// alone, which would win over the default; also when the default was right already.
-    public func run(_ app: AppInfo, types: [UTType], files: [URL]) async -> Outcome {
+    /// alone, which would win over the default; also when the default was right already. That may meet a slow volume,
+    /// so it holds no other change and gets no more than `timeLimit`. `answered` is called before it, after the
+    /// system's last answer.
+    public func run(
+        _ app: AppInfo, types: [UTType], files: [(url: URL, type: UTType)], timeLimit: TimeInterval,
+        answered: @Sendable () async -> Void = {}
+    ) async -> Outcome {
         await takeTurn()
-        defer { endTurn() }
         var results: [TypeResult] = []
         for type in types { results.append(TypeResult(type: type, result: await change(type, to: app))) }
+        endTurn()
+        await answered()
         let settled = Set(results.filter { $0.result == .changed || $0.result == .alreadySet }.map(\.type))
-        let affected = files.filter { file in Self.type(of: file, among: types).map(settled.contains) ?? false }
-        return Outcome(results: results, keptOverrides: await removeOverrides(of: affected))
+        let affected = files.filter { settled.contains($0.type) }.map(\.url)
+        return Outcome(results: results, keptOverrides: await removeOverrides(of: affected, timeLimit: timeLimit))
     }
 
     // MARK: - One at a time
@@ -82,38 +92,67 @@ public actor DefaultAppChange {
     // MARK: - One type
 
     private func change(_ type: UTType, to app: AppInfo) async -> Result {
-        if let now = registry.defaultApp(for: type), Self.isSame(now, app) { return .alreadySet }
+        let before = registry.defaultApp(for: type)
+        if let before, Self.isSame(before, app) { return .alreadySet }
         // The error does not count: what is true is what the registry says afterwards.
         try? await registry.setDefault(app.url, for: type)
         let now = registry.defaultApp(for: type)
         if let now, Self.isSame(now, app) { return .changed }
-        return .unchanged(now)
+        let isUnchanged = if let before, let now { Self.isSame(now, before) } else { before == nil && now == nil }
+        return isUnchanged ? .unchanged(now) : .other(now)
     }
 
-    /// By identifier; by path when one of them has none.
+    /// The same place, or the same identifier and version: the system may report one application under two paths, and
+    /// two versions of one are different choices.
     private static func isSame(_ one: AppInfo, _ other: AppInfo) -> Bool {
-        if let id = one.bundleID, let otherID = other.bundleID { return id == otherID }
-        return one.url.path == other.url.path
+        if one.url.path == other.url.path { return true }
+        return one.bundleID != nil && one.bundleID == other.bundleID && one.version == other.version
     }
 
     // MARK: - The choice stored at a file
 
-    /// Which of `types` a file counts as, by its extension. The address of a link to a package looks like that of a
-    /// file, so a file that is none of `types` is looked for among the packages too.
-    private static func type(of file: URL, among types: [UTType]) -> UTType? {
-        let ext = fileExtension(of: file.lastPathComponent)
-        let kinds = file.hasDirectoryPath ? [true] : [false, true]
-        return kinds.map { AppChoices.type(forExtension: ext, isPackage: $0) }.first(where: types.contains)
+    /// The files whose choice is not known to be gone; the first of the end of the work and the time limit answers.
+    private final class Removal: @unchecked Sendable {
+        private let lock = NSLock()
+        private var kept: [URL] = []
+        private var open: ArraySlice<URL>
+        private var continuation: CheckedContinuation<[URL], Never>?
+
+        init(_ files: [URL], _ continuation: CheckedContinuation<[URL], Never>) {
+            open = files[...]
+            self.continuation = continuation
+        }
+
+        /// The answer for the next file, in the order of the files.
+        func answered(removed: Bool) {
+            lock.lock()
+            defer { lock.unlock() }
+            let file = open.removeFirst()
+            if !removed { kept.append(file) }
+        }
+
+        func end() {
+            lock.lock()
+            let waiting = continuation
+            continuation = nil
+            let result = kept + open
+            lock.unlock()
+            waiting?.resume(returning: result)
+        }
     }
 
-    /// Returns those that failed. On a thread of its own: a slow volume must not hold one the actors share.
-    private func removeOverrides(of files: [URL]) async -> [URL] {
+    /// Returns those that failed or did not answer in time; the work on them goes on. On a thread of its own: a slow
+    /// volume must not hold one the actors share.
+    private func removeOverrides(of files: [URL], timeLimit: TimeInterval) async -> [URL] {
         guard !files.isEmpty else { return [] }
         let remove = removeOverride
         return await withCheckedContinuation { continuation in
+            let removal = Removal(files, continuation)
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: files.filter { !remove($0) })
+                for file in files { removal.answered(removed: remove(file)) }
+                removal.end()
             }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeLimit) { removal.end() }
         }
     }
 

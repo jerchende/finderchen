@@ -343,9 +343,9 @@ final class OpenWithTests: XCTestCase {
     private func bar(_ window: BrowserWindowController) -> StatusBar { window.list.statusBar }
 
     private static let waitingForText =
-        "finderchen wartet auf macOS: .txt-Dateien sollen immer mit „Editor“ öffnen. Vielleicht musst du das erst bestätigen."
+        "Warte auf macOS: .txt-Dateien immer mit „Editor“ öffnen."
     private static let waitingForPDF =
-        "finderchen wartet auf macOS: .pdf-Dateien sollen immer mit „Editor“ öffnen. Vielleicht musst du das erst bestätigen."
+        "Warte auf macOS: .pdf-Dateien immer mit „Editor“ öffnen."
 
     func testAlwaysChangesTheDefaultWaitsForTheAnswerAndThenOpens() throws {
         let s = try setup(files: ["a.txt", "b.txt"], apps: askingApps())
@@ -504,6 +504,36 @@ final class OpenWithTests: XCTestCase {
         XCTAssertEqual(bar(s.window).shownText, ".txt-Dateien öffnen jetzt mit „Editor“.")
     }
 
+    func testAResultJoinsAMessageThatWaitsToBeSeen() throws {
+        let s = try setup(files: ["a.txt", "b.pdf"], apps: askingApps())
+        pick("Editor", in: try filled("Immer öffnen mit", row: 0, in: s))
+        waitUntil { s.apps.isAsking }
+        pick("Editor", in: try filled("Immer öffnen mit", row: 1, in: s))
+        waitUntil { s.window.defaultAppHints.count == 2 }
+        s.apps.answer(accept: false)
+        waitUntil { s.opened.with.count == 1 && s.apps.isAsking }
+        s.apps.answer(accept: true)
+        waitUntil { s.opened.with.count == 2 }
+        XCTAssertEqual(
+            bar(s.window).shownText,
+            "Unverändert: .txt-Dateien öffnen weiter mit „Viewer“. .pdf-Dateien öffnen jetzt mit „Editor“.")
+        XCTAssertTrue(bar(s.window).holdsStayingMessage)
+    }
+
+    func testAResultFromAClosedWindowJoinsAMessageThatWaitsOnTheOther() throws {
+        let s = try setup(files: ["a.txt"], apps: askingApps())
+        let other = s.manager.newWindow(at: s.folder)
+        other.waitForRows(of: s.folder)
+        pick("Editor", in: try filled("Immer öffnen mit", row: 0, in: s))
+        waitUntil { s.apps.isAsking }
+        s.window.close()
+        bar(other).showMessage("Etwas blieb liegen.", staysUntilSeen: true)
+        s.apps.answer(accept: true)
+        waitUntil { !s.opened.with.isEmpty }
+        XCTAssertEqual(bar(other).shownText, "Etwas blieb liegen. .txt-Dateien öffnen jetzt mit „Editor“.")
+        XCTAssertTrue(bar(other).holdsStayingMessage)
+    }
+
     func testAWindowClosedBeforeTheAnswerIsReleasedAndTheResultShowsOnAnother() throws {
         let s = try setup(files: ["a.txt"], apps: askingApps())
         weak var closed: BrowserWindowController?
@@ -557,7 +587,7 @@ final class OpenWithTests: XCTestCase {
         waitUntil { !s.opened.with.isEmpty }
         XCTAssertEqual(
             bar(s.window).shownText,
-            ".txt-Dateien öffnen jetzt mit „Editor“. „a.txt“ öffnet vielleicht weiter anders: Eine eigene Programmwahl ließ sich dort nicht entfernen.")
+            ".txt-Dateien öffnen jetzt mit „Editor“. Falls für „a.txt“ ein eigenes Programm festgelegt ist, gilt das vielleicht weiter.")
         XCTAssertTrue(bar(s.window).holdsStayingMessage)
     }
 
@@ -588,7 +618,7 @@ final class OpenWithTests: XCTestCase {
         XCTAssertEqual(end([(.jpeg, .changed)], pictures), ".jpg- und .jpeg-Dateien öffnen jetzt mit „Editor“.")
         XCTAssertEqual(
             Strings.waitingForDefaultApp(editor, for: [file("a.txt"), package, file("b.pdf")]),
-            "finderchen wartet auf macOS: .txt- und .pdf-Dateien und .rtfd-Pakete sollen immer mit „Editor“ öffnen. Vielleicht musst du das erst bestätigen.")
+            "Warte auf macOS: .txt- und .pdf-Dateien und .rtfd-Pakete immer mit „Editor“ öffnen.")
     }
 
     func testSeveralTypesMakeOneText() {
@@ -604,6 +634,82 @@ final class OpenWithTests: XCTestCase {
                 + "Unverändert: .pdf- und .html-Dateien öffnen weiter mit „Viewer“. "
                 + "Unverändert: .jpg-Dateien öffnen weiter mit „Writer“. "
                 + "Unverändert: Für .zip-Dateien ist kein Standardprogramm festgelegt. "
-                + "„b.txt“ und „c.png“ öffnen vielleicht weiter anders: Eine eigene Programmwahl ließ sich dort nicht entfernen.")
+                + "Falls für „b.txt“ und „c.png“ eigene Programme festgelegt sind, gelten die vielleicht weiter.")
+    }
+
+    func testTheTextsWhenSomethingElseChangedTheDefault() {
+        let one = [file("a.pdf")]
+        XCTAssertEqual(end([(.pdf, .other(writer))], one), "Nicht wie gewählt: .pdf-Dateien öffnen jetzt mit „Writer“.")
+        XCTAssertEqual(
+            end([(.pdf, .other(nil))], one), "Nicht wie gewählt: Für .pdf-Dateien ist jetzt kein Standardprogramm festgelegt.")
+    }
+
+    func testAnotherVersionOfTheChosenApplicationCarriesItsVersion() {
+        func version(_ version: String?, id: String = "test.editor") -> AppInfo {
+            AppInfo(url: URL(fileURLWithPath: "/invented/\(version ?? "none").app"), bundleID: id, name: "Editor", version: version)
+        }
+        func end(_ results: [(UTType, DefaultAppChange.Result)]) -> String {
+            Strings.defaultAppEnd(
+                .init(results: results.map { .init(type: $0.0, result: $0.1) }, keptOverrides: []), app: version("1.0"),
+                for: [file("a.pdf"), file("b.txt")])
+        }
+        XCTAssertEqual(end([(.pdf, .unchanged(version("2.0")))]), "Unverändert: .pdf-Dateien öffnen weiter mit „Editor (2.0)“.")
+        XCTAssertEqual(
+            end([(.pdf, .unchanged(version("2.0"))), (.plainText, .changed)]),
+            ".txt-Dateien öffnen jetzt mit „Editor (1.0)“. Unverändert: .pdf-Dateien öffnen weiter mit „Editor (2.0)“.")
+        XCTAssertEqual(end([(.pdf, .unchanged(version(nil)))]), "Unverändert: .pdf-Dateien öffnen weiter mit „Editor“.")
+        XCTAssertEqual(
+            end([(.pdf, .unchanged(version("2.0", id: "test.namesake")))]), "Unverändert: .pdf-Dateien öffnen weiter mit „Editor“.")
+        XCTAssertEqual(end([(.pdf, .changed)]), ".pdf-Dateien öffnen jetzt mit „Editor“.")
+    }
+
+    // MARK: - The hint in the status bar
+
+    private func freeBar(_ width: CGFloat) -> StatusBar {
+        let bar = StatusBar(frame: NSRect(x: 0, y: 0, width: width, height: StatusBar.height))
+        bar.messageDuration = 60
+        return bar
+    }
+
+    func testVoiceOverHearsTheHintOnceAndOnlyWhenItShows() {
+        let bar = freeBar(600)
+        var spoken: [String] = []
+        bar.announce = { spoken.append($0) }
+        bar.waitingText = "Warte."
+        XCTAssertEqual(spoken, ["Warte."])
+        bar.showMessage("Fertig.")
+        bar.waitingText = "Warte auf das Nächste."
+        XCTAssertEqual(spoken, ["Warte.", "Fertig."], "a message covers it")
+        bar.onMessageEnd = { [weak bar] in
+            bar?.onMessageEnd = nil
+            bar?.showMessage("Noch etwas.")
+        }
+        bar.clearMessage()
+        XCTAssertEqual(spoken, ["Warte.", "Fertig.", "Noch etwas."], "the next message follows at once")
+        bar.clearMessage()
+        XCTAssertEqual(spoken.last, "Warte auf das Nächste.", "now it shows")
+        bar.showMessage("Und noch etwas.")
+        bar.clearMessage()
+        XCTAssertEqual(spoken.count, 5, "not again after every message")
+        bar.showMessage("Zuletzt.")
+        bar.waitingText = nil
+        bar.clearMessage()
+        XCTAssertEqual(spoken.last, "Zuletzt.")
+    }
+
+    func testTheHintGivesWayToTheFilterAndKeepsItsTextInTheTooltip() throws {
+        let filter = "Urlaubsfotos am Meer"
+        let wide = freeBar(1200)
+        wide.update(filter: filter, shown: 3, total: 20, selected: 0)
+        wide.layoutSubtreeIfNeeded()
+        let chip = try XCTUnwrap(wide.frames.chip?.width)
+
+        let bar = freeBar(320)
+        bar.update(filter: filter, shown: 3, total: 20, selected: 0)
+        bar.waitingText = Self.waitingForText
+        bar.layoutSubtreeIfNeeded()
+        XCTAssertEqual(try XCTUnwrap(bar.frames.chip?.width), chip, accuracy: 1, "the filter keeps its text")
+        XCTAssertLessThan(bar.frames.left.maxX, 320)
+        XCTAssertTrue(bar.subviews.contains { $0.toolTip == Self.waitingForText && !$0.isHidden })
     }
 }

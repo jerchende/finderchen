@@ -1131,32 +1131,52 @@ extension Strings {
     /// While a change of default applications waits: for the system's question, for the end of another change before
     /// it, or only for the system. So it promises no question.
     static func waitingForDefaultApp(_ app: AppInfo, for items: [FileItem]) -> String {
-        "finderchen wartet auf macOS: \(kinds(of: items)) sollen immer mit \(given(app.name)) öffnen. Vielleicht musst du das erst bestätigen."
+        "Warte auf macOS: \(kinds(of: items)) immer mit \(given(app.name)) öffnen."
     }
 
-    /// The end of a change: what opens with `app` now, what did before, what stays as it was, and the files with a
-    /// choice of their own that could not be removed.
+    /// The end of a change: what opens with `app` now, what did before, what stays as it was, what something else
+    /// changed meanwhile, and the files that may still have a choice of their own. An application with the name and
+    /// identifier of another one here, but another version, carries its version.
     static func defaultAppEnd(_ outcome: DefaultAppChange.Outcome, app: AppInfo, for items: [FileItem]) -> String {
         func named(_ result: DefaultAppChange.Result) -> String? {
             let types = outcome.results.filter { $0.result == result }.map(\.type)
             let found = items.filter { item in AppChoices.type(of: item).map(types.contains) ?? false }
             return found.isEmpty ? nil : kinds(of: found)
         }
+        let apps = [app] + outcome.results.compactMap {
+            switch $0.result {
+            case let .unchanged(current), let .other(current): current
+            case .changed, .alreadySet: nil
+            }
+        }
+        func title(_ app: AppInfo) -> String {
+            guard let version = app.version,
+                  apps.contains(where: { $0.name == app.name && $0.bundleID == app.bundleID && $0.version != version })
+            else { return given(app.name) }
+            return given("\(app.name) (\(version))")
+        }
         var sentences: [String] = []
-        if let changed = named(.changed) { sentences.append("\(changed) öffnen jetzt mit \(given(app.name)).") }
-        if let same = named(.alreadySet) { sentences.append("\(same) öffnen schon mit \(given(app.name)).") }
+        if let changed = named(.changed) { sentences.append("\(changed) öffnen jetzt mit \(title(app)).") }
+        if let same = named(.alreadySet) { sentences.append("\(same) öffnen schon mit \(title(app)).") }
         var told: [DefaultAppChange.Result] = []
         for result in outcome.results.map(\.result) where !told.contains(result) {
-            guard case let .unchanged(current) = result, let kept = named(result) else { continue }
             told.append(result)
-            sentences.append(
-                current.map { "Unverändert: \(kept) öffnen weiter mit \(given($0.name))." }
-                    ?? "Unverändert: Für \(kept) ist kein Standardprogramm festgelegt.")
+            guard let what = named(result) else { continue }
+            switch result {
+            case .changed, .alreadySet: break
+            case let .unchanged(current?): sentences.append("Unverändert: \(what) öffnen weiter mit \(title(current)).")
+            case .unchanged(nil): sentences.append("Unverändert: Für \(what) ist kein Standardprogramm festgelegt.")
+            case let .other(current?): sentences.append("Nicht wie gewählt: \(what) öffnen jetzt mit \(title(current)).")
+            case .other(nil): sentences.append("Nicht wie gewählt: Für \(what) ist jetzt kein Standardprogramm festgelegt.")
+            }
         }
         if !outcome.keptOverrides.isEmpty {
-            let verb = outcome.keptOverrides.count == 1 ? "öffnet" : "öffnen"
+            // Only a possibility: the choice may be unreadable, or the answer came too late.
+            let names = someNames(outcome.keptOverrides)
             sentences.append(
-                "\(someNames(outcome.keptOverrides)) \(verb) vielleicht weiter anders: Eine eigene Programmwahl ließ sich dort nicht entfernen.")
+                outcome.keptOverrides.count == 1
+                    ? "Falls für \(names) ein eigenes Programm festgelegt ist, gilt das vielleicht weiter."
+                    : "Falls für \(names) eigene Programme festgelegt sind, gelten die vielleicht weiter.")
         }
         return sentences.joined(separator: " ")
     }
