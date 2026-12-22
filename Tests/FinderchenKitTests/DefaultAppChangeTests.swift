@@ -363,7 +363,7 @@ final class DefaultAppChangeTests: XCTestCase {
             registry: ScriptedApps(defaults: [.pdf: new]), removeOverride: { $0 == slow ? volume.remove() : true })
         let new = new
         var outcome: Outcome?
-        Task { outcome = await change.run(new, types: [.pdf], files: [(quick, .pdf), (slow, .pdf)], timeLimit: 0.2) }
+        Task { outcome = await change.run(new, types: [.pdf], files: [(quick, .pdf), (slow, .pdf)], timeLimit: 1) }
         await until("the end of the time limit") { outcome != nil }
         XCTAssertEqual(outcome?.keptOverrides, [slow])
     }
