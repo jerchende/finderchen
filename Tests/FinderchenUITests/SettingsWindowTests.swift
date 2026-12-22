@@ -710,7 +710,7 @@ final class SettingsWindowTests: XCTestCase {
         XCTAssertEqual(
             Strings.fileManager(.unknown),
             "Ob „Im Finder zeigen“ in anderen Programmen zu finderchen führt, kann finderchen gerade nicht feststellen. "
-                + "Öffne dieses Fenster später noch einmal; einschalten kannst du es trotzdem.")
+                + "Öffne dieses Fenster später noch einmal oder versuch es mit dem Schalter.")
         XCTAssertEqual(Strings.changingFileManager(on: false), "Wird ausgeschaltet …")
         XCTAssertNil(Strings.fileManagerEnd(.done, on: true))
         XCTAssertEqual(

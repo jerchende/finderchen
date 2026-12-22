@@ -1284,7 +1284,7 @@ extension Strings {
         case .on:
             "\(place.dropLast()), bei laufenden vielleicht erst nach ihrem Neustart. \(folders) Ausschalten stellt den Finder ein."
         case .off: "\(place) \(folders)"
-        case .unknown: "\(place) Öffne dieses Fenster später noch einmal; einschalten kannst du es trotzdem."
+        case .unknown: "\(place) Öffne dieses Fenster später noch einmal oder versuch es mit dem Schalter."
         }
     }
 
