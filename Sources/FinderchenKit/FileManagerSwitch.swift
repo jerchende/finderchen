@@ -111,13 +111,15 @@ public struct FileManagerSwitch: Sendable {
     public enum Outcome: Equatable, Sendable {
         /// Both places are as wanted, perhaps already before.
         case done
-        /// The user kept the application for folders, and finderchen is entered where it was before.
+        /// The user kept the application for folders, nothing was changed, and both places read as before. When turning
+        /// on, that includes an entry for "Im Finder zeigen" that could not be read either time.
         case declined
         /// One place is as wanted, the other is not or could not be read.
         case partly(State)
-        /// Neither place is as wanted, and not only because the user said no.
+        /// Neither place is known to be as wanted, and not only because the user said no: a change failed, the entry
+        /// for "Im Finder zeigen" could not be changed or read, or another program changed a place meanwhile.
         case failed(State)
-        /// Turning on only: the app does not lie in "Programme" or has no identifier. Nothing was asked or changed.
+        /// The app does not lie in "Programme" or has no identifier. Nothing was asked or changed.
         case notInstalled
     }
 
@@ -179,10 +181,12 @@ public struct FileManagerSwitch: Sendable {
         }
     }
 
+    /// Like turning on only for an installed app: a trial copy must not take away what the installed one entered.
     /// Changes only what names finderchen; another file manager stays, and so does an entry that cannot be read. The
     /// file viewer first: it needs no answer of the user, and goes also when the user keeps finderchen for folders.
     public func turnOff() async -> Outcome {
-        await change.alone {
+        guard isInstalled, !bundleID.isEmpty else { return .notInstalled }
+        return await change.alone {
             let entry = viewer.fileViewer()
             let before = state(entry)
             let isStored = before.reveals ? viewer.setFileViewer(nil) : true

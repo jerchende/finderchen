@@ -252,21 +252,18 @@ final class FileManagerSwitchTests: XCTestCase {
         }
     }
 
-    func testOnlyAnInstalledAppIsTurnedOnButAnyIsTurnedOff() async {
+    func testOnlyAnInstalledAppWithAnIdentifierIsTurnedOnOrOff() async {
         let trial = URL(fileURLWithPath: "/nowhere/Own.app", isDirectory: true)
         for (app, id) in [(trial, Self.id), (own.url, "")] {
-            let system = system(folders: false, viewer: nil)
-            let outcome = await FileManagerSwitch(
-                app: app, bundleID: id, apps: system, viewer: system, change: DefaultAppChange(registry: system)
-            ).turnOn()
-            XCTAssertEqual(outcome, .notInstalled)
-            XCTAssertEqual(system.changes, [])
+            for isOn in [false, true] {
+                let system = system(folders: isOn, viewer: isOn ? Self.id : nil)
+                let toggle = FileManagerSwitch(
+                    app: app, bundleID: id, apps: system, viewer: system, change: DefaultAppChange(registry: system))
+                let outcome = isOn ? await toggle.turnOff() : await toggle.turnOn()
+                XCTAssertEqual(outcome, .notInstalled)
+                XCTAssertEqual(system.changes, [])
+            }
         }
-        let entered = system(folders: true, viewer: Self.id)
-        let off = await FileManagerSwitch(
-            app: trial, bundleID: Self.id, apps: entered, viewer: entered, change: DefaultAppChange(registry: entered)
-        ).turnOff()
-        XCTAssertEqual(off, .done)
     }
 
     func testOnReplacesAnotherFileManager() async {

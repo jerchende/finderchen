@@ -223,12 +223,12 @@ final class FakeViewer: FileManagerRegistry, @unchecked Sendable {
 @MainActor
 func testServices(
     _ scratch: Scratch, opened: OpenerLog = OpenerLog(), finder: FakeFinder = FakeFinder(), apps: FakeApps = FakeApps(),
-    viewer: FakeViewer = FakeViewer()
+    viewer: FakeViewer = FakeViewer(), app: URL = Bundle.main.bundleURL, bundleID: String? = Bundle.main.bundleIdentifier
 ) throws -> Services {
     let support = try scratch.folder("support")
     var services = Services.make(
         supportDirectory: support, trasher: FakeTrasher(folder: try scratch.folder("trash")), finder: finder,
-        apps: apps, viewer: viewer, pasteboard: scratch.pasteboard())
+        apps: apps, viewer: viewer, pasteboard: scratch.pasteboard(), app: app, bundleID: bundleID)
     services.home = try scratch.folder("home")
     services.opener = { opened.urls.append($0) }
     services.openWith = { opened.with.append(($0, $1)) }

@@ -111,10 +111,11 @@ struct Services {
     /// The small settings files are read here, once at start. `trasher` is the Trash the operations use, `finder`
     /// what they ask to trash items the Trash refused for missing rights (`nil`: such a refusal is a question), `apps`
     /// knows which applications open what, `viewer` which one is the standard file manager, and `pasteboard` is the one
-    /// the clipboard works on. No defaults: only the app passes the real ones.
+    /// the clipboard works on. No defaults: only the app passes the real ones. `app` and `bundleID` are finderchen's own.
     static func make(
         supportDirectory: URL = Services.defaultSupportDirectory, trasher: any Trasher, finder: (any FinderTrasher)?,
-        apps: any AppRegistry, viewer: any FileManagerRegistry, pasteboard: NSPasteboard
+        apps: any AppRegistry, viewer: any FileManagerRegistry, pasteboard: NSPasteboard,
+        app: URL = Bundle.main.bundleURL, bundleID: String? = Bundle.main.bundleIdentifier
     ) -> Services {
         func file(_ name: String) -> URL { supportDirectory.appendingPathComponent(name) }
         let partials = PartialNames(installation: PartialNames.installation(in: supportDirectory))
@@ -126,8 +127,7 @@ struct Services {
         let defaultAppChange = DefaultAppChange(registry: apps)
         // Only a program without a bundle has no identifier (the measuring tool), and that one is not installed.
         let fileManagerSwitch = FileManagerSwitch(
-            app: Bundle.main.bundleURL, bundleID: Bundle.main.bundleIdentifier ?? "", apps: apps, viewer: viewer,
-            change: defaultAppChange)
+            app: app, bundleID: bundleID ?? "", apps: apps, viewer: viewer, change: defaultAppChange)
         var services = Services(
             sorts: JSONStore(file: file("sorts.json"), default: FolderSorts()),
             favorites: JSONStore(file: file("favorites.json"), default: .initial),

@@ -4,16 +4,16 @@ import XCTest
 @testable import FinderchenUI
 
 /// The switch of the services works on the registries they were made with and takes its turn with the other changes of
-/// default applications. Turned off: a test run is not always installed, which turning on needs.
+/// default applications. With an installed path of its own: a test run is not always installed, which switching needs.
 @MainActor
 final class FileManagerSwitchWiringTests: XCTestCase {
     func testTheSwitchOfTheServicesWaitsForTheOtherChanges() async throws {
-        let id = Bundle.main.bundleIdentifier ?? ""
-        let own = AppInfo(url: Bundle.main.bundleURL, bundleID: id, name: "Own", version: nil)
+        let id = "test.own"
+        let own = AppInfo(url: URL(fileURLWithPath: "/Applications/Own.app", isDirectory: true), bundleID: id, name: "Own", version: nil)
         let other = AppInfo(url: URL(fileURLWithPath: "/nowhere/X.app", isDirectory: true), bundleID: nil, name: "X", version: nil)
         let apps = FakeApps(defaults: [.folder: own], asks: true)
         let viewer = FakeViewer(id)
-        let services = try testServices(try Scratch(), apps: apps, viewer: viewer)
+        let services = try testServices(try Scratch(), apps: apps, viewer: viewer, app: own.url, bundleID: id)
         let change = services.defaultAppChange
         let toggle = services.fileManagerSwitch
         let first = Task { await change.run(other, types: [.pdf], files: [], timeLimit: 30) }
