@@ -81,6 +81,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.orderFrontStandardAboutPanel(options: BuildInfo.aboutOptions(built: built))
     }
 
+    /// "Einstellungen …" in the app menu.
+    @objc func showSettings(_ sender: Any?) {
+        manager?.showSettings()
+    }
+
     /// "Festplattenvollzugriff …" in the app menu.
     @objc func showDiskAccessHint(_ sender: Any?) {
         accessHint?.showOnRequest()

@@ -21,6 +21,7 @@ final class AppMenuTests: XCTestCase {
             ("Pfad kopieren", "c", [.command, .option]),
             ("Auswerfen", "e", .command),
             ("Vorschau", "y", .command),
+            ("Einstellungen …", ",", .command),
             ("Festplattenvollzugriff …", "", []),
             ("Suchen", "f", .command),
             ("Im Ordner zeigen", "", []),
@@ -31,6 +32,13 @@ final class AppMenuTests: XCTestCase {
             XCTAssertEqual(item?.keyEquivalent, key, title)
             XCTAssertEqual(item?.keyEquivalentModifierMask, modifiers, title)
         }
+    }
+
+    func testTheSettingsFollowTheAboutItem() throws {
+        let app = try XCTUnwrap(MainMenu.build().items.first?.submenu)
+        let items = app.items.filter { !$0.isSeparatorItem }
+        XCTAssertEqual(items.prefix(2).map(\.title), ["Über finderchen", "Einstellungen …"])
+        XCTAssertEqual(items[1].action, #selector(AppDelegate.showSettings(_:)))
     }
 
     func testSearchEntriesAreInTheFileMenu() throws {

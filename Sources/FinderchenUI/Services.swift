@@ -20,11 +20,10 @@ struct Services {
     var clipboard: FileClipboard
     var names = DisplayNames()
     var home = FileManager.default.homeDirectoryForCurrentUser
-    /// Where a window opens at start, and with ⌘N or the Dock icon without a window: the setting "Ordner für
-    /// neue Fenster", by default Downloads. When it is gone, the window goes home.
-    var startFolder: URL {
-        view.value.newWindowFolder ?? home.appendingPathComponent("Downloads", isDirectory: true)
-    }
+    /// Where a window opens at start, and with ⌘N or the Dock icon without a window: the setting "Neue Fenster
+    /// öffnen in", by default Downloads. When it is gone, the window goes home.
+    var startFolder: URL { view.value.newWindowFolder ?? downloads }
+    var downloads: URL { home.appendingPathComponent("Downloads", isDirectory: true) }
     var pasteboard: NSPasteboard { clipboard.pasteboard }
     /// The bubble at a rename field; tests put a recorder in its place.
     var renameBubble: () -> RenameBubble = { PopoverBubble() }
@@ -41,6 +40,8 @@ struct Services {
     var openWith: ([URL], URL) -> Void = Opener.open(_:with:)
     /// Asks the user for an application, as a sheet of the window; `nil` when the user cancels.
     var chooseApp: (NSWindow?, @escaping (URL?) -> Void) -> Void = AppChooser.choose
+    /// Asks the user for the folder of new windows, as a sheet of the window; `nil` when the user cancels.
+    var chooseFolder: (NSWindow?, @escaping (URL?) -> Void) -> Void = FolderChooser.choose
     /// The icon of an application as the system has it, not yet drawn: only called off the main thread.
     var appIcon: @Sendable (URL) -> NSImage = { NSWorkspace.shared.icon(forFile: $0.path) }
     /// Reads a folder for the windows and their searches: only called off the main thread. Tests put in one that
@@ -165,11 +166,31 @@ enum AppChooser {
         panel.allowedContentTypes = [.applicationBundle]
         panel.canChooseDirectories = false
         panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
-        let finish = { (response: NSApplication.ModalResponse) in answer(response == .OK ? panel.url : nil) }
+        panel.ask(on: window, answer: answer)
+    }
+}
+
+/// The panel of "Anderer Ordner…" in the settings: one folder, which may be made there.
+@MainActor
+enum FolderChooser {
+    static func choose(on window: NSWindow?, answer: @escaping (URL?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = Strings.chooseFolder
+        panel.ask(on: window, answer: answer)
+    }
+}
+
+extension NSOpenPanel {
+    /// As a sheet of the window, else on its own; `nil` when the user cancels.
+    fileprivate func ask(on window: NSWindow?, answer: @escaping (URL?) -> Void) {
+        let finish = { (response: NSApplication.ModalResponse) in answer(response == .OK ? self.url : nil) }
         if let window {
-            panel.beginSheetModal(for: window, completionHandler: finish)
+            beginSheetModal(for: window, completionHandler: finish)
         } else {
-            panel.begin(completionHandler: finish)
+            begin(completionHandler: finish)
         }
     }
 }

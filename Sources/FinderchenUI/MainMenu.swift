@@ -65,6 +65,7 @@ enum MainMenu {
         let menu = NSMenu()
         add(menu, Strings.about, #selector(AppDelegate.showAbout(_:)))
         menu.addItem(.separator())
+        add(menu, Strings.settingsMenu, #selector(AppDelegate.showSettings(_:)), ",")
         add(menu, Strings.diskAccessMenu, #selector(BrowserActions.showDiskAccessHint(_:)))
         menu.addItem(.separator())
         add(menu, Strings.hide, #selector(NSApplication.hide(_:)), "h")

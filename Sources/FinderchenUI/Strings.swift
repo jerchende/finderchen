@@ -12,6 +12,7 @@ enum Strings {
     static let hideOthers = "Andere ausblenden"
     static let showAll = "Alle einblenden"
     static let quit = "finderchen beenden"
+    static let settingsMenu = "Einstellungen …"
     static let diskAccessMenu = "Festplattenvollzugriff …"
 
     // File menu
@@ -93,7 +94,7 @@ enum Strings {
     }
 
     static func viewNotSaved(cause code: Int32? = nil) -> String {
-        "Die Einstellungen der Ansicht können nicht gespeichert werden." + cause(code)
+        "Die Einstellungen können nicht gespeichert werden." + cause(code)
             + " Deine Änderungen gelten nur bis zum Beenden."
     }
 
@@ -1220,5 +1221,108 @@ extension Strings {
         let files = compound("Dateien", items.filter { $0.kind != .package })
         let packages = compound("Pakete", items.filter { $0.kind == .package })
         return joined([files, packages].compactMap { $0 })
+    }
+}
+
+// MARK: - Settings window
+
+extension Strings {
+    static let settingsTitle = "Einstellungen"
+    static let standardFileManager = "finderchen als Standard-Dateimanager"
+    static let backToFinder = "Zurück zum Finder"
+    static let newWindowsOpenIn = "Neue Fenster öffnen in"
+    static let downloads = "Downloads"
+    static let homeFolder = "Benutzerordner"
+    static let otherFolder = "Anderer Ordner…"
+    static let chooseFolder = "Auswählen"
+
+    /// ⌘N in a window opens the folder of that window, whatever is set.
+    static let newWindowsNote =
+        "Gilt beim Start und wenn kein Fenster offen ist. In einem Fenster öffnet ⌘N dessen Ordner noch einmal."
+    /// Says nothing about why: it may be deleted, on a drive that is not connected, or out of reach.
+    static let newWindowFolderMissing =
+        "Dieser Ordner ist gerade nicht zu finden. Solange er fehlt, öffnen neue Fenster deinen Benutzerordner."
+    static let newWindowFolderSilent =
+        "Ob es diesen Ordner noch gibt, ist gerade unklar: Das Laufwerk antwortet nicht rechtzeitig."
+
+    /// A chosen folder in the list; one named like a fixed entry also says where it is.
+    static func chosenFolder(_ folder: URL) -> String {
+        let name = FileNames.shown(folder.lastPathComponent)
+        guard [downloads, homeFolder].contains(name) else { return name }
+        return "\(name) (\((folder.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath))"
+    }
+
+    // The standard file manager. "Führen zu finderchen" is what the two entries say: the desktop and programs that
+    // address the Finder itself stay with it.
+    static let readingFileManager = "Wird gelesen …"
+
+    /// While a change runs: the system may ask about folders, not ask at all, or still have a question open about
+    /// something else, for which this change waits.
+    static func changingFileManager(on: Bool) -> String {
+        "Wird \(on ? "ein" : "aus")geschaltet: finderchen wartet auf macOS. Ist noch eine Frage von macOS offen, beantworte sie bitte."
+    }
+
+    /// Where finderchen is entered, and what the user can do about it.
+    static func fileManager(_ state: FileManagerSwitch.State) -> String {
+        if state.isOn {
+            return "Ordner aus anderen Programmen und „Im Finder zeigen“ führen zu finderchen. "
+                + "Neu gestartete Programme halten sich sofort daran, laufende vielleicht erst nach einem Neustart oder "
+                + "wenn du dich neu anmeldest. "
+                + "Schaltest du es aus, gilt wieder der Finder, auch wenn vorher ein anderer Dateimanager eingestellt war."
+        }
+        let foldersBack = " „\(backToFinder)“ stellt für Ordner den Finder ein, nicht den Dateimanager von früher."
+        switch (state.folders, state.reveals, state.isRevealsKnown) {
+        case (true, _, true):
+            return "Nur halb eingeschaltet: Ordner aus anderen Programmen führen zu finderchen, „Im Finder zeigen“ nicht. "
+                + "Der Schalter schaltet auch das ein." + foldersBack
+        case (true, _, false):
+            return "Ordner aus anderen Programmen führen zu finderchen. Ob „Im Finder zeigen“ das auch tut, kann "
+                + "finderchen gerade nicht feststellen. Der Schalter versucht, beides einzuschalten." + foldersBack
+        case (false, true, _):
+            return "Nur halb eingeschaltet: „Im Finder zeigen“ führt zu finderchen, Ordner aus anderen Programmen nicht. "
+                + "Der Schalter schaltet auch die ein. "
+                + "„\(backToFinder)“ stellt „Im Finder zeigen“ auf den Finder um, nicht auf den Dateimanager von früher."
+        case (false, false, true):
+            return "Ordner aus anderen Programmen und „Im Finder zeigen“ führen nicht zu finderchen. "
+                + "Beim Einschalten fragt macOS vielleicht nach. "
+                + "Schaltest du es später wieder aus, gilt der Finder, auch wenn jetzt ein anderer Dateimanager eingestellt ist."
+        case (false, false, false):
+            return "Ordner aus anderen Programmen führen nicht zu finderchen. Ob „Im Finder zeigen“ das tut, kann "
+                + "finderchen gerade nicht feststellen. Versuch es mit dem Schalter oder öffne dieses Fenster später noch "
+                + "einmal. Ausschalten stellt den Finder ein, nicht den Dateimanager von früher."
+        }
+    }
+
+    /// The end of a change, said before `fileManager`; `nil` when that says it all. Only what happened: the state may
+    /// be another one by the time this is read.
+    static func fileManagerEnd(_ outcome: FileManagerSwitch.Outcome, on: Bool) -> String? {
+        switch outcome {
+        case .done:
+            return on
+                ? nil
+                : "Ausgeschaltet. Laufende Programme merken das vielleicht erst nach einem Neustart oder wenn du dich neu anmeldest."
+        case .declined:
+            return on
+                ? "Du hast für Ordner das bisherige Programm behalten, deshalb wurde nichts geändert."
+                : "Du hast für Ordner finderchen behalten, deshalb wurde nichts geändert."
+        case .partly: return "Das \(on ? "Ein" : "Aus")schalten hat nicht ganz geklappt."
+        case .failed: return "Das \(on ? "Ein" : "Aus")schalten hat nicht geklappt."
+        // The switch is off limits where finderchen is not installed, so only a copy without an identifier gets here.
+        case .notInstalled: return "Mit diesem finderchen geht das nicht, es wurde nichts geändert. Installier es neu."
+        }
+    }
+
+    /// Not in "Programme": why the switch is off limits. It shows "off", so an entry that is there all the same (of
+    /// another copy, or from before this one was moved) has to be said.
+    static func fileManagerNotInstalled(_ state: FileManagerSwitch.State?) -> String {
+        let reason = "Umschalten geht nur, wenn finderchen im Ordner „Programme“ liegt. Leg es dort hinein und öffne es von dort."
+        let entered: String
+        switch (state?.folders ?? false, state?.reveals ?? false) {
+        case (true, true): entered = "für Ordner aus anderen Programmen und für „Im Finder zeigen“"
+        case (true, false): entered = "für Ordner aus anderen Programmen"
+        case (false, true): entered = "für „Im Finder zeigen“"
+        case (false, false): return reason
+        }
+        return reason + " Eingetragen ist ein finderchen trotzdem schon: \(entered). Auch das änderst du nur von dort."
     }
 }

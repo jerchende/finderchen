@@ -123,6 +123,30 @@ final class WindowManager {
         return open.first { $0.window?.isKeyWindow == true } ?? recent.last { open.contains($0) } ?? open.last
     }
 
+    // MARK: - Settings
+
+    /// Made when it is first asked for and kept from then on, also closed: a change of the standard file manager goes
+    /// on without the window and shows when it opens again. Not one of `controllers`: it counts as no window anywhere.
+    private(set) var settingsWindow: SettingsWindow?
+
+    /// "Einstellungen …": the one settings window, in front.
+    @discardableResult
+    func showSettings() -> SettingsWindow {
+        let settings = settingsWindow ?? SettingsWindow(
+            services: services, switcher: services.fileManagerSwitch,
+            onViewSettingsChange: { [weak self] in self?.viewSettingsChanged() })
+        settingsWindow = settings
+        settings.refresh()
+        if showsWindows { settings.showWindow(nil) }
+        return settings
+    }
+
+    /// `services.view` changed, by the menu or in the settings: every window follows.
+    func viewSettingsChanged() {
+        controllers.forEach { $0.applyViewSettings() }
+        settingsWindow?.viewSettingsChanged()
+    }
+
     // MARK: - Settings that cannot be saved
 
     /// What the stores reported and no window has shown yet.
@@ -295,9 +319,7 @@ final class WindowManager {
             guard let self else { return }
             for other in controllers where other !== source { other.syncSort(of: folder) }
         }
-        controller.onViewSettingsChange = { [weak self] in
-            self?.controllers.forEach { $0.applyViewSettings() }
-        }
+        controller.onViewSettingsChange = { [weak self] in self?.viewSettingsChanged() }
         controller.onClose = { [weak self] closed in self?.closed(closed) }
         controller.showElsewhere = { [weak self] text, stays in self?.showOnAnyWindow(text, stays: stays) }
         controller.handOnMessage = { [weak self] text in self?.handOn(text) }
