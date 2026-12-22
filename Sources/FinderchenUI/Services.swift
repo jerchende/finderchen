@@ -1,5 +1,6 @@
 import AppKit
 import FinderchenKit
+import UniformTypeIdentifiers
 
 /// Everything the windows share: the settings stores and the parts that reach outside the app.
 /// Tests replace the parts that would touch the user's files, applications or pasteboard.
@@ -31,6 +32,12 @@ struct Services {
     var apps: any AppRegistry
     /// Opens a file or package with its application.
     var opener: (URL) -> Void = Opener.open
+    /// Opens files with the application the user chose.
+    var openWith: ([URL], URL) -> Void = Opener.open(_:with:)
+    /// Asks the user for an application, as a sheet of the window; `nil` when the user cancels.
+    var chooseApp: (NSWindow?, @escaping (URL?) -> Void) -> Void = AppChooser.choose
+    /// The icon of an application for a menu: only called off the main thread.
+    var appIcon: @Sendable (URL) -> NSImage = { Services.menuIcon(of: $0) }
     /// Reads a folder for the windows and their searches: only called off the main thread. Tests put in one that
     /// holds.
     var folderReader: FolderModel.Reader = { try DirectoryReader.read($0) }
@@ -131,8 +138,31 @@ struct Services {
         return (try? url.resourceValues(forKeys: [.isPackageKey]))?.isPackage != true
     }
 
+    private nonisolated static func menuIcon(of app: URL) -> NSImage {
+        let icon = NSWorkspace.shared.icon(forFile: app.path)
+        icon.size = NSSize(width: 16, height: 16)
+        return icon
+    }
+
     private nonisolated static func isNetworkFolder(_ url: URL) -> Bool {
         (try? url.resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal == false
+    }
+}
+
+/// The panel of "Anderes Programm…": applications only, starting in "Programme".
+@MainActor
+enum AppChooser {
+    static func choose(on window: NSWindow?, answer: @escaping (URL?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.canChooseDirectories = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        let finish = { (response: NSApplication.ModalResponse) in answer(response == .OK ? panel.url : nil) }
+        if let window {
+            panel.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            panel.begin(completionHandler: finish)
+        }
     }
 }
 
@@ -143,19 +173,33 @@ enum Opener {
         // Off the main thread: finding the application may touch slow volumes.
         DispatchQueue.global(qos: .userInitiated).async {
             NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
-                guard let error else { return }
-                let message = error.localizedDescription
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated { present(failure: message, for: url) }
-                }
+                report(error, opening: [url])
             }
         }
     }
 
-    private static func present(failure message: String, for url: URL) {
+    /// The same with the application the user chose.
+    static func open(_ urls: [URL], with app: URL) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            NSWorkspace.shared.open(urls, withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+                report(error, opening: urls)
+            }
+        }
+    }
+
+    /// Called by NSWorkspace on a thread of its own.
+    private nonisolated static func report(_ error: Error?, opening urls: [URL]) {
+        guard let error else { return }
+        let message = error.localizedDescription
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { present(failure: message, for: urls) }
+        }
+    }
+
+    private static func present(failure message: String, for urls: [URL]) {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = Strings.openFailed(url.lastPathComponent)
+        alert.messageText = urls.count == 1 ? Strings.openFailed(urls[0].lastPathComponent) : Strings.openFailed(count: urls.count)
         alert.informativeText = message
         alert.addButton(withTitle: Strings.ok)
         if let window = NSApp.keyWindow ?? NSApp.mainWindow {

@@ -14,15 +14,19 @@ extension BrowserWindowController {
 
     private func openNow(_ items: [FileItem], newWindow: Bool, in folder: URL?) {
         let base = folder ?? model.folder
-        guard items.count > Self.openLimit else {
-            perform(items, newWindow: newWindow, in: base)
+        confirmingMany(items.count) { [weak self] in self?.perform(items, newWindow: newWindow, in: base) }
+    }
+
+    /// Runs `proceed` at once, or for more than `openLimit` items once the user has said yes.
+    func confirmingMany(_ count: Int, proceed: @escaping () -> Void) {
+        guard count > Self.openLimit else {
+            proceed()
             return
         }
-        let proceed = { [weak self] in self?.perform(items, newWindow: newWindow, in: base) }
         if let confirmOpening {
-            confirmOpening(items.count) { proceed() }
+            confirmOpening(count, proceed)
         } else {
-            OpenConfirmation.ask(count: items.count, on: window) { proceed() }
+            OpenConfirmation.ask(count: count, on: window, proceed: proceed)
         }
     }
 
@@ -43,6 +47,7 @@ extension BrowserWindowController {
     func contextActions() -> ContextMenu.Actions {
         var actions = ContextMenu.Actions()
         actions.open = { [weak self] folder, items in self?.open(items, newWindow: false, in: folder) }
+        addOpenWith(to: &actions)
         actions.openInNewWindow = { [weak self] folder, items in self?.open(items, newWindow: true, in: folder) }
         actions.showPackage = { [weak self] folder, items in
             guard let item = items.first else { return }

@@ -61,6 +61,15 @@ enum Strings {
     static let forwardHelp = "Vor (⌘])"
     static let ok = "OK"
     static func openFailed(_ name: String) -> String { "„\(name)“ konnte nicht geöffnet werden." }
+    /// One error for several files: it does not say that none of them opened.
+    static func openFailed(count: Int) -> String { "Beim Öffnen von \(count) Objekten ist ein Fehler aufgetreten." }
+
+    // Open with
+    static let openWith = "Öffnen mit"
+    static let alwaysOpenWith = "Immer öffnen mit"
+    static let loadingApps = "Lädt…"
+    static func standardApp(_ name: String) -> String { "\(name) (Standard)" }
+    static let otherApp = "Anderes Programm…"
 
     // Settings that cannot be saved: what is affected, no file name and no path. The cause is only said where we have
     // words of our own for it (as in `message(for:)`); a text of the system never is.

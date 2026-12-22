@@ -1,5 +1,6 @@
 import AppKit
 import FinderchenKit
+import UniformTypeIdentifiers
 
 /// The context menu of the file list. It only holds what works in this stage. Every entry is
 /// bound to the folder and the items the menu was built for, so a list that changes while the
@@ -7,6 +8,12 @@ import FinderchenKit
 enum ContextMenu {
     struct Actions {
         var open: (URL, [FileItem]) -> Void = { _, _ in }
+        /// Without them the menu has no "Öffnen mit" and no "Immer öffnen mit".
+        var openWith: ((URL, [FileItem], OpenWithMenu.Choice) -> Void)?
+        /// Looks up the applications for the types in the background and delivers them on the main thread.
+        var loadApps: (([UTType], @escaping @MainActor (AppChoices) -> Void) -> Void)?
+        /// The icons of these applications, in their order, read in the background and delivered on the main thread.
+        var loadIcons: (([URL], @escaping @MainActor ([NSImage]) -> Void) -> Void)?
         var openInNewWindow: (URL, [FileItem]) -> Void = { _, _ in }
         var showPackage: (URL, [FileItem]) -> Void = { _, _ in }
         /// Without it the menu has no "Im Ordner zeigen"; the window has it only while searching.
@@ -37,6 +44,7 @@ enum ContextMenu {
     }
 
     /// No items stands for empty space: only the path of the shown folder can be copied.
+    @MainActor
     static func menu(
         for items: [FileItem], in folder: URL = URL(fileURLWithPath: "/", isDirectory: true), actions: Actions = Actions()
     ) -> NSMenu {
@@ -55,6 +63,7 @@ enum ContextMenu {
         }
         if !items.isEmpty {
             add(Strings.open, actions.open)
+            OpenWithMenu.add(to: menu, for: items, in: folder, actions: actions)
             if items.count == 1 {
                 switch items[0].kind {
                 case .folder: add(Strings.openInNewWindow, actions.openInNewWindow)

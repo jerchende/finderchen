@@ -65,6 +65,8 @@ func drainMainQueue(file: StaticString = #filePath, line: UInt = #line) {
 
 final class OpenerLog {
     var urls: [URL] = []
+    /// What was opened with a chosen application.
+    var with: [(urls: [URL], app: URL)] = []
 }
 
 /// A Trash inside the scratch folder: moves an item there under a free name. The user's own Trash is out of
@@ -140,12 +142,24 @@ final class FakeApps: AppRegistry, @unchecked Sendable {
         return made
     }
 
-    func apps(for type: UTType) -> [AppInfo] { known[type] ?? [] }
+    /// Launch Services is never asked on the main thread.
+    private func offMainThread(_ call: StaticString = #function) {
+        if Thread.isMainThread { XCTFail("\(call) was called on the main thread") }
+    }
 
-    func defaultApp(for type: UTType) -> AppInfo? { defaults[type] }
+    func apps(for type: UTType) -> [AppInfo] {
+        offMainThread()
+        return known[type] ?? []
+    }
+
+    func defaultApp(for type: UTType) -> AppInfo? {
+        offMainThread()
+        return defaults[type]
+    }
 
     func info(of app: URL) -> AppInfo {
-        known.values.joined().first { $0.url == app }
+        offMainThread()
+        return known.values.joined().first { $0.url == app }
             ?? AppInfo(url: app, bundleID: nil, name: app.deletingPathExtension().lastPathComponent, version: nil)
     }
 
@@ -170,6 +184,9 @@ func testServices(
         apps: apps, pasteboard: scratch.pasteboard())
     services.home = try scratch.folder("home")
     services.opener = { opened.urls.append($0) }
+    services.openWith = { opened.with.append(($0, $1)) }
+    services.chooseApp = { _, answer in answer(nil) }
+    services.appIcon = { _ in NSImage(size: NSSize(width: 16, height: 16)) }
     services.freeSpace = { _ in 4_321_000 }
     services.isNetwork = { _ in false }
     // The sidebar neither lists the real drives nor checks real favorites, and can never eject
