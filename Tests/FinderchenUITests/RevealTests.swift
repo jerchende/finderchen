@@ -400,6 +400,17 @@ final class RevealTests: XCTestCase {
         XCTAssertEqual(selection(window), ["two.txt"])
     }
 
+    func testGoingFromTheSearchFieldToTheListWhileAFileIsAwaitedKeepsTheChoice() throws {
+        let (_, window, _, gate) = try waitingReveal(["one.txt", "two.txt"])
+        window.moveFromSearchFieldToList()
+        XCTAssertEqual(selection(window), ["one.txt"])
+        gate.open()
+        waitUntil { window.list.items.count == 3 }
+        XCTAssertNil(window.pendingReveal)
+        XCTAssertEqual(selection(window), ["one.txt"])
+        XCTAssertEqual(message(window), "„gone.txt“ wurde nicht gefunden.")
+    }
+
     func testAskingForTheFolderAgainWhileAFileIsAwaitedWins() throws {
         let (_, window, folder, gate) = try waitingReveal(["one.txt", "two.txt"])
         window.go(to: folder, select: ["one.txt"])

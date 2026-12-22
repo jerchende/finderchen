@@ -57,6 +57,7 @@ extension BrowserWindowController {
 
     /// ↓ and Return in the field: the first hit is chosen and the list has the focus. Nothing opens.
     func moveFromSearchFieldToList() {
+        userActed()
         if let first = list.items.first { list.showSelection([first.key]) }
         window?.makeFirstResponder(list.table)
     }

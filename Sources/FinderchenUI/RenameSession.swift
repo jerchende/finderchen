@@ -43,7 +43,6 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
     var onEnd: (() -> Void)?
     /// Nothing is left to do: the field is gone and the answer is in.
     var onDone: (() -> Void)?
-    private var endBlocks: [() -> Void] = []
     /// Same, for the window manager, which keeps every unfinished session whatever happens to its window.
     var onFinal: (() -> Void)?
     /// The commit was caused by leaving (a click elsewhere, a change of folder, closing): its reports are the last word.
@@ -60,6 +59,7 @@ final class RenameSession: NSObject, NSTextFieldDelegate {
     var followsFolder = false
     /// The item as it was when the commit started; the chain finds its stop by it.
     private(set) var committed: FileItem?
+    private var endBlocks: [() -> Void] = []
     private var answerBlocks: [(String?) -> Void] = []
     private var knownKeys: Set<String> = []
     private var verifying = false
