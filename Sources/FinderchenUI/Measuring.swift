@@ -66,7 +66,7 @@ private struct NoApps: AppRegistry {
 
 /// Knows no standard file manager and changes none.
 private struct NoViewer: FileManagerRegistry {
-    func fileViewer() -> String? { nil }
+    func fileViewer() -> FileViewerEntry { .absent }
     func setFileViewer(_ bundleID: String?) -> Bool { false }
 }
 

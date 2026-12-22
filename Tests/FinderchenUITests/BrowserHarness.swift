@@ -202,11 +202,11 @@ final class FakeViewer: FileManagerRegistry, @unchecked Sendable {
 
     init(_ entry: String? = nil) { self.entry = entry }
 
-    func fileViewer() -> String? {
+    func fileViewer() -> FileViewerEntry {
         if Thread.isMainThread { XCTFail("fileViewer was called on the main thread") }
         lock.lock()
         defer { lock.unlock() }
-        return entry
+        return entry.map(FileViewerEntry.app) ?? .absent
     }
 
     func setFileViewer(_ bundleID: String?) -> Bool {
