@@ -201,6 +201,17 @@ extension NSOpenPanel {
     }
 }
 
+/// App-modal alerts. One that runs inside a block of the main queue or a task of the main actor holds back every later
+/// one until it is closed: answers of jobs, rows of windows, reveals.
+@MainActor
+enum ModalTurn {
+    /// Runs `work` soon, from the run loop itself, so that the main queue goes on behind an alert it opens. While
+    /// another modal session is up it waits for its end.
+    static func run(_ work: @escaping @MainActor () -> Void) {
+        RunLoop.main.perform(inModes: [.default]) { MainActor.assumeIsolated { work() } }
+    }
+}
+
 /// Opens files with NSWorkspace without waiting for it and tells the user when that fails.
 @MainActor
 enum Opener {
@@ -231,16 +242,22 @@ enum Opener {
         }
     }
 
+    /// The window a failure is shown on. While the app is not in front it may have neither a key nor a main window.
+    static var sheetWindow: NSWindow? { NSApp.keyWindow ?? NSApp.mainWindow ?? DialogQueue.shared.frontWindow() }
+
     private static func present(failure message: String, for urls: [URL]) {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = urls.count == 1 ? Strings.openFailed(urls[0].lastPathComponent) : Strings.openFailed(count: urls.count)
         alert.informativeText = message
         alert.addButton(withTitle: Strings.ok)
-        if let window = NSApp.keyWindow ?? NSApp.mainWindow {
+        if let window = sheetWindow {
             alert.beginSheetModal(for: window)
         } else {
-            alert.runModal()
+            ModalTurn.run {
+                // A window may have opened meanwhile.
+                if let window = sheetWindow { alert.beginSheetModal(for: window) } else { alert.runModal() }
+            }
         }
     }
 }

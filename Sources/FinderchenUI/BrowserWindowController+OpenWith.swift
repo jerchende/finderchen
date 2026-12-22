@@ -55,20 +55,19 @@ extension BrowserWindowController {
 
     /// Changes the default application first and opens the files after the answer, whatever it was: opened first, the
     /// application could cover the system's question. That question may stay open for as long as the user likes, so
-    /// nothing here keeps the window: once it is gone, another one shows the end.
+    /// nothing here keeps the window: once it is gone, another one shows the end, also one that opens later.
     private func openAlways(_ items: [FileItem], of types: [UTType], in folder: URL, with app: URL) {
         let hint = UUID()
         let files = items.map { $0.url(in: folder) }
         let typed = zip(files, items).compactMap { file, item in AppChoices.type(of: item).map { (url: file, type: $0) } }
         if !list.statusBar.holdsStayingMessage { list.statusBar.clearMessage() }
-        Task { @MainActor [weak self, services, showElsewhere] in
+        Task { @MainActor [weak self, services, handOnMessage] in
             let registry = services.apps
             let info = await Task.detached { registry.info(of: app) }.value
             self?.startWaiting(hint, text: Strings.waitingForDefaultApp(info, for: items))
             let outcome = await services.defaultAppChange.run(
                 info, types: types, files: typed, timeLimit: services.checkTimeout
             ) { @MainActor [weak self] in self?.endWaiting(hint) }
-            // Before the message: without any window that is an alert, which returns only when it is closed.
             services.openWith(files, app)
             let text = Strings.defaultAppEnd(outcome, app: info, for: items)
             // Something is not as chosen: that waits to be seen, the application may cover the window now.
@@ -78,7 +77,7 @@ extension BrowserWindowController {
             if let self, !self.isClosed {
                 self.list.statusBar.addMessage(text, staysUntilSeen: stays)
             } else {
-                showElsewhere?(text, stays)
+                handOnMessage?(text, stays)
             }
         }
     }

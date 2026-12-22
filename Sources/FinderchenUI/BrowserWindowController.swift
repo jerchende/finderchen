@@ -33,8 +33,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// Shows a text on a window that is still there; for what happens after this window is gone.
     /// Shows a text on another window once this one is closed; the flag says it waits to be seen.
     var showElsewhere: ((String, Bool) -> Void)?
-    /// A staying message of this window as it closes.
-    var handOnMessage: ((String) -> Void)?
+    /// Shows a text on another window or keeps it for the next one, never as an alert: a staying message of this window
+    /// as it closes, and what a choice in "Öffnen mit" ends with after that. The flag as above.
+    var handOnMessage: ((String, Bool) -> Void)?
     /// The field in which a row is renamed, if one is open.
     var renameSession: RenameSession?
     /// Every rename that is not finished, also those whose field is gone.
@@ -264,7 +265,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         if let splitObserver { NotificationCenter.default.removeObserver(splitObserver) }
         splitObserver = nil
         // A message that waits to be seen is not lost with the window: another one shows it.
-        if list.statusBar.holdsStayingMessage, let text = list.statusBar.messageText { handOnMessage?(text) }
+        if list.statusBar.holdsStayingMessage, let text = list.statusBar.messageText { handOnMessage?(text, true) }
         list.statusBar.clearMessage()
         pathToken += 1
         stepGeneration += 1

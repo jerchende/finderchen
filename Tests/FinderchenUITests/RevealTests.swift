@@ -774,6 +774,28 @@ final class RevealTests: XCTestCase {
         XCTAssertTrue(s.manager.controllers.isEmpty)
     }
 
+    /// While the alert is open its loop must still run the main queue: that is where a later reveal comes back.
+    func testAnAlertWithoutAWindowHoldsNoLaterRevealBack() throws {
+        let s = try Setup()
+        let file = try s.scratch.file("a/one.txt")
+        let held = DispatchSemaphore(value: 0)
+        defer { held.signal() }
+        s.services.checkTimeout = 1
+        s.services.revealTargets = { urls in
+            if urls[0].path.hasPrefix("/Volumes/") { held.wait() }
+            return RevealTarget.targets(for: urls)
+        }
+        var alerts = 0
+        s.manager.presentAlert = { [unowned s] _ in
+            alerts += 1
+            s.manager.reveal([file])
+            waitUntil(5) { s.manager.controllers.count == 1 }
+        }
+        s.manager.reveal([URL(fileURLWithPath: "/Volumes/Stick/a")])
+        waitUntil { alerts == 1 }
+        waitUntil { self.selection(s.manager.controllers.first) == ["one.txt"] }
+    }
+
     // MARK: - Info.plist
 
     func testFoldersAreTheOnlyDocumentType() throws {

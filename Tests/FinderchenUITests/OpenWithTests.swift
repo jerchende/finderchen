@@ -563,8 +563,7 @@ final class OpenWithTests: XCTestCase {
     func testAClosedWindowThatIsStillHeldHandsTheResultOnToo() throws {
         let s = try setup(files: ["a.txt"], apps: askingApps())
         var elsewhere: [(text: String, stays: Bool)] = []
-        s.window.showElsewhere = { [opened = s.opened] in
-            // Without any window this is an alert that holds everything after it until the user closes it.
+        s.window.handOnMessage = { [opened = s.opened] in
             XCTAssertEqual(opened.with.count, 1, "the file opens before the text shows")
             elsewhere.append(($0, $1))
         }
@@ -576,6 +575,41 @@ final class OpenWithTests: XCTestCase {
         XCTAssertEqual(elsewhere.map(\.text), [".txt-Dateien öffnen jetzt mit „Editor“."])
         XCTAssertEqual(elsewhere.map(\.stays), [false])
         XCTAssertNil(bar(s.window).messageText)
+    }
+
+    /// The end waits for the next window: an alert would hold back the reveal that opens it.
+    func testAnEndWithoutAWindowWaitsForTheNextOneAndHoldsNothingBack() throws {
+        let s = try setup(files: ["a.txt"], apps: askingApps())
+        var alerts: [String] = []
+        s.manager.presentAlert = { alerts.append($0) }
+        pick("Editor", in: try filled("Immer öffnen mit", row: 0, in: s))
+        waitUntil { s.apps.isAsking }
+        s.window.close()
+        XCTAssertTrue(s.manager.controllers.isEmpty)
+        s.apps.answer(accept: false)
+        waitUntil { !s.opened.with.isEmpty }
+        drainMainQueue()
+        XCTAssertEqual(s.manager.pendingNotices, 1)
+        s.manager.reveal([s.url("a.txt")])
+        waitUntil { s.manager.controllers.first?.list.selectedItems.map(\.name) == ["a.txt"] }
+        let next = try XCTUnwrap(s.manager.controllers.first)
+        XCTAssertEqual(bar(next).messageText, "Unverändert: .txt-Dateien öffnen weiter mit „Viewer“.")
+        XCTAssertTrue(bar(next).holdsStayingMessage)
+        XCTAssertEqual(alerts, [], "no alert was asked for")
+        XCTAssertEqual(s.manager.lostMessages, [])
+    }
+
+    /// Without a key or main window: the app is not in front.
+    func testAFailureToOpenShowsOnTheBrowserWindowUsedLast() throws {
+        _ = NSApplication.shared
+        let queue = DialogQueue.shared
+        let before = queue.frontWindow
+        defer { queue.frontWindow = before }
+        let window = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        queue.frontWindow = { window }
+        XCTAssertNil(NSApp.keyWindow ?? NSApp.mainWindow)
+        XCTAssertTrue(Opener.sheetWindow === window)
     }
 
     func testAFileWhoseOwnChoiceCannotBeRemovedIsNamed() throws {

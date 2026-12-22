@@ -168,8 +168,22 @@ final class StayingMessageTests: XCTestCase {
         waitUntil { s.dialogs.open.count == 1 && !s.dialogs.open[0].onWindow }
         s.dialogs.open[0].press(.skip)
         waitUntil { !s.manager.lostMessages.isEmpty }
-        XCTAssertEqual(alerts, s.manager.lostMessages)
+        waitUntil { alerts == s.manager.lostMessages }
     }
+
+    /// The alert comes a moment after the text: a window that opens meanwhile shows it instead.
+    func testAWindowThatOpensBeforeTheAlertTakesItsText() throws {
+        let s = try setup(key: false)
+        var alerts: [String] = []
+        s.manager.presentAlert = { alerts.append($0) }
+        s.window.window?.close()
+        s.manager.showOnAnyWindow("Etwas blieb liegen.", stays: true)
+        let next = s.manager.newWindow(at: s.url("quelle"))
+        waitUntil(5) { next.list.statusBar.messageText == "Etwas blieb liegen." }
+        drainMainQueue()
+        XCTAssertEqual(alerts, [], "shown once")
+    }
+
     // MARK: - Handed on, and notices that stay
 
     func testAWindowThatClosesHandsItsStayingMessageOn() throws {
@@ -191,6 +205,20 @@ final class StayingMessageTests: XCTestCase {
         XCTAssertEqual(alerts, [], "no alert for a window the user closed")
         let next = s.manager.newWindow(at: s.url("quelle"))
         XCTAssertEqual(next.list.statusBar.messageText, "„b.jpg“ ist nicht angekommen.")
+    }
+
+    /// The next window shows it as a notice; closed unseen, that one hands it on as well.
+    func testANoticeOfAWindowThatClosesUnseenWaitsAgain() throws {
+        let s = try setup(key: false)
+        s.window.window?.close()
+        s.manager.addNotice("Etwas blieb liegen.", stays: true)
+        for _ in 0..<2 {
+            let next = s.manager.newWindow(at: s.url("quelle"))
+            next.list.statusBar.isKey = { false }
+            XCTAssertEqual(next.list.statusBar.messageText, "Etwas blieb liegen.")
+            next.window?.close()
+            XCTAssertEqual(s.manager.pendingNotices, 1)
+        }
     }
 
     func testAPlainMessageAndAClosingAtQuitAreNotHandedOn() throws {

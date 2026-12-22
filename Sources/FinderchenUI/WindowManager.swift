@@ -178,7 +178,8 @@ final class WindowManager {
 
     private func showNextNotice() {
         guard !notices.isEmpty else { return }
-        if let bar = noticeBar, bar.holdsStayingMessage, let shown = shownNotice, bar.messageText == shown {
+        if let bar = noticeBar, bar.holdsStayingMessage, let shown = shownNotice, bar.messageText == shown,
+            controllers.contains(where: { !$0.isClosed && $0.list.statusBar === bar }) {
             // A notice that waits for the user would hold the others back until the user acts in that window: they
             // join it instead, and the whole stays.
             let text = ([shown] + notices.map(\.text)).joined(separator: " ")
@@ -201,16 +202,17 @@ final class WindowManager {
         bar.showMessage(notice.text, staysUntilSeen: notice.stays)
     }
 
-    /// The staying message of a window that closes: on the window in front, with a staying message there joined,
-    /// else it waits for the next window (no alert: the user closed the window). Not while quitting.
-    private func handOn(_ text: String) {
+    /// The staying message of a window that closes, or the end of a change of defaults without its window: on the
+    /// window in front, with a staying message there joined, else it waits for the next window (no alert: nothing is
+    /// lost by waiting). Not while quitting.
+    private func handOn(_ text: String, stays: Bool) {
         guard !isQuitting else { return }
-        guard let target = frontController else { return addNotice(text, stays: true) }
-        target.list.statusBar.addMessage(text, staysUntilSeen: true)
+        guard let target = frontController else { return addNotice(text, stays: stays) }
+        target.list.statusBar.addMessage(text, staysUntilSeen: stays)
     }
 
     /// A text for a window that is gone: the status bar of the window in front, else of the one used last. A message
-    /// that waits to be seen there is joined, not replaced.
+    /// that waits to be seen there is joined, not replaced. Without any window it is an alert.
     func showOnAnyWindow(_ text: String, stays: Bool) {
         if let target = frontController {
             target.list.statusBar.addMessage(text, staysUntilSeen: stays)
@@ -220,6 +222,12 @@ final class WindowManager {
         // No alert while the app quits: its question or its end would wait behind a modal loop. The next window
         // shows the text, if there is one.
         guard quitter.phase == .idle else { return notices.append((text, stays)) }
+        ModalTurn.run { [weak self] in self?.alert(text, stays: stays) }
+    }
+
+    /// The end of `showOnAnyWindow`, a moment later: a window that opened meanwhile, or a quit that began, comes first.
+    private func alert(_ text: String, stays: Bool) {
+        guard frontController == nil, !isQuitting, quitter.phase == .idle else { return handOn(text, stays: stays) }
         if let presentAlert { return presentAlert(text) }
         guard showsWindows else { return }
         let alert = NSAlert()
@@ -323,7 +331,7 @@ final class WindowManager {
         controller.onViewSettingsChange = { [weak self] in self?.viewSettingsChanged() }
         controller.onClose = { [weak self] closed in self?.closed(closed) }
         controller.showElsewhere = { [weak self] text, stays in self?.showOnAnyWindow(text, stays: stays) }
-        controller.handOnMessage = { [weak self] text in self?.handOn(text) }
+        controller.handOnMessage = { [weak self] text, stays in self?.handOn(text, stays: stays) }
         controller.list.statusBar.jobView.perform = { [weak self] command, key in self?.perform(command, on: key) }
         controller.onBecomeKey = { [weak self] front in
             self?.recent.removeAll { $0 === front }
