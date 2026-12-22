@@ -142,38 +142,38 @@ final class MeasuringTests: XCTestCase {
         XCTAssertTrue(browser.endSearch())
     }
 
-    private final class StopFlag: @unchecked Sendable {
-        private let lock = NSLock()
-        private var value = false
-        var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
-        func set() { lock.lock(); value = true; lock.unlock() }
-    }
-
-    /// A thread that works shows in the number; the idle loop does not.
+    /// A thread that works shows in the number; the idle loop does not. Both hold on a loaded machine: the thread
+    /// works until it has used a certain time of its own, however long that takes, and work of this process that still
+    /// ends is waited for.
     func testIdleCPUIsTheTimeOfThisProcessWhileNothingHappens() throws {
         let scratch = try Scratch()
         let (browser, _) = try searchBrowser(scratch)
         defer { browser.close() }
         XCTAssertNotNil(browser.search("Beispiel"))
-        let interval = 0.5
-
-        let quiet = try XCTUnwrap(browser.idleCPU(seconds: interval))
-        let stop = StopFlag()
-        let worker = Thread {
-            var number = 1.0
-            while true {
-                if stop.isSet { return }
-                for _ in 0..<10_000 { number = number * 1.0000001 + 1e-9 }
-                if number.isNaN { return }
-            }
+        var isQuiet = false
+        waitUntil {
+            if !isQuiet, let quiet = browser.idleCPU(seconds: 0.2) { isQuiet = quiet >= 0 && quiet < 0.1 }
+            return isQuiet
         }
-        worker.start()
-        defer { stop.set() }
-        let busy = try XCTUnwrap(browser.idleCPU(seconds: interval))
 
-        XCTAssertGreaterThanOrEqual(quiet, 0)
-        XCTAssertGreaterThan(busy, interval / 5, "a busy thread is in the time")
-        XCTAssertGreaterThanOrEqual(busy, quiet * 2, "and clearly more than the quiet loop")
+        let work = 0.2
+        var hasWorked = false
+        // Runs within the measured time, which does not end before it returns.
+        DispatchQueue.main.async {
+            let done = DispatchSemaphore(value: 0)
+            Thread.detachNewThread {
+                let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                while Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) < work * 1e9 {}
+                done.signal()
+            }
+            done.wait()
+            hasWorked = true
+        }
+        let busy = try XCTUnwrap(browser.idleCPU(seconds: 0.2))
+
+        XCTAssertTrue(hasWorked)
+        // Not all of it: the last moment of a thread may be counted a little later.
+        XCTAssertGreaterThan(busy, work * 0.8, "a busy thread is in the time")
         XCTAssertTrue(browser.endSearch())
     }
 
