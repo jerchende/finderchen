@@ -198,8 +198,9 @@ public final class ReceivingFolder: @unchecked Sendable {
 enum ReceivedLeftover {
     /// An empty one goes; one with something in it gets the first free one of `name`, "`name` 2", … in `folder`,
     /// with an exclusive rename, while it is still the item `identity` names. Off the main thread.
-    static func reveal(_ path: String, identity: Identity, in folder: URL, as name: String) {
-        let companions = Companions()
+    static func reveal(
+        _ path: String, identity: Identity, in folder: URL, as name: String, companions: Companions = Companions()
+    ) {
         guard Identity(path: path) == identity, let inside = OwnTree.names(in: path) else { return }
         if inside.isEmpty, rmdir(path) == 0 { return }
         for number in 1...1000 {

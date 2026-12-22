@@ -119,21 +119,45 @@ final class CompanionTests: XCTestCase {
         }
     }
 
-    /// The old item is on its way out already: it is not put back over the file, and the user is told.
+    /// The old item is in the Trash already and is not put back over the file: the new one lies beside it.
     func testReplaceWhenOneComesInTheLastMoment() throws {
         let f = try fixture()
         try f.write("neu", "x")
         try f.write("alt", "ziel/x")
-        let decider = ScriptedDecider([(.replace, false)], onFailure: { _ in .retry })
+        let decider = ScriptedDecider([(.replace, false)])
         let transfer = f.transfer(.copy, ["x"], to: "ziel", decider: decider)
         transfer.beforeTakingOldName = { [note] _ in try? f.write(note, "ziel/._x") }
         try transfer.prepare()
         let outcome = transfer.run()
-        XCTAssertEqual(decider.failures.map(\.reason), [.taken])
-        XCTAssertEqual(decider.failures.first?.url.lastPathComponent, "._x")
+        XCTAssertEqual(decider.failures, [])
+        XCTAssertNil(outcome.failure)
         XCTAssertEqual(names(outcome), ["x 2"])
         XCTAssertFalse(f.exists("ziel/x"))
         XCTAssertEqual(f.text("Trash/x"), "alt")
+    }
+
+    /// Without a Trash the old item waits beside its name: the user learns what is in the way and where it lies, and
+    /// trying again places the new one.
+    func testReplaceForGoodWhenOneComesInTheLastMoment() throws {
+        for answer in [FailureChoice.retry, .skip] {
+            let f = try fixture()
+            f.trasher = FakeTrasher.unavailable
+            try f.write("neu", "x")
+            try f.write("alt", "ziel/x")
+            let decider = ScriptedDecider([(.replace, false)], allowsDeletion: true, onFailure: { _ in answer })
+            let transfer = f.transfer(.copy, ["x"], to: "ziel", decider: decider)
+            transfer.beforeTakingOldName = { [note] _ in try? f.write(note, "ziel/._x") }
+            try transfer.prepare()
+            let outcome = transfer.run()
+            XCTAssertEqual(decider.failures.map(\.reason), [.taken])
+            XCTAssertEqual(decider.failures.first?.url.lastPathComponent, "._x")
+            XCTAssertEqual(decider.failures.first?.heldAs?.lastPathComponent, "x 2")
+            XCTAssertEqual(names(outcome), answer == .retry ? ["x 3"] : [])
+            XCTAssertEqual(f.text("ziel/x 2"), "alt")
+            XCTAssertEqual(f.text("ziel/x 3"), answer == .retry ? "neu" : nil)
+            XCTAssertEqual(f.text("ziel/._x"), note)
+            XCTAssertEqual(f.partialLeftovers, [])
+        }
     }
 
     func testTheOldItemWaitsUnderAFreeName() throws {
@@ -184,7 +208,23 @@ final class CompanionTests: XCTestCase {
         XCTAssertEqual(f.text("von/x"), "neu")
         XCTAssertEqual(f.text("ziel/x"), "neu")
         XCTAssertFalse(f.exists("von/Ordner"))
-        XCTAssertTrue(f.exists("von/Leer"))
+        XCTAssertEqual(f.text("von/Leer/z"), "neu", "the whole original")
+        // Undo takes the copies away and brings back what left.
+        XCTAssertNil(f.undo(UndoEntry(action: .move(3), steps: outcome.undo)).outcome.failure)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: f.url("ziel").path), [])
+        for name in ["x", "Ordner/y", "Leer/z"] { XCTAssertEqual(f.text("von/" + name), "neu", name) }
+        for name in ["._x", "._Leer"] { XCTAssertEqual(f.text("von/" + name), note) }
+    }
+
+    func testAChildStaysWithItsForeignFile() throws {
+        let f = try fixture()
+        f.isSameVolume = { _, _ in false }
+        try f.write("neu", "von/Ordner/y")
+        let transfer = f.transfer(.move, ["von/Ordner"], to: "ziel", decider: ScriptedDecider())
+        transfer.beforeRemovingOriginals = { [note] _ in try? f.write(note, "von/Ordner/._y") }
+        try transfer.prepare()
+        XCTAssertEqual(transfer.run().keptOriginals, [f.url("von/Ordner")])
+        XCTAssertEqual(f.text("von/Ordner/y"), "neu")
     }
 
     func testAnEmptiedFolderStaysWithItsForeignFile() throws {
@@ -192,7 +232,8 @@ final class CompanionTests: XCTestCase {
         try f.write("neu", "von/Baum/x")
         try f.write("alt", "ziel/Baum/y")
         try f.write(note, "von/._Baum")
-        _ = try f.run(.move, ["von/Baum"], to: "ziel", decider: ScriptedDecider([(.merge, false)]))
+        let outcome = try f.run(.move, ["von/Baum"], to: "ziel", decider: ScriptedDecider([(.merge, false)]))
+        XCTAssertEqual(outcome.keptOriginals.map(\.path), [f.url("von/Baum").path], "said like other originals that stay")
         XCTAssertEqual(f.text("ziel/Baum/x"), "neu")
         XCTAssertTrue(f.exists("von/Baum"))
     }
@@ -241,6 +282,20 @@ final class CompanionTests: XCTestCase {
         let ending = received.finish(giveUp: { _ in false }, as: "Empfangen", trasher: FakeTrasher.unavailable)
         guard case .kept(let folder, _, _, _) = ending else { return XCTFail("\(ending)") }
         XCTAssertEqual(folder.lastPathComponent, "Empfangen 2")
+    }
+
+    /// The same after a crash, when the next start makes the folder visible.
+    func testAReceivedLeftoverGetsTheNextFreeName() throws {
+        let f = try fixture()
+        try f.write("neu", "ziel/.verborgen/a")
+        try f.write(note, "ziel/._Empfangen")
+        let path = f.url("ziel/.verborgen").path
+        ReceivedLeftover.reveal(
+            path, identity: try XCTUnwrap(Identity(path: path)), in: f.url("ziel"), as: "Empfangen",
+            companions: Companions(keepsAttributesInFiles: { _ in true }))
+        XCTAssertEqual(f.text("ziel/Empfangen 2/a"), "neu")
+        XCTAssertFalse(f.exists("ziel/Empfangen"))
+        XCTAssertEqual(f.text("ziel/._Empfangen"), note)
     }
 
     // MARK: - Undo

@@ -314,7 +314,8 @@ final class UndoRun {
         for case .original(let result, let source, let copy, let identity, _, _, let volume) in batch {
             let removal =
                 synced.contains(volume.device)
-                ? OriginalRemover.remove(result, source: source.url, copy: copy, identity: identity, companions: companions) : .none
+                ? OriginalRemover.remove(
+                    result, source: source.url, copy: copy, identity: identity, companions: companions) : .none
             if removal == .all {
                 outcome.moved.append((from: source.url, to: copy.url))
             } else {

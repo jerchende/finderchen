@@ -68,7 +68,8 @@ extension Transfer {
             // A retry finishes the replacement with it while it is unchanged. The failure says where it lies.
             hold = held
             throw FileFailure(
-                url: old.url, reason: (error as? FileFailure)?.reason ?? .changed, heldAs: place.url, newIsPlaced: false)
+                url: inTheWay(of: old), reason: (error as? FileFailure)?.reason ?? .changed, heldAs: place.url,
+                newIsPlaced: false)
         }
         deleteHeld(held)
         return .placed(old)
@@ -81,6 +82,9 @@ extension Transfer {
             return nil
         }
         beforeTakingOldName?(item.target.url)
+        // The name is not to be had again: the new item takes the next free one, and the old one stays where the user
+        // was told it lies.
+        if companions.foreign(of: item.target.path) != nil { return .besideCompanion }
         do {
             try takeName(ready, of: item, at: item.target.path)
         } catch is SourceChanged {
@@ -91,7 +95,7 @@ extension Transfer {
         } catch {
             hold = held
             throw FileFailure(
-                url: item.target.url, reason: (error as? FileFailure)?.reason ?? .other(0), heldAs: held.item.url,
+                url: inTheWay(of: item.target), reason: (error as? FileFailure)?.reason ?? .other(0), heldAs: held.item.url,
                 newIsPlaced: false)
         }
         deleteHeld(held)
@@ -131,6 +135,11 @@ extension Transfer {
                 return
             }
         }
+    }
+
+    /// What a failure to take the name of `old` is about: a "._" file of the user's beside it, or the item itself.
+    private func inTheWay(of old: ItemPath) -> URL {
+        companions.foreign(of: old.path).map { URL(fileURLWithPath: $0, isDirectory: false) } ?? old.url
     }
 
     /// Moves the held item back to its old name while it is still the one moved to the hold. Own: RENAME_EXCL

@@ -272,6 +272,9 @@ extension Transfer {
                         now: trashed, original: old.url, originalPath: old.path, stamp: oldStamp,
                         folder: environment.identity(ofFolderOf: old.path)))
             }
+            // A "._" file of the user's came in this moment: the old item is where it was to go, the new one takes
+            // the next free name.
+            if (error as? FileFailure)?.reason == .taken, companions.foreign(of: old.path) != nil { return .besideCompanion }
             throw error
         }
         if let oldStamp {

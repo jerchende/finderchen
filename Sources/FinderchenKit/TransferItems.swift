@@ -146,7 +146,10 @@ extension Transfer {
     /// Fails while anything is left in it: skipped or kept children, or new ones. The folder also stays when a "._"
     /// file of the user's beside it would go with it.
     func removeEmptied(_ folder: ItemPath, group: Int) {
-        guard companions.foreign(of: folder.path) == nil else { return }
+        guard companions.foreign(of: folder.path) == nil else {
+            if OwnTree.names(in: folder.path)?.isEmpty == true { outcome.keptOriginals.append(folder.url) }
+            return
+        }
         if rmdir(folder.path) == 0, request.kind == .move {
             undoGroups[group].append(.recreateFolder(folder.url, path: folder.path))
         }
