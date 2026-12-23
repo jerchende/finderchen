@@ -17,7 +17,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     public func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = MainMenu.build()
         let services = Services.make(
-            trasher: SystemTrasher(), finder: SystemFinder(), apps: SystemApps(), viewer: SystemFileViewer(),
+            trasher: SystemTrasher(), finder: SystemFinder(willAsk: Self.yieldToReleasePrompt), apps: SystemApps(), viewer: SystemFileViewer(),
             pasteboard: .general)
         // Only here: a question while the app is not in front makes the Dock icon jump once.
         services.dialogs.isAppActive = { NSApp.isActive }
@@ -34,6 +34,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // hint waits for the next start.
         hint.checkAtStart()
         NSApp.activate()
+    }
+
+    /// The system's prompt for the release belongs to another process and comes up without the focus while finderchen
+    /// stays the active app: this lets it come to the front. Not waited for: the prompt appears later than this runs,
+    /// and waiting for the main thread could block the job.
+    private nonisolated static let yieldToReleasePrompt: @Sendable () -> Void = {
+        DispatchQueue.main.async {
+            NSApp.yieldActivation(toApplicationWithBundleIdentifier: "com.apple.SecurityAgent")
+        }
     }
 
     /// The first window, or the ones for what other apps asked to show meanwhile.

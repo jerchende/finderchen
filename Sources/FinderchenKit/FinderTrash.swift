@@ -40,13 +40,19 @@ public struct SystemFinder: FinderTrasher {
     /// How often the real Finder was asked for under XCTest, where nothing is sent.
     static var reachedUnderTests: Int { reached.value }
 
-    public init() {}
+    private let willAsk: @Sendable () -> Void
+
+    /// `willAsk` is called right before a request goes to the Finder, on the thread of `trash`.
+    public init(willAsk: @escaping @Sendable () -> Void = {}) {
+        self.willAsk = willAsk
+    }
 
     public func trash(_ urls: [URL]) -> FinderReply {
         guard !Self.isUnderTests else {
             Self.reached.increment()
             return .failed(code: 0, text: nil)
         }
+        willAsk()
         let start = ProcessInfo.processInfo.systemUptime
         do {
             let reply = try Self.event(for: urls).sendEvent(options: [.waitForReply, .canInteract], timeout: Self.timeLimit)
