@@ -151,19 +151,14 @@ final class OwnTreeTests: XCTestCase {
         let f = try TransferFixture()
         try f.write("bottom", "X" + String(repeating: "/d", count: 300) + "/a.txt")
         try f.write("beside", "X/d/d/b.txt")
-        let next = { () -> Int32 in
-            let fd = dup(0)
-            close(fd)
-            return fd
-        }
-        let free = next()
-        var highest = free
+        var most = 0
 
-        OwnTree.remove(f.url("X").path, created: try identity(f, "X"), isOwn: false) { _ in highest = max(highest, next()) }
+        OwnTree.remove(f.url("X").path, created: try identity(f, "X"), isOwn: false) { _ in most = max(most, openItems(in: f)) }
 
         XCTAssertFalse(f.exists("X"))
-        // Other threads of the test process may open something meanwhile.
-        XCTAssertLessThan(highest - free, 100)
+        XCTAssertGreaterThan(most, 1, "the count sees the open folders")
+        XCTAssertLessThanOrEqual(most, 34, "32 folders, the one around the root, and one just being opened")
+        XCTAssertEqual(openItems(in: f), 0)
     }
 
     func testRemovesFoldersAndFilesThatForbidIt() throws {
@@ -206,4 +201,17 @@ final class OwnTreeTests: XCTestCase {
 
         XCTAssertFalse(f.exists("drop/X"))
     }
+}
+
+/// How many descriptors of this process lead to the folder of the test or something in it. Not the number of the next
+/// free descriptor: that jumps when the rest of the process has gaps in its own.
+func openItems(in f: TransferFixture) -> Int {
+    let folder = "/" + f.url("X").deletingLastPathComponent().lastPathComponent
+    let numbers = ((try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd")) ?? []).compactMap { Int32($0) }
+    return numbers.filter { number in
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(number, F_GETPATH, &buffer) == 0 else { return false }
+        let path = String(cString: buffer)
+        return path.hasSuffix(folder) || path.contains(folder + "/")
+    }.count
 }

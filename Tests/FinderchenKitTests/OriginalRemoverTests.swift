@@ -31,10 +31,14 @@ final class OriginalRemoverTests: XCTestCase {
         try FileManager.default.createDirectory(at: f.url("X/Empty"), withIntermediateDirectories: true)
         XCTAssertEqual(symlink("a.txt", f.url("X/link").path), 0)
 
-        XCTAssertEqual(remove(try copyTree(f), f), .all)
+        let result = try copyTree(f)
+        var most = 0
+        XCTAssertEqual(remove(result, f) { _ in most = max(most, openItems(in: f)) }, .all)
 
+        XCTAssertLessThanOrEqual(most, 2, "the folder around the root and one more")
         XCTAssertFalse(f.exists("X"))
         XCTAssertTrue(f.exists("copy/Sub/Deep/c.txt"))
+        XCTAssertEqual(openItems(in: f), 0)
     }
 
     func testRemovesASingleFile() throws {
