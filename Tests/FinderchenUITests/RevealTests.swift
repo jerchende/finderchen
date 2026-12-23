@@ -176,6 +176,42 @@ final class RevealTests: XCTestCase {
         XCTAssertTrue(s.brought.isEmpty)
     }
 
+    /// The arrow keys go on from the marked file, not through the sidebar.
+    func testTheArrowKeysMoveOnFromTheShownFile() throws {
+        let s = try Setup()
+        let one = try s.scratch.file("a/one.txt")
+        try s.scratch.file("a/two.txt")
+        func pressDown(in window: BrowserWindowController) throws {
+            let down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad], timestamp: 0,
+                windowNumber: window.window?.windowNumber ?? 0, context: nil, characters: down,
+                charactersIgnoringModifiers: down, isARepeat: false, keyCode: 125))
+            window.window?.firstResponder?.keyDown(with: event)
+        }
+        s.manager.reveal([one])
+        waitUntil { self.selection(s.manager.controllers.first) == ["one.txt"] }
+        let window = try XCTUnwrap(s.manager.controllers.first)
+        XCTAssertTrue(window.window?.firstResponder === window.list.table)
+        try pressDown(in: window)
+        XCTAssertEqual(selection(window), ["two.txt"])
+
+        // The window is open already and the focus is in its sidebar.
+        XCTAssertEqual(window.window?.makeFirstResponder(window.sidebar.table), true)
+        s.manager.reveal([one])
+        waitUntil { self.selection(window) == ["one.txt"] }
+        XCTAssertEqual(s.manager.controllers.count, 1)
+        XCTAssertTrue(window.window?.firstResponder === window.list.table)
+        try pressDown(in: window)
+        XCTAssertEqual(selection(window), ["two.txt"])
+    }
+
+    func testANewWindowStartsWithTheFocusInTheList() throws {
+        let s = try Setup()
+        let window = s.window(at: try s.scratch.folder("a"))
+        XCTAssertTrue(window.window?.initialFirstResponder === window.list.table)
+    }
+
     func testEventsInQuickSuccessionShareOneWindow() throws {
         let s = try Setup()
         let one = try s.scratch.file("a/one.txt")

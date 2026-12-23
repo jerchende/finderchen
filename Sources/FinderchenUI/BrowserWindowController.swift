@@ -182,6 +182,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         window.titleVisibility = .hidden
         window.minSize = Self.minimumSize
         window.tabbingMode = .disallowed
+        // Else the system takes the first view that accepts keys, which is the sidebar.
+        window.initialFirstResponder = list.table
         super.init(window: window)
         window.delegate = self
         window.onUserAction = { [weak self] in self?.list.statusBar.userActed() }

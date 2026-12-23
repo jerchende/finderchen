@@ -336,6 +336,8 @@ extension BrowserWindowController {
         pendingNewFolder = nil
         // Also a field that only waits for the list to go on to the next row: that would take the selection again.
         renameSession?.commitAndDetach()
+        // The keys act on what is marked, also when the focus was in the sidebar.
+        window?.makeFirstResponder(list.table)
         // An earlier one that still waits gives way, but what it did not find is still said.
         let missing = (pendingReveal?.missing ?? []) + missing
         pendingReveal = nil
