@@ -384,7 +384,8 @@ final class RevealTests: XCTestCase {
         let new = try s.scratch.file("a/new.txt")
         s.manager.reveal([new, folder.appendingPathComponent("gone.txt")])
         waitUntil { window.pendingReveal?.isReading == true }
-        addTeardownBlock { gate.open() }
+        // Also keeps `s` until the end of the test: its folder goes with it, and most callers do not hold it.
+        addTeardownBlock { withExtendedLifetime(s) { gate.open() } }
         return (s, window, folder, gate)
     }
 
