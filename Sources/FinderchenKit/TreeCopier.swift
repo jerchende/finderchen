@@ -389,7 +389,22 @@ enum OwnTree {
     /// The names in a folder exactly as stored, read completely before anything below it is opened.
     /// `nil` with `errno` set when the folder cannot be read.
     static func names(in folder: String) -> [String]? {
-        guard let directory = opendir(folder) else { return nil }
+        opendir(folder).flatMap(names(from:))
+    }
+
+    /// Through a folder just opened, which stays open: its place in the listing is used up.
+    static func names(in folder: Int32) -> [String]? {
+        let descriptor = fcntl(folder, F_DUPFD_CLOEXEC, 0)
+        guard descriptor >= 0 else { return nil }
+        guard let directory = fdopendir(descriptor) else {
+            close(descriptor)
+            return nil
+        }
+        return names(from: directory)
+    }
+
+    /// Closes `directory`.
+    private static func names(from directory: UnsafeMutablePointer<DIR>) -> [String]? {
         defer {
             let code = errno
             closedir(directory)
@@ -407,40 +422,149 @@ enum OwnTree {
         return errno == 0 ? names : nil
     }
 
+    /// A folder on the way down to what `remove` works on.
+    private struct OpenFolder {
+        let name: String  // in the folder before it
+        var fd: Int32  // -1 while closed
+        var identity: Identity?  // set while closed
+        var names: [String]  // still to remove
+    }
+
+    /// How many folders `remove` holds open at most, besides the one around the root: depth must not use up the
+    /// descriptors of the process.
+    private static let maxOpen = 32
+
     /// Removes a tree, but only while `root` is still the item with the identity it had when it was created or
-    /// agreed to. Never follows links. Inside the root it removes everything, also an item another program put
-    /// into it meanwhile. `isOwn`: a tree finderchen created (a copy, a partial), whose locks and access lists are
-    /// taken away too. Otherwise flags stay, and a file's access list is only cleared when no other link shares it.
-    static func remove(_ root: String, created: Identity, isOwn: Bool) {
-        guard Identity(path: root) == created else { return }
-        var pending: [(path: String, emptied: Bool)] = [(root, false)]
-        while let (path, emptied) = pending.popLast() {
-            if emptied {
-                if rmdir(path) != 0 {
-                    clearACL(path)
-                    rmdir(path)
-                }
+    /// agreed to. Never follows links: only the path of the folder around the root is resolved, once. From there
+    /// every step takes one name in an open folder, so a folder that someone swaps for a link meanwhile leads nowhere
+    /// else. Inside the root it removes everything, also an item another program put into it meanwhile. `isOwn`: a
+    /// tree finderchen created (a copy, a partial), whose locks and access lists are taken away too. Otherwise flags
+    /// stay, and a file's access list is only cleared when no other link shares it.
+    /// For tests only: `afterLook` runs with the name of each item between the look at it and its removal, to stage a
+    /// race; `listing` stands in for a file server that lists what it likes.
+    static func remove(
+        _ root: String, created: Identity, isOwn: Bool, afterLook: ((String) -> Void)? = nil,
+        listing: (Int32) -> [String]? = { names(in: $0) }
+    ) {
+        guard let rootName = root.utf8.split(separator: UInt8(ascii: "/")).last else { return }
+        let around = UndoCheck.folder(of: root)
+        var start = open(around, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        if start < 0 { start = open(around, O_SEARCH | O_CLOEXEC) }  // a folder that may only be written
+        guard start >= 0 else { return }
+        var folders = [OpenFolder(name: "", fd: start, names: [String(decoding: rootName, as: UTF8.self)])]
+        defer { for folder in folders where folder.fd >= 0 { close(folder.fd) } }
+        while let last = folders.indices.last {
+            let parent = folders[last].fd
+            guard let name = folders[last].names.popLast() else {
+                guard last > 0 else { return }
+                let emptied = folders.removeLast()
+                if folders[last - 1].fd < 0 { reopen(&folders[last - 1], from: emptied.fd) }
+                close(emptied.fd)
+                // Moved out of its folder meanwhile: there is no safe way back up, the rest stays.
+                guard folders[last - 1].fd >= 0 else { return }
+                unlinkat(folders[last - 1].fd, emptied.name, AT_REMOVEDIR)
                 continue
             }
+            // A file server may list "../x" or "link/x", which would lead out of the open folder. Such an entry stays,
+            // and with it the folders around it.
+            guard !name.utf8.contains(UInt8(ascii: "/")) else { continue }
             var info = stat()
-            guard lstat(path, &info) == 0 else { continue }
-            if isOwn, info.st_flags != 0 { lchflags(path, 0) }
-            if info.st_mode & S_IFMT == S_IFDIR {
-                fchmodat(AT_FDCWD, path, 0o700, AT_SYMLINK_NOFOLLOW)
-                clearACL(path)  // a "deny delete" entry would keep its children
-                pending.append((path, true))
-                for name in names(in: path) ?? [] { pending.append((path + "/" + name, false)) }
-            } else if unlink(path) != 0, isOwn || info.st_nlink <= 1 {
-                clearACL(path)
-                unlink(path)
+            guard fstatat(parent, name, &info, AT_SYMLINK_NOFOLLOW) == 0, last > 0 || Identity(info) == created else {
+                continue
+            }
+            afterLook?(name)
+            if info.st_mode & S_IFMT != S_IFDIR {
+                removeFile(name, in: parent, info: info, isOwn: isOwn)
+            } else if let fd = openFolder(name, in: parent, info: info, isOwn: isOwn) {
+                folders.append(OpenFolder(name: name, fd: fd, names: listing(fd) ?? []))
+                // Never the folder around the root: it may not be readable, and then could not be opened again.
+                if last + 1 - maxOpen > 0 { suspend(&folders[last + 1 - maxOpen]) }
+            } else {
+                unlinkat(parent, name, AT_REMOVEDIR)  // works for an empty one that may not be looked into
             }
         }
     }
 
-    private static func clearACL(_ path: String) {
-        guard let empty = acl_init(0) else { return }
-        defer { acl_free(UnsafeMutableRawPointer(empty)) }
-        acl_set_link_np(path, ACL_TYPE_EXTENDED, empty)
+    private static func removeFile(_ name: String, in parent: Int32, info: stat, isOwn: Bool) {
+        if isOwn, info.st_flags != 0 { clearFlags(name, in: parent) }
+        if unlinkat(parent, name, 0) != 0, isOwn || info.st_nlink <= 1 {
+            clearACL(name, in: parent)
+            unlinkat(parent, name, 0)
+        }
+    }
+
+    /// Opens the folder `info` was read of, and makes sure through its descriptor that it can be emptied. `nil` also
+    /// when something else has its name by now.
+    private static func openFolder(_ name: String, in parent: Int32, info: stat, isOwn: Bool) -> Int32? {
+        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        var fd = openat(parent, name, flags)
+        if fd < 0, errno == EACCES || errno == EPERM {
+            // Its own rights keep it closed, and without a descriptor they can only be changed by name.
+            if isOwn, info.st_flags != 0 { clearFlags(name, in: parent) }
+            fchmodat(parent, name, 0o700, AT_SYMLINK_NOFOLLOW)
+            clearACL(name, in: parent)
+            fd = openat(parent, name, flags)
+        }
+        guard fd >= 0 else { return nil }
+        var own = stat()
+        guard fstat(fd, &own) == 0, Identity(own) == Identity(info) else {
+            close(fd)
+            return nil
+        }
+        if isOwn, own.st_flags != 0 { fchflags(fd, 0) }
+        fchmod(fd, 0o700)
+        if let empty = acl_init(0) {  // a "deny delete" entry would keep its children
+            acl_set_fd_np(fd, empty, ACL_TYPE_EXTENDED)
+            acl_free(UnsafeMutableRawPointer(empty))
+        }
+        return fd
+    }
+
+    /// Closes a folder that is far up, remembering which one it is.
+    private static func suspend(_ folder: inout OpenFolder) {
+        var info = stat()
+        guard fstat(folder.fd, &info) == 0 else { return }  // stays open
+        folder.identity = Identity(info)
+        close(folder.fd)
+        folder.fd = -1
+    }
+
+    /// Opens a suspended folder again from the one inside it, unless that one lies in another folder by now.
+    private static func reopen(_ folder: inout OpenFolder, from inside: Int32) {
+        let fd = openat(inside, "..", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return }
+        var info = stat()
+        guard fstat(fd, &info) == 0, Identity(info) == folder.identity else {
+            close(fd)
+            return
+        }
+        folder.fd = fd
+    }
+
+    /// `lchflags` for a name in an open folder.
+    private static func clearFlags(_ name: String, in folder: Int32) {
+        var list = attrlist()
+        list.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        list.commonattr = attrgroup_t(ATTR_CMN_FLAGS)
+        var none: UInt32 = 0
+        setattrlistat(folder, name, &list, &none, MemoryLayout<UInt32>.size, UInt32(FSOPT_NOFOLLOW))
+    }
+
+    /// `acl_set_link_np` with an empty list for a name in an open folder.
+    private static func clearACL(_ name: String, in folder: Int32) {
+        struct Value {
+            var reference = attrreference_t()
+            var security = kauth_filesec()  // no entries
+        }
+        var list = attrlist()
+        list.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        list.commonattr = attrgroup_t(ATTR_CMN_EXTENDED_SECURITY)
+        var value = Value()
+        value.security.fsec_magic = UInt32(KAUTH_FILESEC_MAGIC)
+        value.reference.attr_dataoffset = Int32(MemoryLayout<attrreference_t>.size)
+        // Up to where the entries would begin; the kernel refuses any other length for a list without entries.
+        value.reference.attr_length = UInt32(MemoryLayout<kauth_filesec>.offset(of: \.fsec_acl.acl_ace)!)
+        setattrlistat(folder, name, &list, &value, MemoryLayout<Value>.size, UInt32(FSOPT_NOFOLLOW))
     }
 }
 
