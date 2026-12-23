@@ -26,13 +26,26 @@ final class MountedVolumeTests: XCTestCase {
         // The folder it is mounted in goes with `f`, so only after the image.
         defer { withExtendedLifetime(f) { image.cleanup() } }
         try f.write("precious", "dst/X/volume/b.txt")
-        let decider = ScriptedDecider([(.replace, false)], allowsDeletion: true, onFailure: { _ in .skip })
+        let refusing = ScriptedDecider([(.replace, false)], allowsDeletion: true, onFailure: { _ in .skip })
 
-        _ = try f.run(.copy, ["src/X"], to: "dst", decider: decider)
+        _ = try f.run(.copy, ["src/X"], to: "dst", decider: refusing)
 
-        let places = ["dst/X", "dst/X 2"].filter { f.text($0 + "/volume/b.txt") == "precious" }
-        XCTAssertEqual(places.count, 1, "the volume keeps its file, wherever the old folder lies")
-        XCTAssertEqual(places.compactMap { f.text($0 + "/a.txt") }, ["old"], "nothing beside it is deleted either")
+        XCTAssertEqual(refusing.failures.map(\.reason), [.mountedVolume])
+        XCTAssertEqual(refusing.failures.first?.url.lastPathComponent, "volume")
+        XCTAssertEqual(f.text("dst/X/a.txt"), "old", "nothing is deleted or moved")
+        XCTAssertEqual(f.text("dst/X/volume/b.txt"), "precious")
+        XCTAssertFalse(f.exists("dst/X 2"))
+        XCTAssertFalse(f.exists("dst/X/new.txt"))
+
+        image.cleanup()
+        XCTAssertFalse(image.isAttached)
+        let agreeing = ScriptedDecider([(.replace, false)], allowsDeletion: true)
+        _ = try f.run(.copy, ["src/X"], to: "dst", decider: agreeing)
+
+        XCTAssertEqual(agreeing.failures, [])
+        XCTAssertEqual(f.text("dst/X/new.txt"), "new")
+        XCTAssertFalse(f.exists("dst/X/a.txt"))
+        XCTAssertFalse(f.exists("dst/X 2"))
     }
 
     func testAMountedVolumeIsAnObstacle() throws {

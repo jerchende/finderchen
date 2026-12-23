@@ -39,12 +39,14 @@ extension Transfer {
     func replaceForGood(_ item: PlannedItem, expected: Identity, with ready: Ready, hold: inout Hold?) throws -> Placement {
         let old = item.target
         guard let agreed = AgreedItem(old), agreed.identity == expected else { return lookAgain(old) }
+        try requireNoVolume(in: old)
         guard decider.confirmPermanentDeletion(of: [old.url]) else { return .skipped }
         // The dialog took its time. First the new item: another one at its path is looked at afresh, and the
         // old item is neither held nor deleted for it. Then the old one: only what was shown may go.
         try requireSource(ready, of: item)
         guard agreed.matches(old, sameIdentity: true) else { return lookAgain(old) }
         if companions.foreign(of: old.path) != nil { return .besideCompanion }
+        try requireNoVolume(in: old)
 
         let isFolder = agreed.isFolder
         let holdName = FileNames.numberedName(of: item.name, isFolder: isFolder) {
@@ -73,6 +75,12 @@ extension Transfer {
         }
         deleteHeld(held)
         return .placed(old)
+    }
+
+    /// Before anything moves: a folder a volume is mounted in is not deleted anyway, and once it has another name the
+    /// system no longer finds the volume to eject it.
+    private func requireNoVolume(in old: ItemPath) throws {
+        if let obstacle = FileChecks.deletionObstacle(in: old.path), obstacle.reason == .mountedVolume { throw obstacle }
     }
 
     /// After a retry: places the new item and deletes the held one as agreed, while it is unchanged. `nil` when
