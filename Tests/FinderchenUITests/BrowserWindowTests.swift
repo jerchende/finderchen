@@ -346,7 +346,8 @@ final class BrowserWindowTests: XCTestCase {
         XCTAssertEqual(alert.messageText, "„Bericht.pdf“ startet ein Programm.")
         XCTAssertTrue(alert.informativeText.contains("„x\u{FFFD}.app“"))
         XCTAssertEqual(alert.buttons.map(\.title), [Strings.cancel, Strings.openAnyway])
-        XCTAssertEqual(alert.buttons.first?.keyEquivalent, "\u{1B}", "the system gives it Escape")
+        // The system gives "Abbrechen" Escape where it speaks German, else Return.
+        XCTAssertTrue(["\u{1B}", "\r"].contains(alert.buttons.first?.keyEquivalent))
         XCTAssertNotEqual(alert.buttons.last?.keyEquivalent, "\r", "Return starts nothing")
     }
 
