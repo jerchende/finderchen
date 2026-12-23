@@ -526,9 +526,11 @@ extension Strings {
     }
 
     /// finderchen may not control the Finder; the pane names as in the system settings of macOS 26 and 27.
+    /// The entry is missing there when macOS never asked, as after the app was replaced while it ran.
     static func finderNotAllowed(_ urls: [URL]) -> String {
         "\(notDeleted(urls)): Dir fehlen die Rechte, und finderchen darf den Finder nicht darum bitten. "
-            + "Erlauben kannst du es in den Systemeinstellungen unter „Datenschutz & Sicherheit“ → „Automation“ → „finderchen“ → „Finder“."
+            + "Erlauben kannst du es in den Systemeinstellungen unter „Datenschutz & Sicherheit“ → „Automation“ → „finderchen“ → „Finder“. "
+            + "Steht finderchen dort nicht, beende es und starte es neu."
     }
 
     /// The Finder could not either; `reason` is the Finder's own text, when it gave one.

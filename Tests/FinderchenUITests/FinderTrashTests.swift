@@ -93,7 +93,8 @@ final class FinderTrashTests: XCTestCase {
         XCTAssertEqual(
             s.message,
             "„Root.app“ wurde nicht gelöscht: Dir fehlen die Rechte, und finderchen darf den Finder nicht darum bitten. "
-                + "Erlauben kannst du es in den Systemeinstellungen unter „Datenschutz & Sicherheit“ → „Automation“ → „finderchen“ → „Finder“.")
+                + "Erlauben kannst du es in den Systemeinstellungen unter „Datenschutz & Sicherheit“ → „Automation“ → „finderchen“ → „Finder“. "
+                + "Steht finderchen dort nicht, beende es und starte es neu.")
     }
 
     func testWhenTheFinderFailsTooTheMessageSaysSoWithItsReason() throws {
