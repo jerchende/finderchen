@@ -2,16 +2,19 @@ import Darwin
 import Foundation
 
 /// The end of a move across volumes: the originals go only once the copy has its final name and is on the
-/// disk, and only what is still exactly what was copied. Never deletes recursively.
+/// disk, and only what is still exactly what was copied. Never deletes recursively, and never follows a link on the way
+/// to an original: a folder that someone swaps for one meanwhile leads nowhere else.
 enum OriginalRemover {
     enum Removal {
         case all, some, none
     }
 
     /// `copy` is the placed copy of the original at `source` with the identity it had right after it was
-    /// placed; its volume is synced.
+    /// placed; its volume is synced. `afterLook` is for tests only: it runs with the path of each original right
+    /// before that is removed, to stage a race.
     static func remove(
-        _ result: CopyResult, source: URL, copy: ItemPath, identity: Identity?, companions: Companions
+        _ result: CopyResult, source: URL, copy: ItemPath, identity: Identity?, companions: Companions,
+        afterLook: ((String) -> Void)? = nil
     ) -> Removal {
         // Something below was not copied: the whole original stays.
         guard result.skipped.isEmpty, let identity, Identity(path: copy.path) == identity else { return .none }
@@ -20,6 +23,7 @@ enum OriginalRemover {
         let volume = UndoCheck.folder(of: source.path)
         guard companions.foreign(of: source.path, volume: volume) == nil else { return .none }
         let root = Array(source.path.utf8)
+        let folders = OriginalFolders(root: source.path)
         var removed = false
         var kept = false
         // Children before their folders. Folder dates change as children go, so `rmdir` is their only check.
@@ -29,26 +33,100 @@ enum OriginalRemover {
                 continue
             }
             errno = 0
-            let gone = entry.isFolder ? rmdir(entry.source.path) == 0 : unlinkIfCopied(entry, root: root, copy: copy)
+            let gone = remove(entry, root: root, in: folders, copy: copy, afterLook: afterLook)
             // Already gone counts as gone: on ExFAT a file takes its "._" companion with it.
             if gone || errno == ENOENT { removed = true } else { kept = true }
         }
         return !kept ? .all : removed ? .some : .none
     }
 
-    /// Unlinks an original file that is unchanged and whose place in the copy still holds something of its
+    /// Removes an emptied folder, or a file that is unchanged and whose place in the copy still holds something of its
     /// kind and size: a copy that lost a child since it was made keeps that child's original.
-    private static func unlinkIfCopied(_ entry: CopiedEntry, root: [UInt8], copy: ItemPath) -> Bool {
-        guard let info = FileChecks.info(entry.source) else { return false }  // ENOENT: gone already
+    private static func remove(
+        _ entry: CopiedEntry, root: [UInt8], in folders: OriginalFolders, copy: ItemPath, afterLook: ((String) -> Void)?
+    ) -> Bool {
         let path = Array(entry.source.path.utf8)
-        guard FileStamp(info) == entry.stamp, path.starts(with: root),
-            let counterpart = FileChecks.info(copy.url.path + String(decoding: path[root.count...], as: UTF8.self)),
+        guard path.starts(with: root) else { return false }
+        let below = path[root.count...]
+        guard let (folder, name) = folders.open(below) else { return false }  // ENOENT: gone already
+        if entry.isFolder {
+            afterLook?(entry.source.path)
+            errno = 0
+            return unlinkat(folder, name, AT_REMOVEDIR) == 0
+        }
+        var info = stat()
+        guard fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { return false }  // ENOENT: gone already
+        guard FileStamp(info) == entry.stamp,
+            let counterpart = FileChecks.info(copy.url.path + String(decoding: below, as: UTF8.self)),
             counterpart.st_mode & S_IFMT == info.st_mode & S_IFMT, counterpart.st_size == info.st_size
         else {
             errno = 0  // kept, whatever the look at the copy said
             return false
         }
-        return unlink(entry.source.path) == 0
+        afterLook?(entry.source.path)
+        errno = 0
+        return unlinkat(folder, name, 0) == 0
+    }
+}
+
+/// Opens the folders the originals lie in. Only the path of the folder around the root is resolved, once; from there
+/// it goes down name by name without following a link.
+private final class OriginalFolders {
+    private let rootName: String
+    private let around: Int32
+    private let aroundError: Int32
+    /// The folder opened last, below the one around the root. One at a time: some file servers do not remove a folder
+    /// that is still open.
+    private var current: (names: [String], fd: Int32)?
+
+    init(root: String) {
+        rootName = (root as NSString).lastPathComponent
+        let path = UndoCheck.folder(of: root)
+        var fd = Darwin.open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        if fd < 0 { fd = Darwin.open(path, O_SEARCH | O_CLOEXEC) }  // a folder that may only be written
+        around = fd
+        aroundError = fd < 0 ? errno : 0
+    }
+
+    deinit {
+        closeCurrent()
+        if around >= 0 { close(around) }
+    }
+
+    /// The open folder and the name in it of the item at `below`, the part of its path after the root. `nil` with
+    /// `errno` set when there is no safe way to it. The folder stays open until the next call.
+    func open(_ below: ArraySlice<UInt8>) -> (folder: Int32, name: String)? {
+        guard around >= 0 else {
+            errno = aroundError
+            return nil
+        }
+        var names = [rootName] + below.split(separator: UInt8(ascii: "/")).map { String(decoding: $0, as: UTF8.self) }
+        // A file server may list "../x", which would lead out of the tree.
+        guard below.isEmpty || below.first == UInt8(ascii: "/"), !names.contains(".."), let name = names.popLast() else {
+            errno = EINVAL
+            return nil
+        }
+        if let current, current.names == names { return (current.fd, name) }
+        closeCurrent()
+        var folder = around
+        for step in names {
+            var next = openat(folder, step, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            if next < 0, errno == EACCES || errno == EPERM { next = openat(folder, step, O_SEARCH | O_NOFOLLOW | O_CLOEXEC) }
+            let code = errno
+            if folder != around { close(folder) }
+            guard next >= 0 else {
+                errno = code
+                return nil
+            }
+            folder = next
+        }
+        if folder != around { current = (names, folder) }
+        return (folder, name)
+    }
+
+    private func closeCurrent() {
+        if let current { close(current.fd) }
+        current = nil
     }
 }
 
