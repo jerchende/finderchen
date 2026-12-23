@@ -472,7 +472,9 @@ final class UnpackJobTests: XCTestCase {
         }
         for job in [f.unpackJob(["ort/a.zip"]), f.packJob(["ort/a.txt"])] {
             let outcome = try f.finish(job, between: lock)
-            XCTAssertEqual(try runTool("/bin/chmod", ["-R", "-N", folder]).status, 0)
+            // Each by name: since macOS 27.3.1 `chmod -R` gives up at a folder it may not read.
+            let inside = try FileManager.default.contentsOfDirectory(atPath: folder).map { folder + "/" + $0 }
+            XCTAssertEqual(try runTool("/bin/chmod", ["-N", folder] + inside).status, 0)
             XCTAssertEqual(outcome.failure?.reason, .noPermission)
             XCTAssertEqual(outcome.leftovers.map { "/ort/" + $0.lastPathComponent }, f.partialLeftovers)
             XCTAssertEqual(f.partialLeftovers.count, 1)
