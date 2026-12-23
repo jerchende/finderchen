@@ -318,6 +318,38 @@ final class BrowserWindowTests: XCTestCase {
         XCTAssertTrue(log.urls.isEmpty)
     }
 
+    func testAsksOnlyAboutWhatStartsCodeUnseen() throws {
+        let scratch = try Scratch()
+        let a = try scratch.folder("a")
+        for name in ["Bericht.pdf", "note.txt"] { try scratch.file("a/" + name) }
+        let log = OpenerLog()
+        var services = try testServices(scratch, opened: log)
+        services.launchCheck = { items, answer in
+            answer(items.map { $0.lastPathComponent == "Bericht.pdf" ? .leads(to: "x.app") : nil })
+        }
+        let window = controller(at: a, services)
+        var asked: [DisguisedItem] = []
+        var proceed: (() -> Void)?
+        window.confirmDisguised = { asked = $0; proceed = $1 }
+
+        window.open(window.model.rows, newWindow: false)
+
+        XCTAssertEqual(log.urls.map(\.lastPathComponent), ["note.txt"], "the harmless one does not wait")
+        XCTAssertEqual(asked.map(\.disguise), [.leads(to: "x.app")])
+        proceed?()
+        XCTAssertEqual(log.urls.map(\.lastPathComponent), ["note.txt", "Bericht.pdf"])
+    }
+
+    func testTheQuestionNamesTheTargetAndReturnCancels() {
+        let item = DisguisedItem(url: URL(fileURLWithPath: "/a/Bericht.pdf"), disguise: .leads(to: "x\n.app"))
+        let alert = DisguiseConfirmation.alert([item])
+        XCTAssertEqual(alert.messageText, "„Bericht.pdf“ startet ein Programm.")
+        XCTAssertTrue(alert.informativeText.contains("„x\u{FFFD}.app“"))
+        XCTAssertEqual(alert.buttons.map(\.title), [Strings.cancel, Strings.openAnyway])
+        XCTAssertEqual(alert.buttons.first?.keyEquivalent, "\u{1B}", "the system gives it Escape")
+        XCTAssertNotEqual(alert.buttons.last?.keyEquivalent, "\r", "Return starts nothing")
+    }
+
     func testTenItemsOpenWithoutAsking() throws {
         let scratch = try Scratch()
         let a = try scratch.folder("a")

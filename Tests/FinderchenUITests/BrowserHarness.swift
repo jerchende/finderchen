@@ -237,6 +237,7 @@ func testServices(
         apps: apps, viewer: viewer, pasteboard: scratch.pasteboard(), app: app, bundleID: bundleID)
     services.home = try scratch.folder("home")
     services.opener = { opened.urls.append($0) }
+    services.launchCheck = { items, answer in answer(items.map { _ in nil }) }
     services.openWith = { opened.with.append(($0, $1)) }
     services.chooseApp = { _, answer in answer(nil) }
     services.chooseFolder = { _, answer in answer(nil) }

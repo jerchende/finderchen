@@ -40,7 +40,26 @@ extension BrowserWindowController {
             return
         }
         for folder in folders { requestNewWindow(shown(folder)) }
-        for item in items where item.kind != .folder { services.opener(item.url(in: base)) }
+        openFiles(items.filter { $0.kind != .folder }.map { $0.url(in: base) })
+    }
+
+    /// Opens files and packages; asks first about those that would start code their rows do not show. The others do not
+    /// wait for the answer, and open also when the window is closed meanwhile.
+    private func openFiles(_ files: [URL]) {
+        guard !files.isEmpty else { return }
+        services.launchCheck(files) { [weak self, services] found in
+            var disguised: [DisguisedItem] = []
+            for (file, disguise) in zip(files, found) {
+                if let disguise { disguised.append(DisguisedItem(url: file, disguise: disguise)) } else { services.opener(file) }
+            }
+            guard !disguised.isEmpty else { return }
+            let proceed = { for item in disguised { services.opener(item.url) } }
+            if let confirm = self?.confirmDisguised {
+                confirm(disguised, proceed)
+            } else {
+                DisguiseConfirmation.ask(disguised, on: self?.window, proceed: proceed)
+            }
+        }
     }
 
     /// The entries of the context menu of the list.

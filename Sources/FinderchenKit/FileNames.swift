@@ -7,6 +7,21 @@ public enum NameProblem: Error, Equatable {
 /// Name rules for rename, copy and paste. Whether a name is taken is decided by the caller's
 /// file system, so nothing here folds case or Unicode.
 public enum FileNames {
+    /// `shown` for a row: line breaks, control characters and the characters that turn the direction of the text around
+    /// become "\u{FFFD}", so that a name cannot hide its extension. The marks that Hebrew and Arabic names use stay.
+    public static func displayed(_ name: String) -> String {
+        let text = shown(name)
+        guard text.unicodeScalars.contains(where: misleads) else { return text }
+        return String(String.UnicodeScalarView(text.unicodeScalars.map { misleads($0) ? "\u{FFFD}" : $0 }))
+    }
+
+    private static func misleads(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0..<0x20, 0x7F..<0xA0, 0x2028, 0x2029, 0x202A...0x202E, 0x2066...0x2069: true
+        default: false
+        }
+    }
+
     /// Splits off the extension, including its dot. Folders and names without a usable
     /// extension (leading dot only, trailing dot, space after the dot) stay whole.
     public static func split(_ name: String, isFolder: Bool) -> (base: String, ext: String) {

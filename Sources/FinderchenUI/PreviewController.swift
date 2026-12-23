@@ -86,7 +86,7 @@ final class PreviewController: NSObject, QLPreviewPanelDataSource, QLPreviewPane
         }
 
         var previewItemURL: URL! { url }
-        var previewItemTitle: String! { file.displayName }
+        var previewItemTitle: String! { FileNames.displayed(file.displayName) }
     }
 
     var panel: PreviewPanel

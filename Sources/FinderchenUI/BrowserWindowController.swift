@@ -75,6 +75,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     var presentSheet: ((NSAlert) -> Void)?
     /// Asks before many items open at once and calls `proceed` on "Öffnen"; tests replace it.
     var confirmOpening: ((_ count: Int, _ proceed: @escaping () -> Void) -> Void)?
+    /// Asks before something opens that starts code its row does not show, and calls `proceed` on "Trotzdem öffnen";
+    /// tests replace it.
+    var confirmDisguised: ((_ found: [DisguisedItem], _ proceed: @escaping () -> Void) -> Void)?
     /// The same question for archives that go to the default program; it must be answered, with no as well.
     var confirmOpeningArchives: ((_ count: Int, _ answer: @escaping (Bool) -> Void) -> Void)?
     /// Brings the window to the front before the preview opens from its menu; tests replace it.

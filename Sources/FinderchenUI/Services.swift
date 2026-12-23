@@ -38,6 +38,14 @@ struct Services {
     var ownBundleID: String?
     /// Opens a file or package with its application.
     var opener: (URL) -> Void = Opener.open
+    /// Which of the items would start code that their rows do not show, in the same order; answers later, on the main
+    /// thread. Tests answer at once.
+    var launchCheck: (_ items: [URL], _ answer: @escaping @MainActor ([LaunchCheck.Disguise?]) -> Void) -> Void = { items, answer in
+        DispatchQueue.global(qos: .userInitiated).async {
+            let found = items.map(LaunchCheck.disguise)
+            DispatchQueue.main.async { MainActor.assumeIsolated { answer(found) } }
+        }
+    }
     /// Opens files with the application the user chose.
     var openWith: ([URL], URL) -> Void = Opener.open(_:with:)
     /// Asks the user for an application, as a sheet of the window; `nil` when the user cancels.

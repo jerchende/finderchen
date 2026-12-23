@@ -177,6 +177,7 @@ final class IconProvider {
         switch item.kind {
         case .folder: name = "\0folder"
         case .package where ext.isEmpty: name = "\0package"
+        case _ where FileKinds.isProgram(item): name = "\0program"
         case _ where ext.isEmpty: name = "\0file"
         default: name = ext
         }
@@ -186,6 +187,7 @@ final class IconProvider {
         switch name {
         case "\0folder": source = NSWorkspace.shared.icon(for: .folder)
         case "\0package": source = NSWorkspace.shared.icon(for: .package)
+        case "\0program": source = NSWorkspace.shared.icon(for: .unixExecutable)
         case "\0file": source = NSWorkspace.shared.icon(for: .data)
         default: source = NSWorkspace.shared.icon(for: UTType(filenameExtension: ext) ?? .data)
         }

@@ -80,7 +80,7 @@ final class FileRowView: NSTableRowView {
     override func accessibilityLabel() -> String? {
         guard let item else { return nil }
         return Strings.accessibilityRow(
-            name: FileNames.shown(item.displayName),
+            name: FileNames.displayed(item.displayName),
             modified: Formatters.date(item.modified, now: Date()),
             size: Formatters.size(item.size),
             kind: FileKinds.name(for: item),
@@ -193,10 +193,10 @@ final class NameCellView: DrawnCellView {
                 self.needsDisplay = true
             }
         }
-        isLink = item.isSymlink
+        isLink = item.isSymlink || item.isAlias
         dimmed = item.isHidden || cut
         // A ":" on disk reads "/", as in the field in which the name is edited.
-        text = FileNames.shown(item.displayName)
+        text = FileNames.displayed(item.displayName)
         if !filter.isEmpty, let range = matchRange(of: filter, in: text) {
             highlight = NSRange(range, in: text)
         } else {

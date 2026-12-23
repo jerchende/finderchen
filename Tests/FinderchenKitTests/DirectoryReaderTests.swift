@@ -52,6 +52,32 @@ final class DirectoryReaderTests: XCTestCase {
         XCTAssertEqual(byName["flagged"]?.isHidden, true)
     }
 
+    func testAliasesAndProgramsAreKnown() throws {
+        let temp = try TempFolder()
+        for name in ["tool", "a.txt", "README", "plain"] { try temp.file(name) }
+        for name in ["tool", "a.txt", "README"] { XCTAssertEqual(chmod(temp.url.appendingPathComponent(name).path, 0o755), 0) }
+        XCTAssertEqual(symlink("tool", temp.url.appendingPathComponent("link.pdf").path), 0)
+        let data = try temp.url.appendingPathComponent("a.txt").bookmarkData(
+            options: .suitableForBookmarkFile, includingResourceValuesForKeys: nil, relativeTo: nil)
+        try URL.writeBookmarkData(data, to: temp.url.appendingPathComponent("alias.pdf"))
+
+        let items = Dictionary(uniqueKeysWithValues: try DirectoryReader.read(temp.url).map { ($0.name, $0) })
+
+        XCTAssertEqual(items.values.filter(\.isAlias).map(\.name), ["alias.pdf"])
+        XCTAssertEqual(Set(items.values.filter(\.isExecutable).map(\.name)), ["tool", "a.txt", "README"])
+        XCTAssertEqual(Set(items.values.filter { FileKinds.name(for: $0) == "Alias" }.map(\.name)), ["alias.pdf", "link.pdf"])
+        XCTAssertEqual(items.values.filter(FileKinds.isProgram).map(\.name), ["tool"])
+        XCTAssertEqual(items["tool"].map(FileKinds.name), "Programm")
+    }
+
+    func testNamesOfRowsCannotHideTheirExtension() {
+        XCTAssertEqual(FileNames.displayed("Rechnung.pdf\n.app"), "Rechnung.pdf\u{FFFD}.app")
+        XCTAssertEqual(FileNames.displayed("a\u{202E}fdp.app"), "a\u{FFFD}fdp.app")
+        for name in ["\u{05D7}\u{05E9}\u{200F}.7z", "Übersicht 1:2.txt", "👨‍👩‍👧.png"] {
+            XCTAssertEqual(FileNames.displayed(name), FileNames.shown(name))
+        }
+    }
+
     func testReadsMoreThanOneBuffer() throws {
         let temp = try TempFolder()
         for index in 0..<5000 {

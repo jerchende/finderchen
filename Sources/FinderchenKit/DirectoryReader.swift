@@ -45,7 +45,12 @@ public enum DirectoryReader {
         request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
         request.commonattr = attrgroup_t(ATTR_CMN_RETURNED_ATTRS) | attrgroup_t(ATTR_CMN_ERROR)
             | attrgroup_t(ATTR_CMN_NAME) | attrgroup_t(ATTR_CMN_OBJTYPE) | attrgroup_t(ATTR_CMN_MODTIME)
-            | attrgroup_t(ATTR_CMN_FLAGS) | attrgroup_t(ATTR_CMN_FILEID)
+            | attrgroup_t(ATTR_CMN_ACCESSMASK) | attrgroup_t(ATTR_CMN_FLAGS) | attrgroup_t(ATTR_CMN_FILEID)
+        // Only for the alias flag. A file server may have to open every file for it.
+        var volume = statfs()
+        if fstatfs(fd, &volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0 {
+            request.commonattr |= attrgroup_t(ATTR_CMN_FNDRINFO)
+        }
         request.dirattr = attrgroup_t(ATTR_DIR_MOUNTSTATUS)
         request.fileattr = attrgroup_t(ATTR_FILE_DATALENGTH)
 
@@ -95,6 +100,16 @@ public enum DirectoryReader {
             raw.modified = date(entry.loadUnaligned(fromByteOffset: offset, as: timespec.self))
             offset += MemoryLayout<timespec>.size
         }
+        if common & attrgroup_t(ATTR_CMN_FNDRINFO) != 0 {
+            // `FileInfo`: type, creator, then the Finder flags, big-endian.
+            let flags = UInt16(bigEndian: entry.loadUnaligned(fromByteOffset: offset + 8, as: UInt16.self))
+            raw.isAlias = flags & 0x8000 != 0  // kIsAlias
+            offset += 32
+        }
+        if common & attrgroup_t(ATTR_CMN_ACCESSMASK) != 0 {
+            raw.mode = entry.loadUnaligned(fromByteOffset: offset, as: UInt32.self)
+            offset += 4
+        }
         if common & attrgroup_t(ATTR_CMN_FLAGS) != 0 {
             raw.flags = entry.loadUnaligned(fromByteOffset: offset, as: UInt32.self)
             offset += 4
@@ -143,6 +158,7 @@ public enum DirectoryReader {
                 case S_IFLNK: raw.type = UInt32(VLNK.rawValue)
                 default: raw.type = 0
                 }
+                raw.mode = UInt32(info.st_mode)
                 raw.flags = info.st_flags
                 raw.fileID = info.st_ino
                 raw.size = Int64(info.st_size)
@@ -174,6 +190,8 @@ public enum DirectoryReader {
         var name = ""
         var type: UInt32 = 0
         var flags: UInt32 = 0
+        var mode: UInt32 = 0
+        var isAlias = false
         var fileID: UInt64 = 0
         var size: Int64?
         var modified: Date?
@@ -231,6 +249,7 @@ public enum DirectoryReader {
             break
         }
 
+        let isFile = raw.type == UInt32(VREG.rawValue)
         var displayName = raw.name
         if kind == .folder, context.translatesNames || raw.name.hasSuffix(".localized") {
             displayName = FolderNames.displayName(of: URL(fileURLWithPath: context.path(of: raw.name)))
@@ -238,7 +257,7 @@ public enum DirectoryReader {
         return FileItem(
             name: raw.name, displayName: displayName, kind: kind, isSymlink: isSymlink,
             isHidden: isHidden, size: size, modified: raw.modified ?? .distantPast, fileID: raw.fileID,
-            isMountPoint: raw.isMountPoint)
+            isMountPoint: raw.isMountPoint, isAlias: isFile && raw.isAlias, isExecutable: isFile && raw.mode & 0o111 != 0)
     }
 
     private static func linkTargetName(_ path: String) -> String? {

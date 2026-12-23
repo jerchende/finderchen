@@ -147,6 +147,34 @@ enum Strings {
     static let cancel = "Abbrechen"
     static func confirmOpen(_ count: Int) -> String { "Wirklich \(count) Objekte öffnen?" }
 
+    // Something that starts code its row does not show
+    static let openAnyway = "Trotzdem öffnen"
+
+    static func disguisedTitle(_ items: [DisguisedItem]) -> String {
+        guard items.count == 1 else { return "\(items.count) Objekte starten möglicherweise Programme." }
+        let name = oneLine(FileNames.shown(items[0].url.lastPathComponent))
+        return switch items[0].disguise {
+        case .leads, .runs: "„\(name)“ startet ein Programm."
+        case .leadsNowhereKnown: "„\(name)“ könnte ein Programm starten."
+        }
+    }
+
+    static func disguisedText(_ items: [DisguisedItem]) -> String {
+        let limit = 5
+        var lines = items.prefix(limit).map { item in
+            let text = switch item.disguise {
+            case .leads(let target): "Es ist ein Alias und führt zu „\(oneLine(FileNames.shown(target)))“."
+            case .leadsNowhereKnown: "Es ist ein Alias, dessen Ziel sich nicht prüfen lässt."
+            case .runs(let app?): "Es sieht aus wie ein Dokument, wird aber von „\(app)“ ausgeführt."
+            case .runs(nil): "Der Name verbirgt, dass es ein Programm ist."
+            }
+            return items.count == 1 ? text : "„\(oneLine(FileNames.shown(item.url.lastPathComponent)))“: \(text)"
+        }
+        if items.count > limit { lines.append("Und \(items.count - limit) weitere.") }
+        lines.append("Öffne es nur, wenn du weißt, woher es kommt.")
+        return lines.joined(separator: "\n")
+    }
+
     // Full Disk Access
     static let accessHintTitle = "finderchen braucht Festplattenvollzugriff"
     static let accessHintText =

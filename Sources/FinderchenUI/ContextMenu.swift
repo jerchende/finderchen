@@ -143,3 +143,29 @@ enum OpenConfirmation {
         alert.beginSheetModal(for: window) { response in answer(response == .alertFirstButtonReturn) }
     }
 }
+
+/// Something that would start code its row does not show.
+struct DisguisedItem: Equatable {
+    let url: URL
+    let disguise: LaunchCheck.Disguise
+}
+
+enum DisguiseConfirmation {
+    /// "Abbrechen" comes first and gets Escape from the system; Return does not start anything.
+    static func alert(_ items: [DisguisedItem]) -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = Strings.disguisedTitle(items)
+        alert.informativeText = Strings.disguisedText(items)
+        alert.addButton(withTitle: Strings.cancel)
+        alert.addButton(withTitle: Strings.openAnyway)
+        return alert
+    }
+
+    /// Without a window nothing opens, but the user hears that it did not.
+    @MainActor
+    static func ask(_ items: [DisguisedItem], on window: NSWindow?, proceed: @escaping () -> Void) {
+        guard let window else { return OpenConfirmation.beep() }
+        alert(items).beginSheetModal(for: window) { if $0 == .alertSecondButtonReturn { proceed() } }
+    }
+}

@@ -9,6 +9,10 @@ public struct FileItem: Equatable, Sendable {
     public var displayName: String
     public var kind: Kind
     public var isSymlink: Bool
+    /// A Finder alias file. Not known on network volumes, where asking for it may cost a request per file.
+    public var isAlias: Bool
+    /// A regular file with an execute bit; without a known extension the system runs it in a terminal.
+    public var isExecutable: Bool
     public var isHidden: Bool
     /// Only set for `.file`.
     public var size: Int64?
@@ -23,10 +27,12 @@ public struct FileItem: Equatable, Sendable {
     public init(
         name: String, displayName: String, kind: Kind, isSymlink: Bool,
         isHidden: Bool, size: Int64?, modified: Date, fileID: UInt64,
-        location: String = "", isMountPoint: Bool = false
+        location: String = "", isMountPoint: Bool = false, isAlias: Bool = false, isExecutable: Bool = false
     ) {
         self.location = location
         self.isMountPoint = isMountPoint
+        self.isAlias = isAlias
+        self.isExecutable = isExecutable
         self.name = name
         self.displayName = displayName
         self.kind = kind
