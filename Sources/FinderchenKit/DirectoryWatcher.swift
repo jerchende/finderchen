@@ -83,10 +83,14 @@ public final class DirectoryWatcher: FolderWatching {
         let real = Self.resolve(folder.path)
         context = Context(folderPaths: real == folder.path ? [real] : [folder.path, real], onChange: onChange)
 
+        // The stream takes its own reference and drops it, also when it cannot be created: nothing to balance here.
         var streamContext = FSEventStreamContext(
             version: 0,
-            info: Unmanaged.passRetained(context).toOpaque(),
-            retain: nil,
+            info: Unmanaged.passUnretained(context).toOpaque(),
+            retain: { info in
+                guard let info else { return nil }
+                return UnsafeRawPointer(Unmanaged<Context>.fromOpaque(info).retain().toOpaque())
+            },
             release: { info in
                 if let info { Unmanaged<Context>.fromOpaque(info).release() }
             },
@@ -110,7 +114,6 @@ public final class DirectoryWatcher: FolderWatching {
             nil, callback, &streamContext, [folder.path] as CFArray,
             FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.2, flags)
         else {
-            Unmanaged.passUnretained(context).release()
             Self.log.error("could not create the folder watcher")
             return
         }

@@ -116,4 +116,41 @@ final class TreeWatcherTests: XCTestCase {
                 rootParts: root),
             .rootChanged)
     }
+
+    // MARK: - Lifetime of the callback
+
+    private final class Token: @unchecked Sendable {
+        func touch() {}
+    }
+
+    /// The callback must live as long as the watcher and be gone soon after it.
+    private func assertCallbackLivesAsLongAsTheWatcher(_ folder: URL, line: UInt = #line) {
+        weak var callback: Token?
+        var watcher: TreeWatcher?
+        do {
+            let token = Token()
+            callback = token
+            watcher = TreeWatcher(root: folder) { _ in token.touch() }
+        }
+        XCTAssertNotNil(callback, "freed while the watcher still refers to it", line: line)
+        watcher?.stop()
+        watcher = nil
+        let deadline = Date(timeIntervalSinceNow: 3)
+        while callback != nil, Date() < deadline { usleep(5_000) }
+        XCTAssertNil(callback, "never freed", line: line)
+    }
+
+    func testCallbackLivesAsLongAsTheWatcher() throws {
+        let temp = try TempFolder()
+        for _ in 0..<5 { assertCallbackLivesAsLongAsTheWatcher(temp.url) }
+    }
+
+    /// The system refuses to watch such a path and then drops its reference to the context itself.
+    func testARefusedPathIsHarmless() throws {
+        var folder = URL(fileURLWithPath: "/", isDirectory: true)
+        while folder.path.utf8.count <= 2 * Int(PATH_MAX) {
+            folder.appendPathComponent(String(repeating: "n", count: 200), isDirectory: true)
+        }
+        for _ in 0..<5 { assertCallbackLivesAsLongAsTheWatcher(folder) }
+    }
 }
