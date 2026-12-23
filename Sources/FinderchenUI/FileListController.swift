@@ -106,6 +106,10 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
     /// What the first click of a double click hit, by keys, because rows can move between the
     /// clicks.
     private var clickStart: ClickStart?
+    /// When that click was, in the time of its event.
+    private var clickStartTime: TimeInterval = 0
+    /// `clickStart` once the second click followed in the list; what the double click opens, once.
+    private var doubleClickStart: ClickStart?
 
     struct ClickStart: Equatable {
         var folder: String
@@ -215,14 +219,14 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
         table.onNavigation = { [unowned self] in typing = false }
         table.menuProvider = { [unowned self] row in
             typing = false
+            // The click that closes the menu never reaches the list: the next one must not continue an older click.
+            clickStart = nil
+            doubleClickStart = nil
             return contextMenu(forRow: row)
         }
         table.onMouseDown = { [unowned self] event in
             typing = false
-            // The selection a double click belongs to is the one from before its first click.
-            if event.clickCount <= 1 {
-                clickStart = captureClick(row: table.row(at: table.convert(event.locationInWindow, from: nil)))
-            }
+            mousePressed(event)
         }
 
         scrollView.documentView = table
@@ -638,7 +642,32 @@ final class FileListController: NSViewController, NSTableViewDataSource, NSTable
 
     @objc private func doubleClicked(_ sender: Any?) {
         let command = NSApp.currentEvent?.modifierFlags.contains(.command) ?? false
-        openClicked(clickStart ?? captureClick(row: table.clickedRow), newWindow: command)
+        // The headers send this action too, with no row.
+        guard table.clickedRow >= 0 else { return }
+        openDoubleClicked(newWindow: command)
+    }
+
+    /// The selection a double click belongs to is the one from before its first click. A second click whose first
+    /// one went elsewhere (a menu, the status bar, another view) belongs to no click of the list and opens nothing.
+    private func mousePressed(_ event: NSEvent) {
+        doubleClickStart = nil
+        if event.clickCount <= 1 {
+            clickStart = captureClick(row: table.row(at: table.convert(event.locationInWindow, from: nil)))
+            clickStartTime = event.timestamp
+        } else {
+            // Twice the interval: the system counted this as a double click, its measure need not be ours exactly.
+            if event.clickCount == 2, event.timestamp - clickStartTime <= 2 * NSEvent.doubleClickInterval {
+                doubleClickStart = clickStart
+            }
+            clickStart = nil
+        }
+    }
+
+    /// Opens what the double click hit, once.
+    func openDoubleClicked(newWindow: Bool) {
+        guard let start = doubleClickStart else { return }
+        doubleClickStart = nil
+        openClicked(start, newWindow: newWindow)
     }
 
     func captureClick(row: Int) -> ClickStart {

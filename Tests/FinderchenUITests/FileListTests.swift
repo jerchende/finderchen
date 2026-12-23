@@ -392,6 +392,55 @@ final class FileListTests: XCTestCase {
         XCTAssertEqual(h.opened.count, 1)
     }
 
+    /// Presses the mouse in a row of the list, as the table reports it.
+    private func press(_ h: Harness, row: Int, count: Int, at time: TimeInterval) {
+        let rect = h.list.table.rect(ofRow: row)
+        let point = h.list.table.convert(NSPoint(x: 20, y: rect.midY), to: nil)
+        h.list.table.onMouseDown?(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: point, modifierFlags: [], timestamp: time, windowNumber: 0, context: nil,
+            eventNumber: 0, clickCount: count, pressure: 1)!)
+    }
+
+    func testADoubleClickOpensItsFileOnce() {
+        let h = Harness(sample())
+        h.open(waitingFor: 5)
+        press(h, row: 3, count: 1, at: 100)
+        press(h, row: 3, count: 2, at: 100.1)
+        h.list.openDoubleClicked(newWindow: false)
+        XCTAssertEqual(h.opened.map { $0.0.map(\.name) }, [[h.names[3]]])
+        // A double click on a header sends the same action without a click in the list.
+        h.list.openDoubleClicked(newWindow: false)
+        XCTAssertEqual(h.opened.count, 1)
+        // The third click of a triple click opens nothing more.
+        press(h, row: 3, count: 3, at: 100.2)
+        h.list.openDoubleClicked(newWindow: false)
+        XCTAssertEqual(h.opened.count, 1)
+    }
+
+    func testADoubleClickOnAHeaderDoesNotOpenTheFileClickedBefore() {
+        let h = Harness(sample())
+        h.open(waitingFor: 5)
+        press(h, row: 3, count: 1, at: 100)
+        h.list.table.sendAction(h.list.table.doubleAction, to: h.list.table.target)
+        h.list.openDoubleClicked(newWindow: false)
+        XCTAssertEqual(h.opened.count, 0)
+    }
+
+    func testASecondClickAfterAMenuOrALongTimeOpensNothing() {
+        let h = Harness(sample())
+        h.open(waitingFor: 5)
+        press(h, row: 3, count: 1, at: 100)
+        _ = h.list.table.menuProvider?(3)
+        press(h, row: 1, count: 2, at: 100.1)
+        h.list.openDoubleClicked(newWindow: false)
+        XCTAssertEqual(h.opened.count, 0)
+        // The first click of this pair went to another view.
+        press(h, row: 3, count: 1, at: 200)
+        press(h, row: 1, count: 2, at: 200 + 3 * NSEvent.doubleClickInterval)
+        h.list.openDoubleClicked(newWindow: false)
+        XCTAssertEqual(h.opened.count, 0)
+    }
+
     func testStateChangeAppliesModelSelection() {
         let h = Harness(sample())
         h.open(waitingFor: 5)
