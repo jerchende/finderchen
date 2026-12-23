@@ -685,6 +685,9 @@ extension RenameTests {
         XCTAssertEqual(
             Strings.message(for: FileFailure(url: locked, reason: .locked, heldAs: held)),
             "„Bild.jpg“ ist gesperrt und lässt sich nicht ändern. Das alte Objekt bleibt darum als „Fotos 2“ neben dem neuen liegen.")
+        XCTAssertEqual(
+            Strings.message(for: FileFailure(url: URL(fileURLWithPath: "/tmp/demo/Fotos 2/Stick"), reason: .mountedVolume)),
+            "„Stick“ ist ein eingebundenes Laufwerk und wird nicht mitgelöscht. Wirf es aus und versuch es noch einmal.")
     }
 
     func testAColonInAFailureNameReadsAsASlash() {

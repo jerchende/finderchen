@@ -13,6 +13,8 @@ public struct FileFailure: Error, Equatable, Sendable {
         /// (another identity, or none to read): replaced, or brought back as a copy from another volume (R47). The
         /// item stays at `itemAt`.
         case originChanged(itemAt: URL)
+        /// `url` is a volume mounted in what was to be deleted for good; its contents never go with it.
+        case mountedVolume
         /// The place lies on a volume that is being ejected; the volume's name.
         case ejecting(String)
         case other(Int32)

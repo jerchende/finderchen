@@ -135,6 +135,53 @@ final class OwnTreeTests: XCTestCase {
         }
     }
 
+    // MARK: - Other volumes
+
+    /// A volume mounted below the root, made up through its device number; `MountedVolumeTests` mounts a real one.
+    func testAVolumeMountedInTheTreeStaysAsItIs() throws {
+        for isOwn in [false, true] {
+            let f = try TransferFixture()
+            for name in ["X/a.txt", "X/Sub/b.txt", "X/Sub/volume/c.txt", "X/Sub/volume/Deep/d.txt"] { try f.write("x", name) }
+            let before = treeSnapshot(f.url("X/Sub/volume"))
+            var looked: Set<String> = []
+
+            OwnTree.remove(
+                f.url("X").path, created: try identity(f, "X"), isOwn: isOwn, afterLook: { looked.insert($0) },
+                deviceOf: { name, info in name == "volume" ? info.st_dev + 1 : info.st_dev })
+
+            XCTAssertEqual(treeSnapshot(f.url("X/Sub/volume")), before, "isOwn: \(isOwn)")
+            XCTAssertEqual(looked, ["X", "a.txt", "Sub", "b.txt"])
+            XCTAssertFalse(f.exists("X/a.txt"))
+        }
+    }
+
+    func testAVolumeAtTheRootStaysAsItIs() throws {
+        let f = try TransferFixture()
+        try f.write("x", "X/a.txt")
+
+        OwnTree.remove(
+            f.url("X").path, created: try identity(f, "X"), isOwn: false, deviceOf: { _, info in info.st_dev + 1 })
+
+        XCTAssertEqual(f.text("X/a.txt"), "x")
+    }
+
+    func testAMountedVolumeAndALockAreObstacles() throws {
+        let f = try TransferFixture()
+        for name in ["X/a.txt", "X/volume/b.txt"] { try f.write("x", name) }
+        XCTAssertNil(FileChecks.deletionObstacle(in: f.url("X").path))
+
+        let volume = f.url("X/volume")
+        // What is locked on the volume is not even looked for.
+        XCTAssertEqual(lchflags(f.url("X/volume/b.txt").path, UInt32(UF_IMMUTABLE)), 0)
+        let mounted = FileChecks.deletionObstacle(
+            in: f.url("X").path, deviceOf: { $0.hasPrefix(volume.path) ? $1.st_dev + 1 : $1.st_dev })
+        XCTAssertEqual(mounted?.url.path, volume.path)
+        XCTAssertEqual(mounted?.reason, .mountedVolume)
+        XCTAssertEqual(
+            FileChecks.deletionObstacle(in: f.url("X").path),
+            FileFailure(url: f.url("X/volume/b.txt"), reason: .locked))
+    }
+
     // MARK: - What it still removes
 
     func testAnotherItemAtTheRootStays() throws {

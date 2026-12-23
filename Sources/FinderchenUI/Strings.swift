@@ -404,6 +404,8 @@ extension Strings {
         case .gone: return "\(file) gibt es nicht mehr."
         case .noPermission: return "Dir fehlen die Rechte, um \(file) zu ändern."
         case .locked: return "\(file) ist gesperrt und lässt sich nicht ändern."
+        case .mountedVolume:
+            return "\(file) ist ein eingebundenes Laufwerk und wird nicht mitgelöscht. Wirf es aus und versuch es noch einmal."
         case .readOnlyVolume: return "\(file) liegt auf einem Laufwerk, das nur gelesen werden kann."
         case .volumeFull: return "Auf dem Laufwerk ist nicht genug Platz für \(file)."
         case .tooLargeForVolume: return "\(file) ist zu groß für dieses Laufwerk."

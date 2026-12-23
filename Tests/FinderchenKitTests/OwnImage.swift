@@ -27,11 +27,12 @@ final class OwnImage {
     let mountPoint: URL
     private(set) var device = ""  // BSD name of the whole disk as reported by hdiutil, e.g. "disk13"
 
-    init(size: String = "10m", fileSystem: String = "HFS+") throws {
+    /// `at`: an empty folder of the test to mount it on, instead of one beside the image; it must outlive the image.
+    init(size: String = "10m", fileSystem: String = "HFS+", at place: URL? = nil) throws {
         let folder = try TempFolder()
         self.folder = folder
         imageURL = folder.url.appendingPathComponent("own.dmg").resolvingSymlinksInPath()
-        mountPoint = try folder.folder("mnt").resolvingSymlinksInPath()
+        mountPoint = try (place ?? folder.folder("mnt")).resolvingSymlinksInPath()
         do {
             // No partition map: the image's own disk is the one whole disk without content (see `ownDevice`).
             try OwnImage.hdiutil([

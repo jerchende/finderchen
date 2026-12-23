@@ -437,20 +437,26 @@ enum OwnTree {
     /// Removes a tree, but only while `root` is still the item with the identity it had when it was created or
     /// agreed to. Never follows links: only the path of the folder around the root is resolved, once. From there
     /// every step takes one name in an open folder, so a folder that someone swaps for a link meanwhile leads nowhere
-    /// else. Inside the root it removes everything, also an item another program put into it meanwhile. `isOwn`: a
+    /// else. Inside the root it removes everything, also an item another program put into it meanwhile, but nothing on
+    /// another volume: one mounted at or below the root stays as it is, and with it the folders around it. `isOwn`: a
     /// tree finderchen created (a copy, a partial), whose locks and access lists are taken away too. Otherwise flags
     /// stay, and a file's access list is only cleared when no other link shares it.
     /// For tests only: `afterLook` runs with the name of each item between the look at it and its removal, to stage a
-    /// race; `listing` stands in for a file server that lists what it likes.
+    /// race; `listing` stands in for a file server that lists what it likes, `deviceOf` for a mounted volume.
     static func remove(
         _ root: String, created: Identity, isOwn: Bool, afterLook: ((String) -> Void)? = nil,
-        listing: (Int32) -> [String]? = { names(in: $0) }
+        listing: (Int32) -> [String]? = { names(in: $0) }, deviceOf: (String, stat) -> dev_t = { $1.st_dev }
     ) {
         guard let rootName = root.utf8.split(separator: UInt8(ascii: "/")).last else { return }
         let around = UndoCheck.folder(of: root)
         var start = open(around, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         if start < 0 { start = open(around, O_SEARCH | O_CLOEXEC) }  // a folder that may only be written
         guard start >= 0 else { return }
+        var aroundInfo = stat()
+        guard fstat(start, &aroundInfo) == 0 else {
+            close(start)
+            return
+        }
         var folders = [OpenFolder(name: "", fd: start, names: [String(decoding: rootName, as: UTF8.self)])]
         defer { for folder in folders where folder.fd >= 0 { close(folder.fd) } }
         while let last = folders.indices.last {
@@ -472,6 +478,7 @@ enum OwnTree {
             guard fstatat(parent, name, &info, AT_SYMLINK_NOFOLLOW) == 0, last > 0 || Identity(info) == created else {
                 continue
             }
+            guard deviceOf(name, info) == aroundInfo.st_dev else { continue }
             afterLook?(name)
             if info.st_mode & S_IFMT != S_IFDIR {
                 removeFile(name, in: parent, info: info, isOwn: isOwn)

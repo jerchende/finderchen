@@ -275,7 +275,7 @@ enum FileChecks {
         return info(path) == nil
     }
 
-    /// Deletes for good what the user agreed to lose, after `firstLocked` found nothing locked in it. Unlike our own
+    /// Deletes for good what the user agreed to lose, after `deletionObstacle` found none in it. Unlike our own
     /// trees it never takes a flag away. Access lists: a file whose unlink is refused loses its access list (and is
     /// unlinked again) only when it has no other hard link, since a link elsewhere shares that list; a file with
     /// more links stays. Every folder in it is set to mode 0700 and its access list cleared before its contents go,
@@ -285,13 +285,18 @@ enum FileChecks {
         return info(path) == nil
     }
 
-    /// The first locked item at or below `path`, never following a link. Nothing with a lock inside is deleted for
-    /// good: the lock is the user's protection, and it is never taken away by finderchen.
-    static func firstLocked(in path: String) -> String? {
+    /// Why nothing at or below `path` may be deleted for good, never following a link: a locked item (the lock is the
+    /// user's protection, and finderchen never takes it away), or a volume mounted there, whose contents are not the
+    /// folder's. For tests only: `deviceOf` stands in for a mounted volume.
+    static func deletionObstacle(in path: String, deviceOf: (String, stat) -> dev_t = { $1.st_dev }) -> FileFailure? {
+        let device = folderDevice(UndoCheck.folder(of: path))
         var pending = [path]
         while let next = pending.popLast() {
             guard let info = info(next) else { continue }
-            if isLocked(info) { return next }
+            if let device, deviceOf(next, info) != device {
+                return FileFailure(url: URL(fileURLWithPath: next), reason: .mountedVolume)
+            }
+            if isLocked(info) { return FileFailure(url: URL(fileURLWithPath: next), reason: .locked) }
             if isFolder(info) { pending += (OwnTree.names(in: next) ?? []).map { next + "/" + $0 } }
         }
         return nil

@@ -257,9 +257,7 @@ final class TrashRun: @unchecked Sendable {
                 guard found.matches(item.path, sameIdentity: true) else {
                     throw FileFailure(url: item.path.url, reason: .changed)
                 }
-                if let locked = FileChecks.firstLocked(in: item.path.path) {
-                    throw FileFailure(url: URL(fileURLWithPath: locked), reason: .locked)
-                }
+                if let obstacle = FileChecks.deletionObstacle(in: item.path.path) { throw obstacle }
                 guard FileChecks.removeAgreed(item.path.path, identity: found.identity) else {
                     throw FileFailure(url: item.path.url, reason: .noPermission)
                 }

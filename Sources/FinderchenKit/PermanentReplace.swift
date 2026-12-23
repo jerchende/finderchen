@@ -116,9 +116,10 @@ extension Transfer {
                 return
             }
             let failure: FileFailure
-            if let locked = FileChecks.firstLocked(in: held.item.path) {
-                // The same rule as ⌘⌫ without a Trash: a lock is never taken away; a retry after unlocking goes on.
-                failure = FileFailure(url: URL(fileURLWithPath: locked), reason: .locked, heldAs: held.item.url)
+            if let obstacle = FileChecks.deletionObstacle(in: held.item.path) {
+                // The same rule as ⌘⌫ without a Trash: a lock is never taken away and a mounted volume never emptied;
+                // a retry after unlocking or ejecting goes on.
+                failure = FileFailure(url: obstacle.url, reason: obstacle.reason, heldAs: held.item.url)
             } else if FileChecks.removeAgreed(held.item.path, identity: held.identity) {
                 return
             } else {
