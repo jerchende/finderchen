@@ -7,6 +7,15 @@ protocol FolderWatching: AnyObject {
     func stop()
 }
 
+/// Paths the system can watch. It refuses a longer one, and closes file descriptor 0 when it does, whatever is open
+/// under that number by then: it must never be given such a path.
+enum WatchablePath {
+    /// The system measures the path with its characters decomposed ("ä" as "a" and the dots).
+    static func isAccepted(_ path: String) -> Bool {
+        max(path.utf8.count, path.decomposedStringWithCanonicalMapping.utf8.count) < Int(PATH_MAX)
+    }
+}
+
 /// Reports changes directly inside one folder (FSEvents, 0.2 s coalescing).
 /// Events of subfolders are ignored. Root changes and dropped events are reported; a request to
 /// rescan subfolders only counts when it concerns the folder itself or one of its ancestors.
@@ -82,6 +91,11 @@ public final class DirectoryWatcher: FolderWatching {
     public init(folder: URL, onChange: @escaping @Sendable () -> Void) {
         let real = Self.resolve(folder.path)
         context = Context(folderPaths: real == folder.path ? [real] : [folder.path, real], onChange: onChange)
+
+        guard WatchablePath.isAccepted(folder.path) else {
+            Self.log.error("the path is too long to be watched")
+            return
+        }
 
         // The stream takes its own reference and drops it, also when it cannot be created: nothing to balance here.
         var streamContext = FSEventStreamContext(

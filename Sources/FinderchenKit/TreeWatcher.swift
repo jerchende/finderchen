@@ -110,6 +110,11 @@ public final class TreeWatcher: FolderWatching {
         let paths = real == root.path ? [real] : [root.path, real]
         context = Context(rootParts: paths.map { Self.parts(of: $0).map { $0.lowercased() } }, onChange: onChange)
 
+        guard WatchablePath.isAccepted(root.path) else {
+            Self.log.error("the path is too long to be watched")
+            return
+        }
+
         // The stream takes its own reference and drops it, also when it cannot be created: nothing to balance here.
         var streamContext = FSEventStreamContext(
             version: 0,

@@ -155,12 +155,25 @@ final class DirectoryWatcherTests: XCTestCase {
         for _ in 0..<5 { assertCallbackLivesAsLongAsTheWatcher(temp.url) }
     }
 
-    /// The system refuses to watch such a path and then drops its reference to the context itself.
-    func testARefusedPathIsHarmless() throws {
-        var folder = URL(fileURLWithPath: "/", isDirectory: true)
-        while folder.path.utf8.count <= 2 * Int(PATH_MAX) {
-            folder.appendPathComponent(String(repeating: "n", count: 200), isDirectory: true)
+    /// The system refuses to watch such a path and closes descriptor 0 then: it must not be asked.
+    func testAPathTooLongToWatchIsHarmless() throws {
+        // Descriptor 0 is in use, whatever the test run was started with.
+        let probe = open("/dev/null", O_RDONLY)
+        XCTAssertGreaterThanOrEqual(probe, 0)
+        defer { if probe != 0 { close(probe) } }
+        for path in [String(repeating: "/n", count: Int(PATH_MAX)), String(repeating: "/ä", count: 341)] {
+            for _ in 0..<5 {
+                assertCallbackLivesAsLongAsTheWatcher(URL(fileURLWithPath: path, isDirectory: true))
+                XCTAssertNotEqual(fcntl(0, F_GETFD), -1, "descriptor 0 was closed")
+            }
         }
-        for _ in 0..<5 { assertCallbackLivesAsLongAsTheWatcher(folder) }
+    }
+
+    func testWhichPathsCanBeWatched() {
+        XCTAssertTrue(WatchablePath.isAccepted("/" + String(repeating: "n", count: 1022)))
+        XCTAssertFalse(WatchablePath.isAccepted("/" + String(repeating: "n", count: 1023)))
+        // 1023 bytes as written, more once decomposed.
+        XCTAssertFalse(WatchablePath.isAccepted(String(repeating: "/ä", count: 341)))
+        XCTAssertTrue(WatchablePath.isAccepted(String(repeating: "/ä", count: 255)))
     }
 }
