@@ -89,7 +89,11 @@ enum MainMenu {
         // item with the key would take it even while disabled.
         add(menu, Strings.showInFolder, #selector(BrowserActions.showInFolder(_:)))
         menu.addItem(.separator())
-        add(menu, Strings.copyPath, #selector(BrowserActions.copyPath(_:)), "c", [.command, .option])
+        add(menu, Strings.copyPath, #selector(BrowserActions.copyPath(_:)), "c", [.command, .shift])
+        // The Finder's key works too. Hidden, so the menu shows the command once.
+        let findersKey = add(menu, Strings.copyPath, #selector(BrowserActions.copyPath(_:)), "c", [.command, .option])
+        findersKey.isHidden = true
+        findersKey.allowsKeyEquivalentWhenHidden = true
         // No keys: nothing that changes this many files should sit under a key by accident.
         add(menu, Strings.packAsZip, #selector(BrowserActions.packSelection(_:)))
         add(menu, Strings.unpack, #selector(BrowserActions.unpackSelection(_:)))

@@ -143,7 +143,7 @@ So, wie sie im Hauptmenü stehen:
 | ⌘⌫ | In den Papierkorb |
 | ⌘Z | Rückgängig |
 | ⌘Y, Leertaste | Quick Look; darin geht es mit den Pfeiltasten weiter |
-| ⌥⌘C | Pfad kopieren |
+| ⇧⌘C | Pfad kopieren; ⌥⌘C wie im Finder geht auch, steht aber nicht im Menü |
 | ⌘E | Laufwerk auswerfen |
 | ⌘, | Einstellungen |
 | ⇧ im offenen Kontextmenü | Aus „Öffnen mit“ wird „Immer öffnen mit“ |

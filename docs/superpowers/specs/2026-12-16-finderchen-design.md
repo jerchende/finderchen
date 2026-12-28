@@ -83,7 +83,7 @@ Kompakte Zeilen (24 pt), Pfadleiste oben in der Titelzeile, Statusleiste unten. 
 | ⌘⌫ | In den Papierkorb, ohne Rückfrage |
 | ⌘Z | Rückgängig |
 | ⇧⌘N | Neuer Ordner, Name gleich im Bearbeiten |
-| ⌥⌘C | Pfad kopieren |
+| ⇧⌘C, ⌥⌘C | Pfad kopieren; im Menü steht ⇧⌘C, ⌥⌘C ist das Kürzel des Finders |
 | ⌘R | Ordner neu laden; in einer Suche: neu suchen |
 | ⌘F | Suchen im Ordner und allen Unterordnern |
 | Esc in der Suche | Suche beenden, der Ordner erscheint mit der Auswahl von vorher |

@@ -489,7 +489,7 @@ final class ArchiveCommandTests: XCTestCase {
 
     func testTheFileMenuHasBothCommandsBetweenCopyPathAndTheTrashAndNoKey() {
         let file = MainMenu.build().items.first { $0.submenu?.title == Strings.fileMenu }?.submenu
-        let titles = file?.items.map { $0.isSeparatorItem ? "-" : $0.title } ?? []
+        let titles = file?.items.filter { !$0.isHidden }.map { $0.isSeparatorItem ? "-" : $0.title } ?? []
         let copyPath = titles.firstIndex(of: "Pfad kopieren")
         XCTAssertEqual(copyPath.map { Array(titles[$0...($0 + 3)]) }, ["Pfad kopieren", "Als ZIP packen", "Entpacken", "In den Papierkorb"])
         XCTAssertEqual(packItem.keyEquivalent, "")

@@ -18,7 +18,7 @@ final class AppMenuTests: XCTestCase {
             ("Pfad eingeben", "l", .command),
             ("Neu laden", "r", .command),
             ("Versteckte Dateien zeigen", ".", [.command, .shift]),
-            ("Pfad kopieren", "c", [.command, .option]),
+            ("Pfad kopieren", "c", [.command, .shift]),
             ("Auswerfen", "e", .command),
             ("Vorschau", "y", .command),
             ("Einstellungen …", ",", .command),
@@ -32,6 +32,31 @@ final class AppMenuTests: XCTestCase {
             XCTAssertEqual(item?.keyEquivalent, key, title)
             XCTAssertEqual(item?.keyEquivalentModifierMask, modifiers, title)
         }
+    }
+
+    /// ⇧⌘C is the key in the menu, ⌥⌘C the one of the Finder. Real key events, because a hidden item ignores its key
+    /// unless told otherwise.
+    func testCopyPathAnswersToItsKeyAndToTheFindersKey() throws {
+        _ = NSApplication.shared  // sends the action of the item
+        let menu = MainMenu.build()
+        let target = CopyPathTarget()
+        for item in allItems(menu) where item.action == #selector(BrowserActions.copyPath(_:)) { item.target = target }
+        XCTAssertTrue(menu.performKeyEquivalent(with: try cKey([.maskCommand, .maskShift])), "⇧⌘C")
+        XCTAssertEqual(target.calls, 1, "⇧⌘C")
+        XCTAssertTrue(menu.performKeyEquivalent(with: try cKey([.maskCommand, .maskAlternate])), "⌥⌘C")
+        XCTAssertEqual(target.calls, 2, "⌥⌘C")
+    }
+
+    func testCopyPathShowsOnceInTheMenu() {
+        let shown = allItems(MainMenu.build()).filter { $0.action == #selector(BrowserActions.copyPath(_:)) && !$0.isHidden }
+        XCTAssertEqual(shown.map(\.title), ["Pfad kopieren"])
+    }
+
+    /// Made by the system, as from the keyboard: the menu does not match a hand-made ⇧⌘ event with the same characters.
+    private func cKey(_ flags: CGEventFlags) throws -> NSEvent {
+        let event = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 8, keyDown: true))
+        event.flags = flags
+        return try XCTUnwrap(NSEvent(cgEvent: event))
     }
 
     func testTheSettingsFollowTheAboutItem() throws {
@@ -68,4 +93,9 @@ final class AppMenuTests: XCTestCase {
             seen[id] = item.title
         }
     }
+}
+
+private final class CopyPathTarget: NSObject {
+    var calls = 0
+    @objc func copyPath(_ sender: Any?) { calls += 1 }
 }
