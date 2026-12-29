@@ -1,0 +1,48 @@
+# Creates a GitHub release when a tag v1.2.3 is pushed. Its text comes from the commits (scripts/release-text.sh):
+# feat as "New", fix as "Fixed". Nothing is built or attached. An existing release stays as it is: its text may have
+# been edited by hand.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions: {}
+
+# One at a time: the text starts at the latest version that already has a release. "queue: max" keeps every waiting run
+# (the default keeps one and cancels the others).
+concurrency:
+  group: release
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  release:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      # The whole history with all tags: the text needs the commits since the previous version.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Test the release text
+        run: sh scripts/test-release-text.sh
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -eu
+          if gh release view "$VERSION" --json url --jq .url; then
+            echo "The release $VERSION already exists, it stays as it is"
+            exit 0
+          fi
+          gh release list --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName' >"$RUNNER_TEMP/releases"
+          sh scripts/release-text.sh "$VERSION" "$RUNNER_TEMP/releases" >"$RUNNER_TEMP/release.md"
+          gh release create "$VERSION" --verify-tag --title "$VERSION" --notes-file "$RUNNER_TEMP/release.md"

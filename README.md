@@ -216,6 +216,10 @@ Packen und Entpacken werden mit den Systemwerkzeugen `unzip`, `zipinfo`, `zip` u
 
 Die Tests legen ihre Daten in temporären Ordnern an und fassen weder Standardprogramme noch Papierkorb oder eigene Einstellungen an. Die Tests mit echten Laufwerken (Disk-Images, die sie selbst anlegen) sind abgeschaltet und laufen nur mit der Umgebungsvariable `FINDERCHEN_DISK_TESTS=1`.
 
+## Releases
+
+Ein gepushtes Tag `v1.2.3` legt auf GitHub ein Release an (`.github/workflows/release.yml`). Den Text baut `scripts/release-text.sh` aus den Commits seit dem letzten Release: `feat` als „New“, `fix` als „Fixed“. Eine gebaute App hängt nicht daran.
+
 ## Lizenz
 
 Copyright (c) 2026 Johannes Erchen
